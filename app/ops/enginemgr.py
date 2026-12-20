@@ -105,12 +105,17 @@ def build_engine(cfg: dict, dirs: dict, spec: dict, progress=None) -> dict:
     vision, audio = ok["torchvision"], ok["torchaudio"]
 
     req_from = spec.get("req_from")
+    # 本地轮子目录必须传下去：uv 直连 download.pytorch.org 拉 3 GB 轮子会在 TUN/代理下静默卡死
+    # （连接建起来、缓存零增长、CPU 不动，看上去像「正在下载」）。cache\torch-wheels 有对应轮子就走离线。
+    tw_raw = str(((cfg.get("runtime") or {}).get("torch_wheels")) or "").strip()
+    torch_wheels = Path(_paths.expand(tw_raw, cfg)) if tw_raw else None
     staging = _eng.build(
         cfg, dirs, eng_id,
         python_version=py, torch_version=torch,
         torchvision_version=vision, torchaudio_version=audio,
         torch_index=index,
         requirements_from=Path(req_from) if req_from else None,
+        torch_wheels=torch_wheels,
         on_step=(lambda msg: progress and progress(msg)),
     )
     meta = _eng.activate(cfg, dirs, eng_id, staging=staging)

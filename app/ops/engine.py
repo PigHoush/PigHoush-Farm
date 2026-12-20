@@ -88,8 +88,14 @@ def _env_for_uv(cfg: dict, staging: Path, default_index: str) -> dict:
     # uv 会打「damaged cache / access denied (os error 5)」并无限重试 —— 表现就是「下载零进度、也不报错」。
     from .paths import cfg_path
 
-    cache_raw = cfg.get("cache_dir")
-    cache_dir = cfg_path(cfg, "cache_dir") if cache_raw else (cfg_path(cfg, default="<DATA>") / "cache" / "uv")
+    # cfg_path(cfg, *keys) —— keys 一个都不给时它会原样返回 cfg 本身（dict），
+    # 拼进路径就是 `{'_readme': [...], 'app': {...}}/cache/uv`，uv 直接报
+    # 「文件名、目录名或卷标语法不正确 (os error 123)」。必须把键路径写全。
+    if cfg.get("cache_dir"):
+        cache_dir = cfg_path(cfg, "cache_dir") / "uv"
+    else:
+        cache_dir = cfg_path(cfg, "paths", "cache", default="<DATA>/cache") / "uv"
+    cache_dir.mkdir(parents=True, exist_ok=True)
     env["UV_CACHE_DIR"] = cache_dir.as_posix()
     env["UV_LINK_MODE"] = "copy"
     env["UV_NO_CONFIG"] = "1"
@@ -236,7 +242,11 @@ def build(
         raise SystemExit(f"torch 安装失败（见 {log_file}）")
 
     # 2b. torch 自己的运行时依赖（--no-deps 跳过的部分），从 pypi 补，别碰 torch
-    torch_deps = ["filelock", "sympy", "networkx", "jinja2", "fsspec", "typing-extensions", "setuptools"]
+    # numpy + pillow 必须在这里：torchvision import 时先 `import numpy`、再 `from PIL import Image`，
+    # 不带 requirements_from 建的引擎只有 torch 三件套，少了这两个 `import torchvision` 直接 ModuleNotFound。
+    # 实测顺序：缺 numpy → 补上 → 缺 PIL。这两个也正好是 ComfyUI 的必备依赖，不会白装。
+    torch_deps = ["filelock", "sympy", "networkx", "jinja2", "fsspec", "typing-extensions",
+                  "setuptools", "numpy", "pillow"]
     step("补 torch 依赖：" + ", ".join(torch_deps))
     rc = _run(
         [
