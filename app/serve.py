@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ops import catalog, comfyver, discover, dlq, engine, enginemgr, engineswap, libintake, packpin, packrunner, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, repo as repo_mod, scan, wfpacks, workflow  # noqa: E402
+from ops import catalog, comfyver, discover, dlq, engine, enginemgr, engineswap, libintake, librunner, packpin, packrunner, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, repo as repo_mod, scan, wfpacks, workflow  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
@@ -704,6 +704,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(libintake.plan(cfg, dirs))
             except Exception as exc:  # noqa: BLE001
                 self._json({"ok": False, "msg": f"算不出来：{type(exc).__name__} {exc}"}, 500)
+        elif u.path == "/api/lib/queue":
+            # 入库队列进度：running 那一条的 got/speed/eta 来自内存，不落盘
+            self._json({"ok": True, "queue": librunner.read_state(dirs),
+                        "running": librunner.is_running()})
         elif u.path == "/api/repo":
             # 列仓库里的文件：/api/repo?text=owner/repo[&site=hf|ms][&rev=main]
             qs4 = parse_qs(u.query)
@@ -756,7 +760,7 @@ class Handler(BaseHTTPRequestHandler):
         ENGINE_PATHS = ("/api/engine/build", "/api/engine/remove", "/api/engine/staging")
         GLOBAL_PATHS = ("/api/comfyver/gc", "/api/packqueue/ctl", "/api/download",
                         "/api/downloads/ctl", "/api/repo/enqueue", "/api/relib",
-                        "/api/lib/intake")  # 不属于某个环境的全局动作（入库规划/入库是跨环境的）
+                        "/api/lib/intake", "/api/lib/queue", "/api/lib/queue/ctl")  # 不属于某个环境的全局动作（入库规划/入库是跨环境的）
         if not name and u.path not in GLOBAL_PATHS and u.path not in ENGINE_PATHS:  # gc/引擎池/队列控制是全局的
             self._json({"ok": False, "msg": "缺 name"}, 400)
             return
@@ -804,8 +808,8 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if u.path == "/api/lib/intake":
-            # 真入库：把规划里的条目搬进中央库（同一路径的 POST，GET 是只读规划）。
-            # 单次有上限（20 个 / 20 GB）——这是同步请求，不许挂一小时。
+            # 真入库。body 带 "async": true 就丢后台队列（能看进度、能停），
+            # 不带就走同步小批量（脚本用，单次 20 个 / 20 GB）。
             length = int(self.headers.get("Content-Length") or 0)
             try:
                 body = json.loads((self.rfile.read(length) or b"{}").decode("utf-8"))
@@ -813,10 +817,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "msg": "请求体不是合法 JSON"}, 400)
                 return
             try:
-                res = libintake.apply(cfg, dirs,
-                                      smallest=int(body.get("smallest") or 0),
-                                      max_bytes=int(body.get("max_bytes") or 0),
-                                      picks=body.get("picks") or None)
+                kw = dict(smallest=int(body.get("smallest") or 0),
+                          max_bytes=int(body.get("max_bytes") or 0),
+                          picks=body.get("picks") or None)
+                res = libintake.enqueue(cfg, dirs, **kw) if body.get("async") else libintake.apply(cfg, dirs, **kw)
             except ValueError as exc:
                 self._json({"ok": False, "msg": str(exc)}, 400)
                 return
@@ -824,6 +828,21 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "msg": f"入库失败：{type(exc).__name__} {exc}"}, 500)
                 return
             self._json(res)
+            return
+
+        if u.path == "/api/lib/queue/ctl":
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads((self.rfile.read(length) or b"{}").decode("utf-8"))
+            except ValueError:
+                self._json({"ok": False, "msg": "请求体不是合法 JSON"}, 400)
+                return
+            try:
+                st = librunner.ctl(cfg, dirs, str(body.get("action") or ""))
+            except ValueError as exc:
+                self._json({"ok": False, "msg": str(exc)}, 400)
+                return
+            self._json({"ok": True, "queue": st, "running": librunner.is_running()})
             return
 
         if u.path == "/api/envengine":

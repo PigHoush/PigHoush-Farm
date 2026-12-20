@@ -413,6 +413,7 @@
       <div class="summary" id="assetSum" style="margin:0 0 8px">点「重扫」清点一遍（只读，1 秒级）</div>
       <div class="summary" id="relibOut" style="margin:0 0 8px;display:none"></div>
       <div id="intakeOut" style="display:none;margin:0 0 10px"></div>
+      <div id="libqOut" style="margin:0 0 10px"></div>
       <div id="assetDups"></div>
       <div id="assetList" class="empty" style="padding:6px 0">—</div>
     </section>
@@ -747,7 +748,7 @@ async function intake() {
       + `${d.lib_fallback ? ' · <span style="color:var(--dy-warn)">回落</span>' : ''}`
       + ` · 库里现有 ${d.lib_files} 个 ${fmtGB(d.lib_bytes / 1073741824)}</div>`
       + `<div class="summary" style="margin:0 0 8px">`
-      + `<button class="btn xs" onclick="intakeGo(3, 104857600)" title="挑体积最小的 3 个、总量不超过 100 MB，真搬进库，用来验一遍「复制 → 库里出现 → ComfyUI 看见」整条链。不动来源文件">入库最小的 3 个（≤100 MB，验流程）</button>`
+      + `<button class="btn xs" onclick="intakeGo(3, 104857600)" title="挑体积最小的 3 个、总量不超过 100 MB，丢进后台入库队列：能看进度、能暂停、能取消。不动来源文件">入库最小的 3 个（后台队列）</button>`
       + ` <span id="intake3Out"></span></div>`
       + '<table class="pt"><thead><tr><th>动作</th><th>分类</th><th>入库落点</th><th>体积</th><th>来源</th></tr></thead><tbody>'
       + show.map(x => `<tr>
@@ -768,23 +769,81 @@ async function intake() {
   } finally { btn.disabled = false; btn.textContent = old; }
 }
 
-// ---- 真入库（小批量）：给「验流程」用，单次后端有上限（20 个 / 20 GB）----
+// ---- 入库（后台队列）：入队就走人，进度靠轮询。单条复制分块写，中途能停 ----
+let libqTimer = null;
+
 async function intakeGo(n, maxBytes) {
   const box = document.getElementById('intake3Out');
-  if (!box) return;
-  box.textContent = '　入库中…';
+  if (box) box.textContent = '　入队中…';
   try {
     const r = await (await fetch('/api/lib/intake', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ smallest: n, max_bytes: maxBytes || 0 })
+      body: JSON.stringify({ async: true, smallest: n, max_bytes: maxBytes || 0 })
     })).json();
-    if (r.done) {
-      box.innerHTML = `<div style="margin:6px 0 0">${esc(r.msg || '')}</div>`
-        + r.done.map(d => `<div class="summary mono" style="margin:2px 0 0">${d.ok ? '✓' : '✗'} ${esc(d.rel)}　${esc(d.did || d.skip || d.msg || '')}</div>`).join('');
-    } else {
-      box.textContent = '　' + (r.msg || '失败');
-    }
-  } catch (e) { box.textContent = '　失败：' + e.message; }
+    if (box) box.textContent = '　' + (r.msg || '失败');
+    loadLibQueue();
+  } catch (e) {
+    if (box) box.textContent = '　失败：' + e.message;
+  }
+}
+
+async function loadLibQueue() {
+  const box = document.getElementById('libqOut');
+  if (!box) return;
+  let d;
+  try { d = await (await fetch('/api/lib/queue')).json(); } catch (e) { return; }
+  const q = d.queue || {}, items = q.items || [];
+  const planning = q.planning || '';
+  const active = d.running || !!planning || items.some(x => x.status === 'queued' || x.status === 'running');
+  if (!items.length && !planning && !q.lastplan) {
+    box.innerHTML = '';
+    if (libqTimer) { clearInterval(libqTimer); libqTimer = null; }
+    return;
+  }
+  const done = items.filter(x => x.status === 'done').length;
+  const bad = items.filter(x => x.status === 'error' || x.status === 'canceled').length;
+  const totalB = items.reduce((a, x) => a + (x.bytes || 0), 0);
+  const doneB = items.reduce((a, x) => a + (x.status === 'done' ? x.bytes : (x.got || 0)), 0);
+  const cur = items.find(x => x.status === 'running');
+  const pct = totalB ? Math.min(100, doneB / totalB * 100) : 0;
+  box.innerHTML = (planning
+      ? `<div class="summary" style="margin:0 0 4px">正在算账：把四个来源包走一遍、比指纹，约 7 秒…</div>`
+      : '')
+    + (items.length ? `<div class="summary" style="margin:0 0 4px">入库队列 ${done}/${items.length} 个完成`
+    + (bad ? ` · <span style="color:var(--dy-warn)">${bad} 个失败/取消</span>` : '')
+    + ` · ${fmtBytes(doneB)} / ${fmtBytes(totalB)}`
+    + (cur ? ` · <span class="mono">${esc(cur.rel)}</span> ${fmtBytes(cur.got || 0)}`
+        + (cur.speed ? ` · ${fmtBytes(cur.speed)}/s` : '')
+        + (cur.eta_sec ? ` · 剩 ${cur.eta_sec} 秒` : '') : '')
+    + (q.paused ? ' · <span style="color:var(--dy-warn)">已暂停</span>' : '')
+    + (!active && items.some(x => x.status === 'queued') ? ' · <span style="color:var(--dy-warn)">队列没在跑</span>' : '')
+    + `</div>`
+    + `<div style="height:4px;background:var(--dy-hairline);border-radius:2px;overflow:hidden">`
+    + `<div style="height:100%;width:${pct.toFixed(1)}%;background:var(--dy-accent)"></div></div>`
+    : '')
+    + (q.lastplan ? `<div class="summary" style="margin:4px 0 0">${esc(q.lastplan)}</div>` : '')
+    + (items.length ? `<div style="margin:6px 0 0">`
+    + `<button class="btn xs" onclick="libqCtl('${q.paused ? 'resume' : 'pause'}')">${q.paused ? '继续' : '暂停'}</button>`
+    + `<button class="btn xs" style="margin-left:6px" onclick="libqCtl('cancel')">取消</button>`
+    + `<button class="btn xs" style="margin-left:6px" onclick="libqCtl('clear')">清已完成</button>`
+    + `</div>` : '')
+    + items.slice(-6).map(x => {
+        const mark = x.status === 'done' ? '✓' : x.status === 'error' ? '✗'
+          : x.status === 'running' ? '…' : x.status === 'canceled' ? '⊘' : '·';
+        return `<div class="summary mono" style="margin:2px 0 0">${mark} ${esc(x.rel)}　${esc(x.msg || '')}</div>`;
+      }).join('');
+  if (active && !libqTimer) libqTimer = setInterval(loadLibQueue, 1000);
+  if (!active && libqTimer) { clearInterval(libqTimer); libqTimer = null; }
+}
+
+async function libqCtl(action) {
+  try {
+    await fetch('/api/lib/queue/ctl', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action })
+    });
+  } catch (e) { /* 轮询会把真实状态带回来 */ }
+  loadLibQueue();
 }
 
 // ---- 重挂库：只重写每个环境的 extra_model_paths.yaml，不碰模型文件 ----
@@ -2476,6 +2535,9 @@ if (new URLSearchParams(location.search).get('rl') === '1') {
 if (new URLSearchParams(location.search).get('li') === '1') {
   setTimeout(() => intake(), 600);
 }
+
+// 页面加载先拉一次入库队列：刷新后还能看到没跑完的那批，不用重新点
+loadLibQueue();
 
 // 深链接：?nolog=1 藏掉底部日志条（截图/排障时它常挡住卡片下沿）
 if (new URLSearchParams(location.search).get('nolog') === '1') {

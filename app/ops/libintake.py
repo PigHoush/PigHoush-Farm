@@ -270,22 +270,43 @@ def _one(d: dict, lib: Path) -> dict:
         return {"rel": d["rel"], "ok": False, "msg": str(exc)}
 
 
-def apply(cfg: dict, dirs: dict, smallest: int = 0, max_bytes: int = 0,
-          picks: list | None = None) -> dict:
-    """真入库：把规划里的条目搬进库。
+def _flatten(xs) -> list:
+    """把 [[{...}], {...}, "rel"] 这种半平面拍成一维。"""
+    out = []
+    for x in xs or []:
+        if isinstance(x, (list, tuple)):
+            out.extend(_flatten(x))
+        else:
+            out.append(x)
+    return out
+
+
+def pick(cfg: dict, dirs: dict, smallest: int = 0, max_bytes: int = 0,
+         picks: list | None = None) -> tuple[dict, list[dict], int]:
+    """选出这一批要入库的条目。同步 apply 与异步队列共用同一套判据。
 
     要么给 `picks=[{models,rel}, …]` 精确点，要么给 `smallest=N` 挑体积最小的 N 个
     （可再加 `max_bytes` 卡总量）——后者是给「先验一遍流程」用的。
     `已在库` 不会被选；`库内补路径` / `可硬链接` / `要复制` 都会做。
     """
     plan_ = plan(cfg, dirs)
-    lib = Path(plan_["lib"])
     doable = [d for d in plan_["detail"] if d["action"] in ("relink", "link", "copy")]
 
     if picks:
-        want = {(x.get("models", ""), x["rel"]) for x in picks}
-        todo = [d for d in doable if (d["models"], d["rel"]) in want]
-        miss = len(want) - len(todo)
+        # 宽容收口：允许 [{models, rel}]、["rel"]，也允许被多包一层的 [[...]]
+        # （HTTP 那边合并 JSON 时把数组再包一层是常见手误，不能让它变成 500）
+        rel_exact, rel_any = set(), set()
+        for x in _flatten(picks):
+            if isinstance(x, str) and x:
+                rel_any.add(x)
+            elif isinstance(x, dict) and x.get("rel"):
+                if x.get("models"):
+                    rel_exact.add((x["models"], x["rel"]))
+                else:
+                    rel_any.add(x["rel"])
+        todo = [d for d in doable
+                if (d["models"], d["rel"]) in rel_exact or d["rel"] in rel_any]
+        miss = max(len(rel_exact) + len(rel_any) - len(todo), 0)
     elif smallest:
         cand = sorted(doable, key=lambda x: x["bytes"])
         todo, total = [], 0
@@ -299,6 +320,33 @@ def apply(cfg: dict, dirs: dict, smallest: int = 0, max_bytes: int = 0,
         miss = 0
     else:
         raise ValueError("要么给 picks（精确点），要么给 smallest（挑最小的几个）")
+    return plan_, todo, miss
+
+
+def enqueue(cfg: dict, dirs: dict, smallest: int = 0, max_bytes: int = 0,
+            picks: list | None = None) -> dict:
+    """把这一批丢进后台入库队列就返回——不当场算账，也不等复制。
+
+    为什么要有这条路：同步 apply 一次最多 20 GB，真搬 462 GB 走不通，而且中途
+    没法停。队列这边能看进度、能暂停、能取消，代价是要轮询。
+    **算账也放后台了**：`pick()` 要把四个来源包全走一遍再比指纹，实测 6~8 秒，
+    放在 HTTP 里同步做，用户点一下得干等七八秒才见到回话。
+    """
+    from . import librunner
+
+    if not picks and not smallest:
+        raise ValueError("要么给 picks（精确点），要么给 smallest（挑最小的几个）")
+    res = librunner.enqueue(dirs, {"smallest": smallest, "max_bytes": max_bytes,
+                                   "picks": picks or []})
+    librunner.start(cfg, dirs)
+    return res
+
+
+def apply(cfg: dict, dirs: dict, smallest: int = 0, max_bytes: int = 0,
+          picks: list | None = None) -> dict:
+    """同步入库（脚本用）：小批量立刻拿结果。大批量走 `enqueue`。"""
+    plan_, todo, miss = pick(cfg, dirs, smallest=smallest, max_bytes=max_bytes, picks=picks)
+    lib = Path(plan_["lib"])
 
     if not todo:
         return {"ok": True, "done": [], "msg": "没有可入库的条目（都已 present，或 picks 对不上）"}
