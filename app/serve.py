@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ops import catalog, comfyver, discover, packpin, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, scan, wfpacks, workflow  # noqa: E402
+from ops import catalog, comfyver, discover, engine, enginemgr, packpin, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, scan, wfpacks, workflow  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
@@ -628,6 +628,27 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, **doc})
         elif u.path == "/api/libdedupe":
             self._json({"ok": True, **libdedupe.plan(dirs), "journals": libdedupe.journals(dirs)})
+        elif u.path == "/api/engine/presets":
+            pr = enginemgr.presets(dirs)
+            # 这里绝不用 engine.listing()：它要对每台引擎走一遍全目录算体积，
+            # 五台几 GB 的引擎能把请求拖过 30 秒。体积只在 enginepool 里按需算。
+            engs = []
+            for mp in sorted(dirs["engines"].glob("*/engine.json")):
+                if "@" in mp.parent.name:
+                    continue
+                try:
+                    m = json.loads(mp.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    continue
+                engs.append({"id": m.get("id") or mp.parent.name, "borrowed": bool(m.get("borrowed")),
+                             "python": m.get("python"), "torch": m.get("torch"), "cuda": m.get("cuda")})
+            staging = []
+            for d in sorted(dirs["engines"].glob(".build-*")):
+                staging.append({"name": d.name, "id": d.name[len(".build-"):]})
+            self._json({"ok": True, "presets": pr, "engines": engs,
+                        "staging": staging, "job": _read_ejob(dirs)})
+        elif u.path == "/api/engine/job":
+            self._json({"ok": True, **_read_ejob(dirs)})
         elif u.path == "/api/packqueue":
             qs3 = parse_qs(u.query)
             nm = (qs3.get("name") or [""])[0]
@@ -661,16 +682,53 @@ class Handler(BaseHTTPRequestHandler):
         name = (qs.get("name") or [""])[0]
         cfg = paths.load_config()
         dirs = paths.ensure_dirs(cfg)
-        if not name and u.path != "/api/comfyver/gc":  # gc 是全局的，不属于某个环境
+        ENGINE_PATHS = ("/api/engine/build", "/api/engine/remove", "/api/engine/staging")
+        if not name and u.path != "/api/comfyver/gc" and u.path not in ENGINE_PATHS:  # gc/引擎池是全局的
             self._json({"ok": False, "msg": "缺 name"}, 400)
             return
 
         # propose / create 是「造环境」，此时 profile 还不存在，不能套用「环境必须已存在」的校验。
         # comfyver/gc 是全局清理，不属于某个环境。
-        if u.path not in ("/api/propose", "/api/create", "/api/comfyver/gc"):
+        if u.path not in ("/api/propose", "/api/create", "/api/comfyver/gc") + ENGINE_PATHS:
             if not (dirs["profiles"] / name / "profile.toml").exists():
                 self._json({"ok": False, "msg": f"没有这个环境：{name}"}, 400)
                 return
+
+        if u.path in ("/api/engine/build", "/api/engine/remove", "/api/engine/staging"):
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads((self.rfile.read(length) or b"{}").decode("utf-8"))
+            except ValueError:
+                body = {}
+            if u.path == "/api/engine/build":
+                job = _read_ejob(dirs)
+                if job.get("status") == "running":
+                    self._json({"ok": False, "msg": f"已经有一台在装：{job.get('id')}"}, 409)
+                    return
+                try:
+                    enginemgr.check_spec(dirs, body)
+                except (ValueError, RuntimeError) as exc:
+                    self._json({"ok": False, "msg": str(exc)}, 400)
+                    return
+                threading.Thread(target=run_engbuild, args=(cfg, dirs, dict(body)), daemon=True).start()
+                self._json({"ok": True, "msg": f"开始装 {body.get('id')}：装完自动切换，日志在 engines\\.build-{body.get('id')}\\install.log"})
+                return
+            if u.path == "/api/engine/remove":
+                try:
+                    res = enginemgr.remove(cfg, dirs, str(body.get("id") or ""), force=bool(body.get("force")))
+                except (ValueError, RuntimeError, FileNotFoundError) as exc:
+                    self._json({"ok": False, "msg": str(exc)}, 400)
+                    return
+                self._json({"ok": True, **res, "msg": f"{res['id']} 已送进回收站（{res['freed_gb']} GB）"})
+                return
+            try:
+                cleaned = enginemgr.clean_staging(dirs, str(body.get("id") or "") or None)
+            except OSError as exc:
+                self._json({"ok": False, "msg": f"清理失败：{exc}"}, 400)
+                return
+            self._json({"ok": True, "done": cleaned,
+                        "msg": "清掉了 " + ("、".join(cleaned) if cleaned else "没有半截目录")})
+            return
 
         if u.path == "/api/start":
             busy = launch.gpu_busy()
@@ -933,6 +991,46 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "msg": "已停止"})
         else:
             self.send_error(404)
+
+
+# 引擎池的写侧任务不属于任何环境，job 单独放 services 下，不跟 web_job.json 混
+def _ejob_path(dirs: dict):
+    return dirs["services"] / "engine_job.json"
+
+
+def _write_ejob(dirs: dict, doc: dict) -> None:
+    p = _ejob_path(dirs)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({**doc, "at": datetime.now().isoformat(timespec="seconds")},
+                            ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _read_ejob(dirs: dict) -> dict:
+    p = _ejob_path(dirs)
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def run_engbuild(cfg: dict, dirs: dict, spec: dict) -> None:
+    """后台装一台引擎。步骤串由 engine.build 的 on_step 抛上来，界面按它显示走到哪。"""
+    spec = dict(spec)
+    eng_id = str(spec.get("id") or "")
+
+    def on_step(msg: str) -> None:
+        _write_ejob(dirs, {"kind": "engine-build", "status": "running", "id": eng_id, "stage": msg})
+
+    _write_ejob(dirs, {"kind": "engine-build", "status": "running", "id": eng_id, "stage": "开始 …"})
+    try:
+        meta = enginemgr.build_engine(cfg, dirs, spec, progress=on_step)
+        _write_ejob(dirs, {"kind": "engine-build", "status": "done", "id": eng_id,
+                           "meta": meta, "stage": "装完并已切换"})
+        paths.log(cfg, f"engine build ok {eng_id}: torch={meta.get('torch')} cuda={meta.get('cuda')}")
+    except BaseException as exc:  # noqa: BLE001 — engine.build 失败抛的是 SystemExit
+        _write_ejob(dirs, {"kind": "engine-build", "status": "error", "id": eng_id,
+                           "msg": f"{type(exc).__name__}: {exc}"[:400]})
+        paths.log(cfg, f"engine build fail {eng_id}: {exc}")
 
 
 def main() -> int:

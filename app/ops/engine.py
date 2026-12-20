@@ -134,6 +134,7 @@ def build(
     extra: list[str] | None = None,
     keep_staging: bool = False,
     torch_wheels: Path | None = None,
+    on_step=None,
 ) -> Path:
     """在 <engines>/.build-<id> 里把引擎从头装好；不改动已存在的同名引擎。
 
@@ -145,7 +146,14 @@ def build(
 
     env_py = _env_for_uv(cfg, staging, "https://pypi.org/simple")
     env_torch = _env_for_uv(cfg, staging, torch_index)
-    step = lambda msg: print(f"[engine] {msg}")
+    def step(msg: str) -> None:
+        # 装一台引擎要好几分钟，界面得看得见走到哪一步：每步都往回调里塞一行
+        print(f"[engine] {msg}", flush=True)
+        if on_step:
+            try:
+                on_step(msg)
+            except Exception:  # noqa: BLE001 — 回调只是显示，坏了不能拖累安装
+                pass
 
     # 0. 复用已有的 CPython（重建时别再把 21MB 运行时下一遍，走代理时它要 4 分钟）
     reuse_py = (staging / "python" / "python.exe").exists()

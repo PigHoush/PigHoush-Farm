@@ -86,6 +86,15 @@
   .pt td:last-child{white-space:normal;word-break:normal;min-width:150px}
   /* 引擎 id 是长串（py313-torch2.13-cu130-native），不允许断行就会把整张表撑出卡片被裁掉 */
   .pt td:first-child{word-break:break-all}
+  /* 新建引擎弹层的参数表 */
+  .eb-grid{display:grid;grid-template-columns:96px 1fr;gap:6px 10px;align-items:center;font-size:12.5px}
+  .eb-grid label{color:var(--dy-text-dim);font-size:12px}
+  .eb-grid input{background:transparent;border:1px solid var(--dy-hairline);border-radius:3px;color:var(--dy-text);font-size:12.5px;padding:4px 7px;font-family:ui-monospace,Consolas,monospace}
+  .eb-grid input:focus{outline:none;border-color:var(--dy-accent-edge);background:var(--dy-accent-wash)}
+  .eb-preset{display:flex;align-items:center;gap:10px;padding:7px 9px;border:1px solid var(--dy-hairline);border-radius:3px;margin-bottom:6px;font-size:12.5px;cursor:pointer}
+  .eb-preset:hover{border-color:var(--dy-accent-edge);background:var(--dy-accent-wash)}
+  .eb-preset .pm{flex:1;font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--dy-text-mid)}
+  .eb-preset .pb{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--dy-text)}
 </style>
 </head>
 <body>
@@ -195,6 +204,34 @@
   </div>
 </div>
 
+<div id="ebDlg" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:45;overflow:auto">
+  <div style="max-width:920px;margin:6vh auto;background:var(--dy-canvas);border:1px solid var(--dy-hairline);border-radius:3px;padding:20px 22px">
+    <h2 style="margin:0 0 4px;font-size:15px;font-weight:700">新建引擎</h2>
+    <div class="summary">引擎是一份独立的 python + torch 运行时，落在 <code>engines\&lt;id&gt;</code>；建好之后所有环境都能引用它，不复制第二份。下载约 2–3 GB，全程不占显卡。</div>
+
+    <div class="side-title" style="margin:12px 0 6px">一、用现成组合（从池里已有的引擎反推，版本搭配是装过的那台说了算）</div>
+    <div id="ebPresets"><div class="empty" style="padding:4px 0">读取中 …</div></div>
+
+    <div class="side-title" style="margin:16px 0 6px">二、参数（点上面的组合会填好，也可以手改）</div>
+    <div class="eb-grid">
+      <label>引擎 id</label><input type="text" id="ebId" placeholder="py313-torch2.13-cu130" spellcheck="false">
+      <label>python</label><input type="text" id="ebPy" placeholder="3.13.18" spellcheck="false">
+      <label>torch</label><input type="text" id="ebTorch" placeholder="2.13.0" spellcheck="false">
+      <label>torchvision</label><input type="text" id="ebVision" placeholder="0.28.0（可空）" spellcheck="false">
+      <label>torchaudio</label><input type="text" id="ebAudio" placeholder="2.11.0（可空）" spellcheck="false">
+      <label>index</label><input type="text" id="ebIndex" placeholder="https://download.pytorch.org/whl/cu130" spellcheck="false">
+    </div>
+    <div class="summary" style="margin-top:8px">torch 和 torchvision/torchaudio 都只写版本号，不带 <code>+cuXXX</code>；后缀由 index 决定。</div>
+
+    <div class="toolbar" style="padding:6px 0 0">
+      <button class="btn primary" id="btnEbGo">开始构建</button>
+      <button class="btn" id="btnEbStg">清半截目录</button>
+      <button class="btn" id="btnEbClose">关闭</button>
+    </div>
+    <div id="ebMsg" class="summary" style="margin-top:10px"></div>
+  </div>
+</div>
+
 <div class="layout">
   <aside class="sidebar">
     <div class="side-title">环境 · PROFILES</div>
@@ -281,7 +318,9 @@
     </section>
 
     <section class="card" id="cardEngines">
-      <h2>引擎池 <span class="summary" style="font-weight:400">python + torch + cu 的组合；多环境共用，只读</span></h2>
+      <h2>引擎池 <span class="summary" style="font-weight:400">python + torch + cu 的组合；多环境共用同一份，不复制</span>
+        <button class="btn xs" id="btnEngNew" style="margin-left:8px">新建引擎</button></h2>
+      <div class="summary" id="engJob" style="margin:0 0 8px"></div>
       <div id="engList" class="empty" style="padding:6px 0">—</div>
     </section>
 
@@ -828,7 +867,7 @@ async function loadPools(force) {
     const rows = e.items || [];
     eng.className = '';
     eng.innerHTML = rows.length ? `<table class="pt"><thead><tr>
-        <th>引擎</th><th>python</th><th>torch</th><th>cuda</th><th>类型</th><th>被环境使用</th></tr></thead><tbody>
+        <th>引擎</th><th>python</th><th>torch</th><th>cuda</th><th>类型</th><th>被环境使用</th><th>操作</th></tr></thead><tbody>
         ${rows.map(x => `<tr>
           <td class="mono">${esc(x.id)}${x.exe_ok ? '' : ' <span class="bdg src">无 python</span>'}</td>
           <td class="mono">${esc(x.python || '—')}</td>
@@ -836,6 +875,9 @@ async function loadPools(force) {
           <td class="mono">${esc(x.cuda || '—')}</td>
           <td>${x.borrowed ? '<span class="bdg src">借用</span>' : '<span class="bdg pk">自建</span>'}</td>
           <td>${x.used_by.length ? esc(x.used_by.join('、')) : '<span style="color:var(--dy-text-dim)">空闲</span>'}</td>
+          <td>${x.used_by.length
+            ? '<span class="btn xs" style="opacity:.45;pointer-events:none" title="还有环境在用，先换掉环境的引擎">在用</span>'
+            : `<button class="btn xs" data-engdel="${esc(x.id)}" data-borrow="${x.borrowed ? 1 : 0}">删除</button>`}</td>
         </tr>`).join('')}</tbody></table>` : '<div class="summary" style="margin:0">引擎池是空的</div>';
   } catch (err) {
     eng.className = 'empty';
@@ -858,6 +900,178 @@ async function loadPools(force) {
     np.innerHTML = `<div class="summary" style="margin:0">读节点包池失败：${esc(err.message)}</div>`;
   }
 }
+
+// ---- 引擎池写侧：新建引擎 / 删除引擎 ----
+const ebDlg = document.getElementById('ebDlg');
+const ebMsg = document.getElementById('ebMsg');
+const engJob = document.getElementById('engJob');
+const btnEbGo = document.getElementById('btnEbGo');
+let ebPoll = null;
+let engDelArm = null;   // 两段确认：第一次点「删除」只是上膛
+
+function ebClose() { ebDlg.style.display = 'none'; }
+document.getElementById('btnEbClose').onclick = ebClose;
+ebDlg.addEventListener('click', ev => { if (ev.target === ebDlg) ebClose(); });
+
+const ebFields = { id: 'ebId', py: 'ebPy', torch: 'ebTorch', vision: 'ebVision', audio: 'ebAudio', index: 'ebIndex' };
+function ebVal(k) { return document.getElementById(ebFields[k]).value.trim(); }
+function ebSet(v) {
+  document.getElementById(ebFields.id).value = v.id || '';
+  document.getElementById(ebFields.py).value = v.python || '';
+  document.getElementById(ebFields.torch).value = v.torch || '';
+  document.getElementById(ebFields.vision).value = v.torchvision || '';
+  document.getElementById(ebFields.audio).value = v.torchaudio || '';
+  document.getElementById(ebFields.index).value = v.index || '';
+}
+
+// python 3.12.16 + torch 2.8.0+cu129 → py312-torch2.8-cu129
+function ebAutoId(py, torch, index) {
+  const m = /^(\d+)\.(\d+)/.exec(py || '');
+  const t = /^(\d+\.\d+)/.exec(torch || '');
+  const cu = /cu(\d+)/.exec(index || '') || /cu(\d+)/.exec(torch || '');
+  if (!m || !t) return '';
+  return `py${m[1]}${m[2]}-torch${t[1]}${cu ? '-cu' + cu[1] : ''}`;
+}
+
+function ebRenderPresets(list) {
+  const box = document.getElementById('ebPresets');
+  if (!list.length) {
+    box.className = 'empty';
+    box.innerHTML = '<div class="summary" style="margin:0">池里还没有自建引擎，没有可反推的组合；手填下面参数</div>';
+    return;
+  }
+  box.className = '';
+  box.innerHTML = list.map((p, i) => `<div class="eb-preset" data-ebpi="${i}">
+      <div class="pm">python ${esc(p.python)} · torch ${esc(p.torch)}
+        ${p.torchvision ? ' · vision ' + esc(p.torchvision) : ''}
+        ${p.cuda ? ' · cuda ' + esc(p.cuda) : ''}</div>
+      <div class="pb">${p.used_by.length ? '被 ' + esc(p.used_by.join('、')) + ' 用着' : '暂无人用'}</div>
+      <button class="btn xs">用这个</button>
+    </div>`).join('');
+  box.querySelectorAll('[data-ebpi]').forEach(el => {
+    el.onclick = () => {
+      const p = list[Number(el.dataset.ebpi)];
+      ebSet({ python: p.python, torch: (p.torch || '').split('+')[0], torchvision: (p.torchvision || '').split('+')[0],
+              torchaudio: (p.torchaudio || '').split('+')[0], index: p.index,
+              id: ebAutoId(p.python, p.torch, p.index) });
+      ebMsg.innerHTML = `已填入 <code>${esc(ebAutoId(p.python, p.torch, p.index))}</code> 的参数；引擎 id 想换就手改，再点「开始构建」。`;
+    };
+  });
+}
+
+async function engNew() {
+  ebDlg.style.display = 'block';
+  ebMsg.textContent = '';
+  document.getElementById('ebPresets').innerHTML = '<div class="empty" style="padding:4px 0">读取中 …</div>';
+  try {
+    const p = await (await fetch('/api/engine/presets', { cache: 'no-store' })).json();
+    ebRenderPresets(p.presets || []);
+    if (p.job && p.job.status === 'running') engJobTrack(p.job);
+  } catch (err) {
+    document.getElementById('ebPresets').innerHTML =
+      `<div class="summary" style="margin:0">读组合失败：${esc(err.message)}</div>`;
+  }
+}
+document.getElementById('btnEngNew').onclick = engNew;
+
+function engJobTrack(job) {
+  const on = job && job.status === 'running';
+  btnEbGo.disabled = on;
+  btnEbGo.textContent = on ? '构建中 …' : '开始构建';
+  if (!job || !job.id) { engJob.textContent = ''; return; }
+  const txt = `${job.id} · ${job.stage || ''}${job.msg ? ' · ' + job.msg : ''}` +
+              (on ? '' : job.status === 'done' ? ' · 完成' : ' · 失败');
+  engJob.innerHTML = esc(txt);
+  if (!ebDlg || ebDlg.style.display === 'none') return;
+  ebMsg.innerHTML = esc(txt);
+}
+
+async function ebPollJob() {
+  try {
+    const j = await (await fetch('/api/engine/job', { cache: 'no-store' })).json();
+    engJobTrack(j);
+    if (j.status !== 'running') {
+      clearInterval(ebPoll); ebPoll = null;
+      btnEbGo.disabled = false; btnEbGo.textContent = '开始构建';
+      loadPools(true);
+      if (j.status === 'done') {
+        ebMsg.innerHTML = `已建好 <code>${esc(j.id)}</code>：${esc(j.stage || '')}。去环境里「换引擎」就能用上。`;
+      } else if (j.status === 'failed') {
+        ebMsg.innerHTML = `<span style="color:var(--dy-stop)">构建失败：${esc(j.msg || j.stage || '')}</span>`;
+      }
+    }
+  } catch (err) { /* 服务重启中，下一拍再试 */ }
+}
+
+btnEbGo.onclick = async () => {
+  const body = { id: ebVal('id'), python: ebVal('py'), torch: ebVal('torch'), index: ebVal('index') };
+  if (ebVal('vision')) body.torchvision = ebVal('vision');
+  if (ebVal('audio')) body.torchaudio = ebVal('audio');
+  if (!body.id || !body.python || !body.torch || !body.index) {
+    ebMsg.innerHTML = '<span style="color:var(--dy-stop)">id / python / torch / index 四项必填</span>';
+    return;
+  }
+  btnEbGo.disabled = true; btnEbGo.textContent = '构建中 …';
+  ebMsg.textContent = '已提交，正在装 python …（下载 2–3 GB，关掉这个窗口也照样跑）';
+  try {
+    const r = await fetch('/api/engine/build', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    }).then(x => x.json());
+    if (!r.ok) {
+      ebMsg.innerHTML = `<span style="color:var(--dy-stop)">${esc(r.msg || '提交失败')}</span>`;
+      btnEbGo.disabled = false; btnEbGo.textContent = '开始构建';
+      return;
+    }
+    engJobTrack({ id: body.id, status: 'running', stage: 'queued' });
+    if (!ebPoll) ebPoll = setInterval(ebPollJob, 1500);
+  } catch (err) {
+    ebMsg.innerHTML = `<span style="color:var(--dy-stop)">${esc(err.message)}</span>`;
+    btnEbGo.disabled = false; btnEbGo.textContent = '开始构建';
+  }
+};
+
+document.getElementById('btnEbStg').onclick = async () => {
+  const r = await fetch('/api/engine/staging', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+  }).then(x => x.json()).catch(e => ({ ok: false, msg: e.message }));
+  ebMsg.textContent = r.ok ? `已清 ${r.removed || 0} 个半截目录，释放 ${r.freed_gb || 0} GB` : `清理失败：${r.msg || ''}`;
+  loadPools(true);
+};
+
+// 删引擎：第一下上膛（3 秒内再点才真删），避免误点把一整份 torch 运行时送走
+engList.addEventListener('click', async ev => {
+  const b = ev.target.closest('[data-engdel]');
+  if (!b) return;
+  const id = b.dataset.engdel;
+  const borrow = b.dataset.borrow === '1';
+  if (engDelArm !== id) {
+    if (engDelArm) { const p = engList.querySelector(`[data-engdel="${engDelArm}"]`); if (p) { p.textContent = '删除'; p.classList.remove('primary'); } }
+    engDelArm = id;
+    b.textContent = borrow ? '真删？外部目录' : '真删？';
+    b.classList.add('primary');
+    engJob.textContent = borrow
+      ? `${id} 是借用外部目录的引擎，删了会把外部那份 python 目录也送进回收站。`
+      : `${id} 会连同 engines\\${id} 整份运行时送进回收站（可还原）。`;
+    setTimeout(() => {
+      if (engDelArm === id) { engDelArm = null; const p = engList.querySelector(`[data-engdel="${id}"]`); if (p) { p.textContent = '删除'; p.classList.remove('primary'); } }
+    }, 4000);
+    return;
+  }
+  engDelArm = null;
+  b.disabled = true; b.textContent = '删除中 …';
+  try {
+    const r = await fetch('/api/engine/remove', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, force: borrow }),
+    }).then(x => x.json());
+    engJob.innerHTML = r.ok
+      ? `已删 <code>${esc(id)}</code>，释放约 ${r.freed_gb || 0} GB（在回收站里，可还原）`
+      : `<span style="color:var(--dy-stop)">删不了：${esc(r.msg || '')}</span>`;
+    loadPools(true);
+  } catch (err) {
+    engJob.innerHTML = `<span style="color:var(--dy-stop)">删不了：${esc(err.message)}</span>`;
+  }
+});
 
 // ---- 换 ComfyUI 版本：本地快照优先（秒切），远端 tag 按需拉 ----
 const cvDlg = document.getElementById('cvDlg');
@@ -1618,6 +1832,11 @@ if (new URLSearchParams(location.search).get('cv') === '1') {
       if (new URLSearchParams(location.search).get('gc') === '1') cvGcPlan();
     });
   }, 1600);
+}
+
+// 深链接：?eb=1 打开「新建引擎」弹层（截图/排障用）
+if (new URLSearchParams(location.search).get('eb') === '1') {
+  setTimeout(() => engNew(), 1600);
 }
 
 // 深链接：?wf=<工作流文件路径> 直接分析（截图/排障用）；&plan=1 顺带弹「装缺失包」预演
