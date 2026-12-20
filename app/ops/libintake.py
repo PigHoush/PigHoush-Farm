@@ -73,7 +73,21 @@ def sources(dirs: dict) -> list[dict]:
     return list(found.values())
 
 
-def plan(cfg: dict, dirs: dict) -> dict:
+# 规划结果缓存：这一遍要读 495 GB 级来源的体积、同体积再读首尾指纹，实测 6~8 秒。
+# 用户点一次、看一遍、再点一次是常事；headless 截图也会因为它卡住（virtual-time 等不到
+# network idle）。所以按「库根 + 来源目录列表」做键缓存 30 秒，入库动作会主动失效。
+_CACHE: dict = {"key": None, "at": 0.0, "val": None}
+CACHE_TTL = 30.0
+
+
+def invalidate() -> None:
+    """入库/搬动之后必须调一次，否则表里还写着「要复制」。"""
+    _CACHE["key"] = None
+    _CACHE["at"] = 0.0
+    _CACHE["val"] = None
+
+
+def plan(cfg: dict, dirs: dict, fresh: bool = False) -> dict:
     """只读：算出「把这些模型的字节收进库」的四种去处。
 
     `present` / `relink` / `link` / `copy` 四类的区别很要紧：
@@ -86,10 +100,20 @@ def plan(cfg: dict, dirs: dict) -> dict:
 
     同一份字节在来源里出现多次（H3 包的 `vae/x` 与 `diffusion_models/vae/MiniMax-H3/x` 就是
     同一份）只入库一次，落点选「分类对、层数浅」的那个，其余记在 `extra` 里。
+    `fresh=True` 跳过缓存（界面上「重扫」按这个走）。
     """
+    import time
     from . import fetch
 
     lib, fell = paths.lib_root(cfg)
+    src_rows = sources(dirs)
+    key = (str(lib), tuple(sorted(s["models"] for s in src_rows)))
+    if not fresh and _CACHE["key"] == key and time.time() - _CACHE["at"] < CACHE_TTL:
+        out = dict(_CACHE["val"])
+        out["cached"] = True
+        out["age_sec"] = int(time.time() - _CACHE["at"])
+        return out
+
     lib_vol = _vol(lib)
     lib_rows = _walk_models(lib) if lib.is_dir() else []
 
@@ -107,7 +131,6 @@ def plan(cfg: dict, dirs: dict) -> dict:
                 fp_cache[path] = ""
         return fp_cache[path]
 
-    src_rows = sources(dirs)
     src_all: list[dict] = []
     for src in src_rows:
         rows = _walk_models(Path(src["models"]))
@@ -190,7 +213,7 @@ def plan(cfg: dict, dirs: dict) -> dict:
     free = shutil.disk_usage(str(base)).free if base.is_dir() else 0
     eta = int(copy_bytes / (ASSUME_MBPS * 1024 * 1024)) if copy_bytes else 0
 
-    return {
+    out = {
         "ok": True,
         "lib": str(lib),
         "lib_volume": lib_vol,
@@ -218,6 +241,8 @@ def plan(cfg: dict, dirs: dict) -> dict:
                  "会归到「已在库」，不会重复占空间）。工具最终形态是整包拷到目标盘、模型"
                  "直接放进库，不靠迁库根来省复制。"),
     }
+    _CACHE.update(key=key, at=time.time(), val=out)
+    return out
 
 
 # 单次执行的上限：这是同步 HTTP 请求，几百 GB 不可能在一次请求里跑完。
@@ -361,6 +386,7 @@ def apply(cfg: dict, dirs: dict, smallest: int = 0, max_bytes: int = 0,
     lib.mkdir(parents=True, exist_ok=True)
     done = [_one(d, lib) for d in todo]
     okc = sum(1 for r in done if r["ok"])
+    invalidate()
     return {
         "ok": okc == len(done),
         "lib": str(lib),

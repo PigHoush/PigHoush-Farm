@@ -317,6 +317,12 @@ def run(cfg: dict, dirs: dict) -> dict:
                     _save(dirs, doc)
                 stats["done"] += 1
                 paths.log(cfg, f"libqueue {snap['rel']} → {did}")
+                # 库里多了一份，规划缓存必须作废，否则表里还写着「要复制」
+                try:
+                    from . import libintake as _li
+                    _li.invalidate()
+                except Exception:  # noqa: BLE001
+                    pass
             except _Canceled:
                 with _LOCK:
                     doc = read_state(dirs, live=False)

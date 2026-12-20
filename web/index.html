@@ -730,7 +730,8 @@ document.getElementById('btnRelib').onclick = relib;
 document.getElementById('btnIntake').onclick = intake;
 
 // ---- 入库规划（只读）：只算账，不复制不移动。几百 GB 的事必须人说了才跑 ----
-async function intake() {
+let LAST_PLAN = [];   // 规划表原始 detail（带 _i）；勾选靠下标回指，不把路径塞进 HTML 属性
+async function intake(force) {
   const btn = document.getElementById('btnIntake');
   const out = document.getElementById('intakeOut');
   const old = btn.textContent;
@@ -738,20 +739,31 @@ async function intake() {
   out.style.display = '';
   out.innerHTML = '<div class="summary">正在读体积与指纹（来源 495 GB 级，几秒）…</div>';
   try {
-    const d = await (await fetch('/api/lib/intake')).json();
+    const d = await (await fetch('/api/lib/intake' + (force ? '?fresh=1' : ''))).json();
     if (!d.ok) throw new Error(d.msg || '失败');
     const act = { present: '已在库', relink: '补路径', link: '硬链接', copy: '复制' };
-    const rows = d.detail.slice().sort((a, b) => b.bytes - a.bytes);
+    LAST_PLAN = d.detail.map((x, i) => ({ ...x, _i: i }));
+    const rows = LAST_PLAN.slice().sort((a, b) => b.bytes - a.bytes);
     const show = rows.slice(0, 60);
-    out.innerHTML = `<div class="summary" style="margin:0 0 6px">${esc(d.msg)}</div>`
+    out.innerHTML = `<div class="summary" style="margin:0 0 6px">${esc(d.msg)}`
+      + (d.cached ? `　<span style="color:var(--dy-text-mid)">（缓存 ${d.age_sec} 秒前）</span> <button class="btn xs" onclick="intake(true)">重扫</button>` : '')
+      + `</div>`
       + `<div class="summary" style="margin:0 0 8px">库根 <span class="mono">${esc(d.lib)}</span> · 卷 ${esc(d.lib_volume || '?')}`
       + `${d.lib_fallback ? ' · <span style="color:var(--dy-warn)">回落</span>' : ''}`
       + ` · 库里现有 ${d.lib_files} 个 ${fmtGB(d.lib_bytes / 1073741824)}</div>`
       + `<div class="summary" style="margin:0 0 8px">`
-      + `<button class="btn xs" onclick="intakeGo(3, 104857600)" title="挑体积最小的 3 个、总量不超过 100 MB，丢进后台入库队列：能看进度、能暂停、能取消。不动来源文件">入库最小的 3 个（后台队列）</button>`
+      + `<button class="btn xs" onclick="intakeGo(3, 104857600)" title="挑体积最小的 3 个、总量不超过 100 MB，丢进后台入库队列：能看进度、能暂停、能取消。不动来源文件">入库最小的 3 个</button>`
       + ` <span id="intake3Out"></span></div>`
-      + '<table class="pt"><thead><tr><th>动作</th><th>分类</th><th>入库落点</th><th>体积</th><th>来源</th></tr></thead><tbody>'
+      + `<div class="summary" style="margin:0 0 8px">`
+      + `<button class="btn xs" id="btnPickGo" onclick="intakePickGo()" disabled>入库选中的</button>`
+      + ` <button class="btn xs" onclick="pickOnly('copy')" title="只勾「复制」那一类：库里还没有、跨卷要真搬的那些">全选要复制的</button>`
+      + ` <button class="btn xs" onclick="pickNone()">清空</button>`
+      + ` <span id="pickSum" style="margin-left:8px">未选</span></div>`
+      + '<table class="pt"><thead><tr>'
+      + '<th style="width:26px"><input type="checkbox" id="pickAll" onchange="pickAllToggle()" title="全选可入库的（已在库的选不了）"></th>'
+      + '<th>动作</th><th>分类</th><th>入库落点</th><th>体积</th><th>来源</th></tr></thead><tbody>'
       + show.map(x => `<tr>
+          <td><input type="checkbox" class="iPK" data-i="${x._i}" ${x.action === 'present' ? 'disabled' : ''} onchange="pickSync()"></td>
           <td><span class="bdg">${act[x.action] || esc(x.action)}</span></td>
           <td class="mono">${esc(x.kind || '—')}</td>
           <td class="mono" style="max-width:400px">${esc(x.rel)}`
@@ -771,6 +783,59 @@ async function intake() {
 
 // ---- 入库（后台队列）：入队就走人，进度靠轮询。单条复制分块写，中途能停 ----
 let libqTimer = null;
+
+function pickSync() {
+  const boxes = [...document.querySelectorAll('.iPK')];
+  const sel = boxes.filter(x => x.checked && !x.disabled);
+  const sum = sel.reduce((a, x) => a + (LAST_PLAN[+x.dataset.i]?.bytes || 0), 0);
+  const el = document.getElementById('pickSum');
+  if (el) el.textContent = sel.length ? `已选 ${sel.length} 条 · ${fmtBytes(sum)}` : '未选';
+  const go = document.getElementById('btnPickGo');
+  if (go) go.disabled = !sel.length;
+  const all = document.getElementById('pickAll');
+  const able = boxes.filter(x => !x.disabled);
+  if (all) all.checked = able.length > 0 && sel.length === able.length;
+}
+
+function pickAllToggle() {
+  const on = document.getElementById('pickAll').checked;
+  document.querySelectorAll('.iPK').forEach(x => { if (!x.disabled) x.checked = on; });
+  pickSync();
+}
+
+function pickNone() {
+  document.querySelectorAll('.iPK').forEach(x => { x.checked = false; });
+  pickSync();
+}
+
+function pickOnly(action) {
+  document.querySelectorAll('.iPK').forEach(x => {
+    x.checked = !x.disabled && LAST_PLAN[+x.dataset.i]?.action === action;
+  });
+  pickSync();
+}
+
+async function intakePickGo() {
+  const sel = [...document.querySelectorAll('.iPK')].filter(x => x.checked && !x.disabled);
+  if (!sel.length) return;
+  const items = sel.map(x => LAST_PLAN[+x.dataset.i]).filter(Boolean);
+  const sum = items.reduce((a, x) => a + (x.bytes || 0), 0);
+  // 全选「要复制的」就是 460 GB 级，误点一下够灌满半个盘：超过 50 GB 先问一句
+  if (sum > 50 * 1073741824
+      && !confirm(`选中的 ${items.length} 条合计 ${fmtBytes(sum)}，会真复制进库（来源不动）。确定入队？`)) return;
+  const box = document.getElementById('intake3Out');
+  if (box) box.textContent = '　入队中…';
+  try {
+    const r = await (await fetch('/api/lib/intake', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ async: true, picks: items.map(x => ({ models: x.models, rel: x.rel })) })
+    })).json();
+    if (box) box.textContent = '　' + (r.msg || '失败');
+    loadLibQueue();
+  } catch (e) {
+    if (box) box.textContent = '　失败：' + e.message;
+  }
+}
 
 async function intakeGo(n, maxBytes) {
   const box = document.getElementById('intake3Out');

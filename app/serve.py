@@ -700,8 +700,9 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/api/lib/intake":
             # 只读规划：把各来源包 models 里的模型收进中央库要复制多少、能硬链接多少。
             # 真入库走 POST（在同一路径，见 do_POST）——这里一个字节都不写。
+            # ?fresh=1 跳过 30 秒缓存（界面上「重扫」用它）。
             try:
-                self._json(libintake.plan(cfg, dirs))
+                self._json(libintake.plan(cfg, dirs, fresh="fresh=1" in (u.query or "")))
             except Exception as exc:  # noqa: BLE001
                 self._json({"ok": False, "msg": f"算不出来：{type(exc).__name__} {exc}"}, 500)
         elif u.path == "/api/lib/queue":
