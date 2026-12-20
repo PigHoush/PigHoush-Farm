@@ -735,47 +735,65 @@ async function wfPlan() {
   }
 }
 
-document.getElementById('btnFpGo').onclick = async () => {
-  if (!selected || !fpKeys.length) return;
-  document.getElementById('btnFpGo').disabled = true;
-  document.getElementById('fpMsg').textContent = '已提交：clone 大包要几分钟，逐包落账 …';
+// 装包：一次提交 → 轮询 job → 装完把没成的摆成「继续装」
+// 续装不是重新来一遍：后端会先复用 .tmp-clone（对象已在盘上）再补缺的，然后 checkout。
+async function fpStart(keys, need, resume) {
+  const btn = document.getElementById('btnFpGo');
+  const msg = document.getElementById('fpMsg');
+  if (!selected || !keys.length) return;
+  btn.disabled = true;
+  msg.textContent = resume
+    ? `续装上次没成的 ${keys.length} 个：先复用半截库，只补缺的对象 …`
+    : '已提交：clone 大包要几分钟，逐包落账 …';
   const r = await fetch(`/api/wfinstall?name=${encodeURIComponent(selected)}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ keys: fpKeys, deps: true, need: fpNeed }),
+    body: JSON.stringify({ keys, deps: true, need: need || {}, resume: !!resume }),
   });
   const j = await r.json();
-  if (!j.ok) { document.getElementById('fpMsg').textContent = j.msg || '提交失败'; document.getElementById('btnFpGo').disabled = false; return; }
+  if (!j.ok) { msg.textContent = j.msg || '提交失败'; btn.disabled = false; return; }
+  if (j.msg) msg.textContent = j.msg + ' …';
   clearInterval(fpTimer);
   fpTimer = setInterval(async () => {
     const s = await (await fetch(`/api/job?name=${encodeURIComponent(selected)}`, { cache: 'no-store' })).json();
     if (s.status === 'running') {
-      document.getElementById('fpMsg').textContent = `正在装 ${s.step || ''} ${s.current || ''} …（日志 profiles\\${selected}\\state\\wfpacks.log）`;
+      msg.textContent = `正在装 ${s.step || ''} ${s.current || ''} …（日志 profiles\\${selected}\\state\\wfpacks.log）`;
       return;
     }
     clearInterval(fpTimer);
     fpTimer = null;
     if (s.status === 'error') {
-      document.getElementById('fpMsg').textContent = '装失败了';
+      msg.textContent = '装失败了';
       document.getElementById('fpRows').innerHTML = `<div class="pf-row block"><span class="mk">✕</span><span class="dt">${esc(s.msg || '')}</span></div>`;
-      document.getElementById('btnFpGo').disabled = false;
+      btn.disabled = false;
       return;
     }
-    document.getElementById('fpMsg').textContent = `装完：成功 ${s.ok} 个（复用 ${s.reused}${s.refreshed ? ` · 换新版 ${s.refreshed}` : ''}）` + (s.failed ? `，失败 ${s.failed} 个` : '');
+    msg.textContent = `装完：成功 ${s.ok} 个（复用 ${s.reused}${s.refreshed ? ` · 换新版 ${s.refreshed}` : ''}）` + (s.failed ? `，失败 ${s.failed} 个` : '');
     document.getElementById('fpRows').innerHTML = (s.rows || []).map(x => {
       const dep = x.deps && x.deps.installed !== undefined ? ` · 依赖 ${x.deps.installed} 个` : '';
       const depErr = x.deps && x.deps.error ? ` · 依赖：${esc(x.deps.error)}` : '';
       const shadow = x.deps && (x.deps.shadow || []).length ? ` · <span style="color:#e0b25a">${x.deps.shadow.length} 个覆盖引擎版本</span>` : '';
       const fails = x.deps && (x.deps.failed || []).length ? ` · <span style="color:#e0b25a">装不上 ${x.deps.failed.length}</span>` : '';
+      const att = x.attempts > 1 ? ` · 重试 ${x.attempts} 次` : '';
       return `<div class="pf-row ${x.status === 'ok' ? 'ok' : 'block'}">
         <span class="mk">${x.status === 'ok' ? '✓' : '✕'}</span>
-        <span class="dt"><span class="mono">${esc(x.repo || x.key)}</span>${x.commit ? ` <span class="summary" style="margin:0">${esc(x.commit)}</span>` : ''}${dep}${shadow}${fails}${depErr}
+        <span class="dt"><span class="mono">${esc(x.repo || x.key)}</span>${x.commit ? ` <span class="summary" style="margin:0">${esc(x.commit)}</span>` : ''}${dep}${shadow}${fails}${att}${depErr}
           <div class="mono" style="font-size:11px;color:var(--dy-text-dim);word-break:break-all">${esc(x.msg || '')}</div></span>
         <span class="it" style="text-align:right;flex:0 0 120px">${x.size_mb ? x.size_mb + ' MB' : ''}</span></div>`;
     }).join('');
-    document.getElementById('btnFpGo').disabled = false;
+    const failed = s.failed_keys || [];
+    btn.disabled = false;
+    if (failed.length) {
+      btn.textContent = `继续装这 ${failed.length} 个`;
+      btn.onclick = () => fpStart(failed, fpNeed, true);
+    } else {
+      btn.textContent = '开始装（0 个）';
+      btn.onclick = () => fpStart(fpKeys, fpNeed, false);
+    }
     wfAnalyze(wfLast); // 装完重跑一遍体检，缺的应该少了几条
   }, 2000);
-};
+}
+
+document.getElementById('btnFpGo').onclick = () => fpStart(fpKeys, fpNeed, false);
 document.getElementById('btnFpClose').onclick = fpClose;
 
 document.getElementById('btnWfFile').onclick = () => {

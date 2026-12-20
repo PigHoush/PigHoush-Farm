@@ -260,7 +260,7 @@ def run_nodedeps(cfg: dict, dirs: dict, name: str, node: str) -> None:
 
 
 def run_wfinstall(cfg: dict, dirs: dict, name: str, keys: list[str], with_deps: bool,
-                  need: dict | None = None) -> None:
+                  need: dict | None = None, resume: bool = False) -> None:
     """缺失包批量装：clone/复用 → junction → 各自依赖。逐包落 job，界面能看着走。"""
     _write_job(dirs, name, {"kind": "wf-install", "status": "running", "keys": keys,
                             "at": datetime.now().isoformat(timespec="seconds")})
@@ -272,7 +272,7 @@ def run_wfinstall(cfg: dict, dirs: dict, name: str, keys: list[str], with_deps: 
 
     try:
         res = wfpacks.install(cfg, dirs, name, keys, with_deps=with_deps, progress=prog,
-                              missing=need or {})
+                              missing=need or {}, resume=resume)
         _write_job(dirs, name, {"kind": "wf-install", "status": "done",
                                 "at": datetime.now().isoformat(timespec="seconds"), **res})
         paths.log(cfg, f"web wf-install {name}: ok={res['ok']} fail={res['failed']}")
@@ -628,6 +628,14 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, **doc})
         elif u.path == "/api/libdedupe":
             self._json({"ok": True, **libdedupe.plan(dirs), "journals": libdedupe.journals(dirs)})
+        elif u.path == "/api/packqueue":
+            qs3 = parse_qs(u.query)
+            nm = (qs3.get("name") or [""])[0]
+            if not nm:
+                self._json({"ok": False, "msg": "缺 name"}, 400)
+                return
+            q = wfpacks.queue_read(dirs, nm)
+            self._json({"ok": True, "queue": q, "pending": wfpacks.pending(dirs, nm)})
         elif u.path == "/api/envnodes":
             name = (parse_qs(u.query).get("name") or [""])[0]
             if not name or not (dirs["profiles"] / name / "profile.toml").exists():
@@ -814,6 +822,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
             keys = [str(k) for k in (body.get("keys") or []) if str(k).strip()]
             need = {str(k): list(v) for k, v in (body.get("need") or {}).items()}
+            # 续装要在「从工作流推 keys」之前判：resume 请求本来就不带 keys，
+            # 落到下面那条「缺工作流内容」就永远走不到队列。
+            resume = bool(body.get("resume"))
+            if resume and not keys:
+                keys = [r["key"] for r in wfpacks.pending(dirs, name)]
+                if not keys:
+                    self._json({"ok": False, "msg": "队列里没有没装成的包"}, 400)
+                    return
             if not keys:
                 doc, err = _wf_doc(body)
                 if err:
@@ -828,10 +844,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             threading.Thread(
                 target=run_wfinstall,
-                args=(cfg, dirs, name, keys, bool(body.get("deps", True)), need),
+                args=(cfg, dirs, name, keys, bool(body.get("deps", True)), need, resume),
                 daemon=True,
             ).start()
-            self._json({"ok": True, "msg": f"已开始装 {len(keys)} 个节点包"})
+            self._json({"ok": True, "resume": resume,
+                        "msg": (f"继续装上次没成的 {len(keys)} 个" if resume
+                                else f"已开始装 {len(keys)} 个节点包")})
         elif u.path == "/api/envnodedeps":
             node = (qs.get("node") or [""])[0]
             if not node:

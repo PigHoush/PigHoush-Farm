@@ -21,6 +21,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime
@@ -360,28 +361,130 @@ def _write_source(dirs: dict, repo: str, info: dict) -> None:
     f.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+# 失败要不要重试：取决于重试有没有意义。仓库不存在 / 没权限，重试三次只是白等 23 秒。
+FATAL_HINTS = (
+    "repository not found", "does not exist", "could not read username",
+    "permission denied", "access denied", "authentication failed",
+    "invalid username or password", "does not appear to be a git repository",
+    "returned error: 404", "returned error: 403",
+)
+RETRY_MAX = 3
+RETRY_BACKOFF = (2, 6, 15)
+
+
+class CloneError(RuntimeError):
+    """克隆失败，但带上是第几次试的——界面要显示「重试 3 次」，不能只剩一句字符串。"""
+
+    def __init__(self, msg: str, attempts: int):
+        super().__init__(msg)
+        self.attempts = attempts
+
+
+def _fatal(text: str) -> bool:
+    t = (text or "").lower()
+    return any(h in t for h in FATAL_HINTS)
+
+
 def _clone(cfg: dict, dirs: dict, info: dict, log: Path) -> dict:
-    """clone 到池子。目录名用 commit 前 12 位：与物化时 `short` 的命名一致，一个 commit 一份。"""
+    """clone 到池子；失败**保留半截**，下一次改成 fetch 续传。
+
+    目录名用 commit 前 12 位，与物化时 `short` 的命名一致，一个 commit 一份。
+
+    续传之所以成立，是因为 git 的对象库已经落盘：`.tmp-clone/.git` 里存着上次真实下到的
+    对象，第二次走 `git fetch --depth 1` 只会补缺的那部分，再 checkout 出工作区——这是对象级
+    复用，不是「从头再下一遍」。老做法失败即 rmtree，等于把已经下到的东西全扔了。
+    """
     repo = info["repo"]
     pack_root = dirs["nodepacks"] / repo
     pack_root.mkdir(parents=True, exist_ok=True)
     tmp = pack_root / TMP
-    if tmp.exists():
-        shutil.rmtree(tmp, ignore_errors=True)  # 只清自家半截克隆，不碰任何用户目录
-    p = _git(cfg, ["clone", "--depth", "1", "--single-branch", info["repo_url"], str(tmp)], log)
-    if p.returncode != 0 or not (tmp / ".git").exists():
-        shutil.rmtree(tmp, ignore_errors=True)
-        raise RuntimeError(f"clone 失败：{(p.stderr or p.stdout or '').strip()[-300:]}")
+    resumed = (tmp / ".git").exists()
+    attempts = 0
+    last = ""
+    for n in range(1, RETRY_MAX + 1):
+        attempts = n
+        if resumed:
+            p = _git(cfg, ["-C", str(tmp), "fetch", "--depth", "1", "--no-tags",
+                           "origin", "HEAD"], log)
+            if p.returncode == 0:
+                p2 = _git(cfg, ["-C", str(tmp), "checkout", "--detach", "FETCH_HEAD"], log)
+                if p2.returncode == 0:
+                    last = ""
+                    break
+                last = (p2.stderr or p2.stdout or "").strip()[-300:]
+            else:
+                last = (p.stderr or p.stdout or "").strip()[-300:]
+            # 续不上了（对象库坏了、远端换了一棵树）→ 丢掉重来，别在坏库上反复试
+            shutil.rmtree(tmp, ignore_errors=True)
+            resumed = False
+        p = _git(cfg, ["clone", "--depth", "1", "--single-branch", "--no-tags",
+                       info["repo_url"], str(tmp)], log)
+        if p.returncode == 0 and (tmp / ".git").exists():
+            last = ""
+            break
+        last = (p.stderr or p.stdout or "").strip()[-300:]
+        if _fatal(last):
+            # 仓库不存在 / 没权限：留着这半截库也永远续不上，白占盘，清掉
+            shutil.rmtree(tmp, ignore_errors=True)
+            break
+        if n < RETRY_MAX:
+            time.sleep(RETRY_BACKOFF[min(n - 1, len(RETRY_BACKOFF) - 1)])
+            resumed = (tmp / ".git").exists()  # 半截库留着，下一轮走 fetch
+    if last:
+        raise CloneError(f"clone 失败（第 {attempts} 次）：{last}", attempts)
     sha = _git(cfg, ["-C", str(tmp), "rev-parse", "HEAD"], log).stdout.strip()
     if not SHA_RE.match(sha or ""):
-        raise RuntimeError(f"读不到 commit：{sha!r}")
+        raise CloneError(f"读不到 commit：{sha!r}", attempts)
     short = sha[:12]
     dest = pack_root / short
     if dest.exists():
         shutil.rmtree(tmp, ignore_errors=True)  # 另一个进程刚好先落地了，复用它的
     else:
         os.replace(tmp, dest)
-    return {"pack_dir": dest, "commit": short, "reused": False, "cloned": True}
+    return {"pack_dir": dest, "commit": short, "reused": False, "cloned": True, "attempts": attempts}
+
+
+# ---------- 装包队列：跨进程续装 ----------
+QFILE = "packqueue.json"
+
+
+def _qpath(dirs: dict, name: str) -> Path:
+    return dirs["profiles"] / name / "state" / QFILE
+
+
+def queue_read(dirs: dict, name: str) -> dict:
+    f = _qpath(dirs, name)
+    if not f.is_file():
+        return {}
+    try:
+        return json.loads(f.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return {}
+
+
+def _queue_save(dirs: dict, name: str, doc: dict) -> None:
+    f = _qpath(dirs, name)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    doc["updated"] = datetime.now().isoformat(timespec="seconds")
+    tmpf = f.with_suffix(".json.tmp")
+    tmpf.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmpf, f)  # 半截 JSON 会让「续装」读不出队列，一律原子换
+
+
+def pending(dirs: dict, name: str) -> list[dict]:
+    """上次没装成的，按队列顺序列出来（界面「继续装」就靠它）。"""
+    q = queue_read(dirs, name)
+    out = []
+    for k in q.get("keys") or []:
+        r = (q.get("rows") or {}).get(k) or {}
+        if r.get("status") != "ok":
+            out.append({
+                "key": k,
+                "status": r.get("status") or "没开始",
+                "msg": r.get("msg") or "",
+                "attempts": r.get("attempts") or 0,
+            })
+    return out
 
 
 def _append_manifest(dirs: dict, name: str, node: str, target: Path) -> None:
@@ -403,7 +506,8 @@ def _append_manifest(dirs: dict, name: str, node: str, target: Path) -> None:
 
 
 def install(cfg: dict, dirs: dict, name: str, keys: list[str], with_deps: bool = True,
-            progress=None, missing: dict[str, list[str]] | None = None) -> dict:
+            progress=None, missing: dict[str, list[str]] | None = None,
+            resume: bool = False) -> dict:
     """真装：认来源 → 池子复用/取新版/clone → junction → 装依赖。逐包记账，一个失败不拖累其它。"""
     pid = _nd.env_running(dirs, name)
     if pid:
@@ -415,6 +519,19 @@ def install(cfg: dict, dirs: dict, name: str, keys: list[str], with_deps: bool =
     cn = pdir / "base" / "custom_nodes"
     cn.mkdir(parents=True, exist_ok=True)
 
+    q = queue_read(dirs, name)
+    if resume:
+        keys = [k for k in (q.get("keys") or [])
+                if ((q.get("rows") or {}).get(k) or {}).get("status") != "ok"]
+        _paths.log(cfg, f"wfpacks {name}: 续装上次没成的 {len(keys)} 个")
+    q = {
+        "env": name,
+        "keys": list(keys),
+        "rows": {k: ((q.get("rows") or {}).get(k) or {}) for k in keys},
+        "done": False,
+    }
+    _queue_save(dirs, name, q)
+
     rows: list[dict] = []
     for i, key in enumerate(keys, 1):
         info = resolve(cfg, key)
@@ -422,10 +539,12 @@ def install(cfg: dict, dirs: dict, name: str, keys: list[str], with_deps: bool =
             "key": key, "kind": info["kind"], "repo": info["repo"], "repo_url": info["repo_url"],
             "registry_version": info["version"], "note": info["note"],
             "status": "error", "reused": False, "refreshed": False, "commit": "", "pack_dir": "",
-            "link": "", "size_mb": 0, "deps": {}, "msg": "", "lack": [],
+            "link": "", "size_mb": 0, "deps": {}, "msg": "", "lack": [], "attempts": 0,
         }
         if progress:
             progress(i, len(keys), key)
+        q["rows"].setdefault(key, {})["status"] = "running"
+        _queue_save(dirs, name, q)
         need = list(miss.get(key) or [])
         try:
             if info["kind"] == "unknown":
@@ -463,6 +582,7 @@ def install(cfg: dict, dirs: dict, name: str, keys: list[str], with_deps: bool =
                 newest = vers[0] if vers else None
                 try:
                     got = _clone(cfg, dirs, info, log)
+                    row["attempts"] = got.get("attempts") or 0
                     cpack = got["pack_dir"]
                     lack_new = _lacking(cpack, need)
                     if newest is None or len(lack_new) < len(_lacking(newest, need)):
@@ -514,7 +634,14 @@ def install(cfg: dict, dirs: dict, name: str, keys: list[str], with_deps: bool =
                 row["msg"] += f"（仍缺：{'、'.join(row['lack'])}）"
         except Exception as exc:  # noqa: BLE001 — 逐包记账，一个包炸不影响别的包
             row["msg"] = f"{type(exc).__name__}: {exc}"
+            row["attempts"] = getattr(exc, "attempts", 0) or 0
         rows.append(row)
+        q["rows"][key] = {
+            "status": row["status"], "msg": (row["msg"] or "")[:300],
+            "commit": row["commit"], "attempts": row.get("attempts") or 0,
+            "at": datetime.now().isoformat(timespec="seconds"),
+        }
+        _queue_save(dirs, name, q)
 
     ok = [r for r in rows if r["status"] == "ok"]
     _paths.log(
@@ -523,10 +650,17 @@ def install(cfg: dict, dirs: dict, name: str, keys: list[str], with_deps: bool =
         + f" reused={sum(1 for r in ok if r['reused'])}"
         + f" refreshed={sum(1 for r in ok if r['refreshed'])}",
     )
+    failed_keys = [r["key"] for r in rows if r["status"] != "ok"]
+    q["done"] = True
+    q["failed_keys"] = failed_keys
+    _queue_save(dirs, name, q)
+
     return {
         "env": name,
         "rows": rows,
         "ok": len(ok),
+        "failed_keys": failed_keys,
+        "queue": str(_qpath(dirs, name)),
         "failed": len(rows) - len(ok),
         "reused": sum(1 for r in ok if r["reused"]),
         "refreshed": sum(1 for r in ok if r["refreshed"]),
