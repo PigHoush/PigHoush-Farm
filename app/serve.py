@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ops import catalog, comfyver, discover, engine, enginemgr, engineswap, packpin, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, scan, wfpacks, workflow  # noqa: E402
+from ops import catalog, comfyver, discover, engine, enginemgr, engineswap, packpin, packrunner, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, scan, wfpacks, workflow  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
@@ -687,7 +687,9 @@ class Handler(BaseHTTPRequestHandler):
             qs3 = parse_qs(u.query)
             nm = (qs3.get("name") or [""])[0]
             if not nm:
-                self._json({"ok": False, "msg": "缺 name"}, 400)
+                # 不带 name = 跨环境的装包队列（全局），带 name 仍是那个环境自己的续装清单
+                st = packrunner.read_state(dirs)
+                self._json({"ok": True, "queue": st, "running": packrunner.is_running()})
                 return
             q = wfpacks.queue_read(dirs, nm)
             self._json({"ok": True, "queue": q, "pending": wfpacks.pending(dirs, nm)})
@@ -717,13 +719,13 @@ class Handler(BaseHTTPRequestHandler):
         cfg = paths.load_config()
         dirs = paths.ensure_dirs(cfg)
         ENGINE_PATHS = ("/api/engine/build", "/api/engine/remove", "/api/engine/staging")
-        if not name and u.path != "/api/comfyver/gc" and u.path not in ENGINE_PATHS:  # gc/引擎池是全局的
+        GLOBAL_PATHS = ("/api/comfyver/gc", "/api/packqueue/ctl")  # 不属于某个环境的全局动作
+        if not name and u.path not in GLOBAL_PATHS and u.path not in ENGINE_PATHS:  # gc/引擎池/队列控制是全局的
             self._json({"ok": False, "msg": "缺 name"}, 400)
             return
 
         # propose / create 是「造环境」，此时 profile 还不存在，不能套用「环境必须已存在」的校验。
-        # comfyver/gc 是全局清理，不属于某个环境。
-        if u.path not in ("/api/propose", "/api/create", "/api/comfyver/gc") + ENGINE_PATHS:
+        if u.path not in ("/api/propose", "/api/create") + GLOBAL_PATHS + ENGINE_PATHS:
             if not (dirs["profiles"] / name / "profile.toml").exists():
                 self._json({"ok": False, "msg": f"没有这个环境：{name}"}, 400)
                 return
@@ -971,6 +973,52 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "resume": resume,
                         "msg": (f"继续装上次没成的 {len(keys)} 个" if resume
                                 else f"已开始装 {len(keys)} 个节点包")})
+        elif u.path == "/api/packqueue":
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads((self.rfile.read(length) or b"{}").decode("utf-8"))
+            except ValueError:
+                self._json({"ok": False, "msg": "请求体不是合法 JSON"}, 400)
+                return
+            keys = [str(k) for k in (body.get("keys") or []) if str(k).strip()]
+            need = {str(k): list(v) for k, v in (body.get("need") or {}).items()}
+            resume = bool(body.get("resume"))
+            if resume and not keys:
+                keys = [r["key"] for r in wfpacks.pending(dirs, name)]
+            if not keys:
+                doc, err = _wf_doc(body)
+                if err:
+                    self._json({"ok": False, "msg": err}, 400)
+                    return
+                ana = workflow.analyze(dirs, name, doc)
+                keys = list((ana.get("missing_by_package") or {}).keys())
+                need = need or {k: list(v) for k, v in (ana.get("missing_by_package") or {}).items()}
+            try:
+                res = packrunner.enqueue(dirs, name, keys, need,
+                                         deps=bool(body.get("deps", True)), resume=resume)
+            except ValueError as exc:
+                self._json({"ok": False, "msg": str(exc)}, 400)
+                return
+            packrunner.start(cfg, dirs)
+            self._json({"ok": True, "item": res["item"], "dup": res["dup"],
+                        "msg": ("这条已经在队里了" if res["dup"]
+                                else f"已排进队列：{name} 的 {len(keys)} 个包")})
+        elif u.path == "/api/packqueue/ctl":
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads((self.rfile.read(length) or b"{}").decode("utf-8"))
+            except ValueError:
+                body = {}
+            action = str(body.get("action") or "")
+            try:
+                res = packrunner.ctl(dirs, action)
+            except ValueError as exc:
+                self._json({"ok": False, "msg": str(exc)}, 400)
+                return
+            if action in ("resume", "retry"):
+                packrunner.start(cfg, dirs)
+            paths.log(cfg, f"web packqueue {action}: {res}")
+            self._json({"ok": True, **res, "running": packrunner.is_running()})
         elif u.path == "/api/envnodedeps":
             node = (qs.get("node") or [""])[0]
             if not node:
