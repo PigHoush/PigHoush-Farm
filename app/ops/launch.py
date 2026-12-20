@@ -135,6 +135,24 @@ def start(cfg: dict, dirs: dict, name: str, wait_sec: int = 240) -> int:
     deps = pdir / "deps"
     if deps.is_dir():
         env["PYTHONPATH"] = str(deps) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    # 引擎只背 torch 底座；yaml / torchsde / aiohttp 属于「这份源码」，装在 deps 层里。
+    # 空白新建的环境没走过「装基础依赖」，直接起 main.py 只会甩一段 traceback 让用户自己猜
+    # （实测连撞 yaml、torchsde 两轮）。先探这三个包，缺哪个人话报哪个人话。
+    probe = subprocess.run(
+        [str(python), "-c", "import yaml, torchsde, aiohttp"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=180,
+    )
+    if probe.returncode != 0:
+        miss = [
+            ln.split("'")[1]
+            for ln in (probe.stderr or "").splitlines()
+            if "No module named" in ln and "'" in ln
+        ]
+        raise SystemExit(
+            f"依赖层里缺 ComfyUI 的基础依赖（{', '.join(miss) or 'yaml / torchsde / aiohttp'}）："
+            "先点这个环境上的「装基础依赖」，装完再启动"
+        )
+
     cmd = [
         str(python),
         "-B",

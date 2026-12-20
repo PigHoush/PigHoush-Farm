@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ops import catalog, comfyver, comfylog, discover, dlq, engine, enginemgr, engineswap, libintake, librunner, packpin, packrunner, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, repo as repo_mod, scan, smoke, wfpacks, workflow  # noqa: E402
+from ops import basedeps, catalog, comfyver, comfylog, discover, dlq, engine, enginemgr, engineswap, libintake, librunner, packpin, packrunner, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, repo as repo_mod, scan, smoke, wfpacks, workflow  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
@@ -223,7 +223,15 @@ def run_materialize(cfg: dict, dirs: dict, name: str, package: str) -> None:
         pdir = dirs["profiles"] / name
         scan_doc = json.loads((pdir / "state" / "scan.json").read_text(encoding="utf-8"))
         data = scan_doc["scan"] if isinstance(scan_doc.get("scan"), dict) else scan_doc
-        cfg["_engine_id"] = profile.engine_id(data)
+        # 清单里已经写明 engine 就用它：空白新建的环境（）的 engine 是用户在引擎池里
+        # 选的那台，目录名可能叫 py312-torch2.8-probe，而 engine_id() 只会按
+        # python/torch/cuda 推出 py312-torch2.8-cu129 —— 拿推导名去拼路径必然找不到。
+        # 老清单没有 engine 字段时才退回推导。
+        try:
+            declared = str(launch._read_toml_head(pdir / "profile.toml").get("engine") or "")
+        except OSError:
+            declared = ""
+        cfg["_engine_id"] = declared or profile.engine_id(data)
         cfg["_sharing"] = profile.classify_nodes(data["nodes"])
         result = materialize.materialize(cfg, dirs, name, data)
         _write_job(dirs, name, {
@@ -348,6 +356,28 @@ def run_overlay(cfg: dict, dirs: dict, name: str, mode: str) -> None:
         _write_job(dirs, name, {"kind": f"overlay-{mode}", "status": "error", "msg": str(exc)})
     except Exception as exc:  # noqa: BLE001
         _write_job(dirs, name, {"kind": f"overlay-{mode}", "status": "error", "msg": f"{type(exc).__name__}: {exc}"})
+
+
+def run_basedeps(cfg: dict, dirs: dict, name: str) -> None:
+    """把这份 ComfyUI 源码的 requirements 装进本环境 deps。
+
+    单独一个后台任务而不是挂在物化里：装依赖要联网、几百 MB、可能失败；物化本身是
+    「抄目录」，几秒钟的事。混在一起，物化的成败就说不清了。
+    """
+    _write_job(dirs, name, {"kind": "basedeps", "status": "running", "at": datetime.now().isoformat(timespec="seconds")})
+    try:
+        doc = basedeps.install(cfg, dirs, name)
+        _write_job(dirs, name, {
+            "kind": "basedeps", "status": "done", "at": datetime.now().isoformat(timespec="seconds"),
+            "installed": doc.get("installed"),
+            "failed": doc.get("failed") or [],
+            "verify": doc.get("verify"),
+        })
+        paths.log(cfg, f"web basedeps {name}: 装 {doc.get('installed')} 个，失败 {len(doc.get('failed') or [])} 个")
+    except SystemExit as exc:
+        _write_job(dirs, name, {"kind": "basedeps", "status": "error", "msg": str(exc)})
+    except Exception as exc:  # noqa: BLE001
+        _write_job(dirs, name, {"kind": "basedeps", "status": "error", "msg": f"{type(exc).__name__}: {exc}"})
 
 
 def run_create(cfg: dict, dirs: dict, name: str, source: str, engine: str) -> None:
@@ -917,7 +947,20 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     launch.start(cfg, dirs, name)
                 except SystemExit as exc:
+                    # 只写日志的话，前端只会看到「转了一圈还是没起来」，原因藏在 farm.log 里。
+                    # 启动前的依赖探测（缺 yaml/torchsde）就是靠这条把人话送到界面上。
                     paths.log(cfg, f"web start {name} 失败：{exc}")
+                    _write_job(dirs, name, {
+                        "kind": "start", "status": "error",
+                        "at": datetime.now().isoformat(timespec="seconds"), "msg": str(exc),
+                    })
+                except Exception as exc:  # noqa: BLE001
+                    paths.log(cfg, f"web start {name} 崩了：{type(exc).__name__}: {exc}")
+                    _write_job(dirs, name, {
+                        "kind": "start", "status": "error",
+                        "at": datetime.now().isoformat(timespec="seconds"),
+                        "msg": f"{type(exc).__name__}: {exc}",
+                    })
 
             threading.Thread(target=run, daemon=True).start()
             paths.log(cfg, f"web start {name}")
@@ -947,6 +990,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             threading.Thread(target=run_materialize, args=(cfg, dirs, name, package), daemon=True).start()
             self._json({"ok": True, "msg": "已开始物化，通常 1–3 分钟"})
+        elif u.path == "/api/basedeps":
+            threading.Thread(target=run_basedeps, args=(cfg, dirs, name), daemon=True).start()
+            self._json({"ok": True, "msg": "已开始装 ComfyUI 基础依赖，通常 2–5 分钟"})
         elif u.path == "/api/overlay":
             mode = (qs.get("mode") or ["plan"])[0]
             if mode not in ("plan", "build"):

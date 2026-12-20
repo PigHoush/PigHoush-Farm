@@ -307,6 +307,7 @@
         <button class="btn" id="btnPre" disabled>预检</button>
         <button class="btn" id="btnOvPlan" disabled title="只读：算出「来源包 - 引擎」还缺哪些包">依赖预览</button>
         <button class="btn" id="btnOvBuild" disabled title="真装：写进本环境 deps，可删目录回滚">装依赖</button>
+        <button class="btn" id="btnBaseDeps" disabled title="把这份 ComfyUI 源码的 requirements 装进本环境 deps。空白新建的环境必须装一次，否则启动就缺 yaml / torchsde">装基础依赖</button>
         <button class="btn" id="btnRefresh">刷新</button>
       </div>
       <div id="envHint" class="empty" style="padding:10px 0 0"></div>
@@ -518,6 +519,7 @@ function render() {
     bPre.disabled = false;
     document.getElementById('btnOvPlan').disabled = false;
     document.getElementById('btnOvBuild').disabled = !env.materialized;
+    document.getElementById('btnBaseDeps').disabled = !env.materialized;  // 要源码的 requirements.txt，没物化还没源码
     hint.textContent = env.materialized ? '' : '还没物化：先跑 materialize，或在 CLI 里生成 base。';
     const lines = env.log_tail.length ? env.log_tail : state.farm_log;
     document.getElementById('log').textContent = lines.join('\n') || '暂无日志';
@@ -2198,13 +2200,31 @@ function act(kind) {
   if (!selected) return;
   const btn = document.getElementById(kind === 'start' ? 'btnStart' : 'btnStop');
   btn.disabled = true;
-  document.getElementById('envHint').textContent =
+  const hint = document.getElementById('envHint');
+  hint.textContent =
     kind === 'start' ? '已提交启动，就绪约 100–160 秒，页面每 5 秒刷新 …' : '正在停止 …';
-  fetch(`/api/${kind}?name=${encodeURIComponent(selected)}`, { method: 'POST' })
+  const who = selected;
+  fetch(`/api/${kind}?name=${encodeURIComponent(who)}`, { method: 'POST' })
     .then(r => r.json())
-    .then(d => { document.getElementById('envHint').textContent = d.msg || ''; })
-    .catch(e => { document.getElementById('envHint').textContent = '请求失败：' + e.message; })
+    .then(d => { hint.textContent = d.msg || ''; if (kind === 'start' && d.ok) watchStart(who); })
+    .catch(e => { hint.textContent = '请求失败：' + e.message; })
     .finally(() => setTimeout(load, 1200));
+}
+
+// 启动被前置检查拦下时（比如依赖层缺 yaml/torchsde），后端会把那句话写进 job。
+// 这里盯 30 秒，把它端到界面上——不然界面上只看到「转一圈还是没起来」，原因埋在 farm.log 里。
+async function watchStart(name) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < 30 * 1000) {
+    await new Promise(s => setTimeout(s, 2000));
+    let job = {};
+    try { job = await (await fetch(`/api/job?name=${encodeURIComponent(name)}`, { cache: 'no-store' })).json(); } catch (e) { continue; }
+    if (job.kind === 'start' && job.status === 'error') {
+      document.getElementById('envHint').textContent = job.msg || '启动失败';
+      load();
+      return;
+    }
+  }
 }
 
 document.getElementById('btnStart').onclick = () => act('start');
@@ -2249,6 +2269,40 @@ async function overlayRun(mode) {
 }
 document.getElementById('btnOvPlan').onclick = () => overlayRun('plan');
 document.getElementById('btnOvBuild').onclick = () => overlayRun('build');
+
+// 基础依赖：这份 ComfyUI 源码自己的 requirements，装进本环境 deps
+async function baseDepsRun() {
+  if (!selected) return;
+  const box = document.getElementById('ovl');
+  box.style.display = 'block';
+  box.dataset.for = selected;
+  box.textContent = '正在装 ComfyUI 基础依赖，几百 MB 要几分钟，别关页面 …';
+  try {
+    const r = await fetch(`/api/basedeps?name=${encodeURIComponent(selected)}`, { method: 'POST' });
+    const d = await r.json();
+    if (!d.ok) { box.textContent = d.msg || '提交失败'; return; }
+  } catch (e) { box.textContent = '请求失败：' + e.message; return; }
+  const t0 = Date.now();
+  while (Date.now() - t0 < 20 * 60 * 1000) {
+    await new Promise(s => setTimeout(s, 3000));
+    let job = {};
+    try { job = await (await fetch(`/api/job?name=${encodeURIComponent(selected)}`, { cache: 'no-store' })).json(); } catch (e) { continue; }
+    if (job.status === 'running') continue;
+    if (job.status === 'error') { box.textContent = '失败：' + (job.msg || ''); load(); return; }
+    if (job.kind === 'basedeps') {
+      const v = job.verify || {};
+      box.innerHTML = `<div>已装 ${job.installed ?? 0} 个 · 失败 ${(job.failed || []).length} 个</div>`
+        + (v.ok
+          ? `<div class="summary">体检通过：torch ${esc(v.torch || '?')} · CUDA ${v.cuda ? '可用' : '不可用（要查是不是 deps 里的包把引擎那份盖了）'}</div>`
+          : `<div class="summary" style="color:#c0392b">体检没过：${esc(v.msg || '导入失败')}</div>`);
+      load();
+      return;
+    }
+    return;  // 别的任务占了 job 槽位就停手，不抢
+  }
+  box.textContent = '等太久了，去环境目录的 state\\basedeps.log 看进度';
+}
+document.getElementById('btnBaseDeps').onclick = baseDepsRun;
 
 document.getElementById('btnPre').onclick = async () => {
   if (!selected) return;
