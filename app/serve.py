@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ops import catalog, comfyver, discover, engine, enginemgr, engineswap, packpin, packrunner, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, scan, wfpacks, workflow  # noqa: E402
+from ops import catalog, comfyver, discover, dlq, engine, enginemgr, engineswap, packpin, packrunner, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, scan, wfpacks, workflow  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
@@ -693,6 +693,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             q = wfpacks.queue_read(dirs, nm)
             self._json({"ok": True, "queue": q, "pending": wfpacks.pending(dirs, nm)})
+        elif u.path == "/api/downloads":
+            # 全局：模型下载队列 + 中央库实际落盘根（library 不存在时是回落根）
+            self._json({"ok": True, "queue": dlq.read_state(dirs), "running": dlq.is_running(),
+                        "lib": dlq.lib_info(cfg)})
         elif u.path == "/api/envnodes":
             name = (parse_qs(u.query).get("name") or [""])[0]
             if not name or not (dirs["profiles"] / name / "profile.toml").exists():
@@ -719,7 +723,8 @@ class Handler(BaseHTTPRequestHandler):
         cfg = paths.load_config()
         dirs = paths.ensure_dirs(cfg)
         ENGINE_PATHS = ("/api/engine/build", "/api/engine/remove", "/api/engine/staging")
-        GLOBAL_PATHS = ("/api/comfyver/gc", "/api/packqueue/ctl")  # 不属于某个环境的全局动作
+        GLOBAL_PATHS = ("/api/comfyver/gc", "/api/packqueue/ctl", "/api/download",
+                        "/api/downloads/ctl")  # 不属于某个环境的全局动作
         if not name and u.path not in GLOBAL_PATHS and u.path not in ENGINE_PATHS:  # gc/引擎池/队列控制是全局的
             self._json({"ok": False, "msg": "缺 name"}, 400)
             return
@@ -1019,6 +1024,37 @@ class Handler(BaseHTTPRequestHandler):
                 packrunner.start(cfg, dirs)
             paths.log(cfg, f"web packqueue {action}: {res}")
             self._json({"ok": True, **res, "running": packrunner.is_running()})
+        elif u.path == "/api/download":
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads((self.rfile.read(length) or b"{}").decode("utf-8"))
+            except ValueError:
+                self._json({"ok": False, "msg": "请求体不是合法 JSON"}, 400)
+                return
+            try:
+                res = dlq.enqueue(cfg, dirs, body)
+            except ValueError as exc:
+                self._json({"ok": False, "msg": str(exc)}, 400)
+                return
+            dlq.start(cfg, dirs)
+            self._json({"ok": True, "item": res["item"], "dup": res["dup"], "lib": dlq.lib_info(cfg),
+                        "msg": "这条已经在队里了" if res["dup"] else res["msg"]})
+        elif u.path == "/api/downloads/ctl":
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads((self.rfile.read(length) or b"{}").decode("utf-8"))
+            except ValueError:
+                body = {}
+            action = str(body.get("action") or "")
+            try:
+                res = dlq.ctl(cfg, dirs, action, str(body.get("id") or ""))
+            except ValueError as exc:
+                self._json({"ok": False, "msg": str(exc)}, 400)
+                return
+            if action in ("resume", "retry"):
+                dlq.start(cfg, dirs)
+            paths.log(cfg, f"web downloads {action}: {res}")
+            self._json({"ok": True, **res, "running": dlq.is_running()})
         elif u.path == "/api/envnodedeps":
             node = (qs.get("node") or [""])[0]
             if not node:

@@ -360,6 +360,26 @@
       <div id="qList" class="empty" style="padding:6px 0">—</div>
     </section>
 
+    <section class="card" id="cardDl">
+      <h2>模型下载 <span class="summary" style="font-weight:400">直链下进中央库，断点续传；只落文件，不动任何环境</span>
+        <button class="btn xs" id="btnDlRefresh" style="margin-left:8px">刷新</button></h2>
+      <div class="summary" id="dlLib" style="margin:0 0 8px">—</div>
+      <div class="toolbar" style="padding:0 0 8px;flex-wrap:wrap;gap:6px">
+        <input id="dlUrl" class="inp mono" style="flex:1 1 380px;min-width:240px"
+          placeholder="https://huggingface.co/<repo>/resolve/main/<file>.safetensors">
+        <select id="dlKind" class="inp" style="width:150px"></select>
+        <input id="dlName" class="inp mono" style="width:200px" placeholder="文件名（留空从 URL 取）">
+        <button class="btn xs primary" id="btnDlAdd">加入下载</button>
+      </div>
+      <div class="toolbar" style="padding:0 0 8px">
+        <button class="btn xs" id="btnDlPause">暂停</button>
+        <button class="btn xs" id="btnDlRetry">重试失败</button>
+        <button class="btn xs" id="btnDlClear">清已完成</button>
+        <span class="summary" id="dlState" style="margin:0 0 0 8px"></span>
+      </div>
+      <div id="dlList" class="empty" style="padding:6px 0">—</div>
+    </section>
+
     <section class="card" id="cardAssets">
       <h2>资产库 <span class="summary" style="font-weight:400">同一份字节多环境引用；hardlink 摊平后按物理占用记账</span>
         <button class="btn xs" id="btnAssetsScan" style="margin-left:8px">重扫</button></h2>
@@ -950,6 +970,138 @@ document.getElementById('btnQPause').onclick = () =>
 document.getElementById('btnQRetry').onclick = () => qCtl('retry');
 document.getElementById('btnQClear').onclick = () => qCtl('clear');
 qLoad();
+
+// ---- 模型下载：一条 URL = 一条队列项，落盘到中央库 <分类>/<文件名> ----
+let dlTimer = null;
+let dlKinds = [];
+
+function fmtBytes(n) {
+  n = Number(n) || 0;
+  if (n >= 1073741824) return (n / 1073741824).toFixed(2) + ' GB';
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+  if (n >= 1024) return (n / 1024).toFixed(0) + ' KB';
+  return n + ' B';
+}
+
+function dlBar(x) {
+  const got = Number(x.got) || 0, total = Number(x.total) || 0;
+  if (!total) return `${fmtBytes(got)} / 体积未知`;
+  const pct = Math.min(100, Math.round(got / total * 100));
+  const tone = x.status === 'error' ? 'var(--dy-stop)' : 'var(--dy-accent)';
+  return `<div style="display:flex;align-items:center;gap:8px">
+    <div style="flex:1;min-width:90px;height:4px;background:rgba(255,255,255,.08);border-radius:2px;overflow:hidden">
+      <div style="width:${pct}%;height:100%;background:${tone}"></div></div>
+    <span class="mono" style="white-space:nowrap">${pct}% · ${fmtBytes(got)}/${fmtBytes(total)}${x.speed > 0 ? ' · ' + fmtBytes(x.speed) + '/s' : ''}</span></div>`;
+}
+
+async function dlLoad() {
+  const box = document.getElementById('dlList');
+  const st = document.getElementById('dlState');
+  try {
+    const d = await (await fetch('/api/downloads', { cache: 'no-store' })).json();
+    if (!d.ok) throw new Error(d.msg || '读下载队列失败');
+    const q = d.queue || { items: [], paused: false };
+    const items = q.items || [];
+    const lib = d.lib || {};
+    document.getElementById('dlLib').innerHTML = `落盘根：<span class="mono">${esc(lib.root || '—')}</span>`
+      + (lib.fallback ? ` <span style="color:#c98a1a">（config 里写的 <span class="mono">${esc(lib.raw)}</span> 不存在，已回落到这里）</span>` : '')
+      + `<span style="opacity:.6"> · 代理 ${esc(lib.proxy || '直连')}</span>`;
+    if (!dlKinds.length && lib.kinds) {
+      dlKinds = lib.kinds;
+      document.getElementById('dlKind').innerHTML = '<option value="">自动判断</option>'
+        + lib.kinds.map(k => `<option value="${k}">${k}</option>`).join('');
+    }
+    document.getElementById('btnDlPause').textContent = q.paused ? '继续' : '暂停';
+    const busy = items.filter(x => x.status === 'running').length;
+    const queued = items.filter(x => x.status === 'queued').length;
+    st.textContent = `${items.length} 条 · ${busy ? busy + ' 条在下载' : '空闲'}${queued ? ` · ${queued} 排队` : ''}${q.paused ? ' · 已暂停' : ''}`;
+    clearTimeout(dlTimer);
+    if (busy) dlTimer = setTimeout(dlLoad, 1000);
+    if (!items.length) {
+      box.className = 'empty';
+      box.textContent = '还没有下载任务：粘一条 HF / ModelScope 直链，点「加入下载」';
+      return;
+    }
+    box.className = '';
+    box.innerHTML = `<table class="pt"><thead><tr>
+        <th>文件</th><th>分类</th><th style="width:300px">进度</th><th>状态</th><th style="width:52px"></th>
+      </tr></thead><tbody>${items.map(x => {
+        const label = { queued: '排队', running: '在下载', done: '已下完', error: '失败', canceled: '已取消', interrupted: '被中断' }[x.status] || x.status;
+        const tone = x.status === 'error' ? 'color:var(--dy-stop)'
+          : x.status === 'running' ? 'color:var(--dy-accent)'
+            : x.status === 'done' ? 'color:var(--dy-accent)'
+              : x.status === 'interrupted' ? 'color:#c98a1a' : '';
+        const kill = (x.status === 'queued' || x.status === 'running')
+          ? `<button class="btn xs" data-dlkill="${esc(x.id)}" title="取消">✕</button>` : '';
+        const note = (x.status === 'error' || x.status === 'interrupted') && x.msg
+          ? `<div class="summary" style="margin:2px 0 0;color:#c98a1a">${esc(x.msg)}</div>` : '';
+        return `<tr><td class="mono" style="word-break:break-all">${esc(x.name)}${note}</td>
+          <td class="mono">${esc(x.kind || '')}</td>
+          <td>${dlBar(x)}</td>
+          <td style="${tone}">${label}</td>
+          <td>${kill}</td></tr>`;
+      }).join('')}</tbody></table>`;
+    box.querySelectorAll('[data-dlkill]').forEach(b => {
+      b.onclick = () => dlCtl('cancel', b.getAttribute('data-dlkill'));
+    });
+  } catch (e) {
+    box.className = 'empty';
+    box.textContent = '读下载队列失败：' + e.message;
+  }
+}
+
+async function dlCtl(action, id) {
+  const st = document.getElementById('dlState');
+  try {
+    const r = await (await fetch('/api/downloads/ctl', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, id: id || '' }),
+    })).json();
+    st.textContent = r.ok ? (r.msg || '') : ('失败：' + (r.msg || ''));
+  } catch (e) {
+    st.textContent = '失败：' + e.message;
+  }
+  dlLoad();
+}
+
+async function dlAdd() {
+  const btn = document.getElementById('btnDlAdd');
+  const st = document.getElementById('dlState');
+  const url = document.getElementById('dlUrl').value.trim();
+  if (!url) { st.textContent = '先粘一条直链'; return; }
+  btn.disabled = true;
+  st.textContent = '正在探体积并入队 …';
+  try {
+    const r = await (await fetch('/api/download', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        url,
+        kind: document.getElementById('dlKind').value,
+        name: document.getElementById('dlName').value.trim(),
+      }),
+    })).json();
+    if (r.ok) {
+      st.textContent = r.msg || '已入队';
+      document.getElementById('dlUrl').value = '';
+      document.getElementById('dlName').value = '';
+    } else {
+      st.textContent = '失败：' + (r.msg || '');
+    }
+  } catch (e) {
+    st.textContent = '失败：' + e.message;
+  }
+  btn.disabled = false;
+  dlLoad();
+}
+
+document.getElementById('btnDlAdd').onclick = () => dlAdd();
+document.getElementById('dlUrl').addEventListener('keydown', e => { if (e.key === 'Enter') dlAdd(); });
+document.getElementById('btnDlRefresh').onclick = () => dlLoad();
+document.getElementById('btnDlPause').onclick = () =>
+  dlCtl(document.getElementById('btnDlPause').textContent === '暂停' ? 'pause' : 'resume');
+document.getElementById('btnDlRetry').onclick = () => dlCtl('retry');
+document.getElementById('btnDlClear').onclick = () => dlCtl('clear');
+dlLoad();
 
 document.getElementById('btnWfFile').onclick = () => {
   const p = document.getElementById('wfPath').value.trim();
@@ -1605,6 +1757,7 @@ async function load() {
     render();
     loadOverview();
     qLoad();
+    dlLoad();
   } catch (e) {
     document.getElementById('log').textContent = '连不上 Farm 服务（8819）：' + e.message;
   }
