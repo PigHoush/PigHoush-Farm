@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ops import catalog, comfyver, discover, dlq, engine, enginemgr, engineswap, libintake, librunner, packpin, packrunner, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, repo as repo_mod, scan, wfpacks, workflow  # noqa: E402
+from ops import catalog, comfyver, comfylog, discover, dlq, engine, enginemgr, engineswap, libintake, librunner, packpin, packrunner, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, repo as repo_mod, scan, smoke, wfpacks, workflow  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
@@ -138,6 +138,23 @@ def _preflight(cfg: dict, dirs: dict, name: str) -> dict:
         pinned = (head.get("comfyui") or "")[: len(cur)] if cur else ""
         if cur and pinned and cur != pinned:
             rows.append({"level": "warn", "item": "版本漂移", "detail": f"清单 {pinned} ≠ 当前 {cur}"})
+
+    # 节点 import 体检：判据是 ComfyUI 自己上次启动的日志（见 ops/comfylog.py）。
+    # 没启动过就只是「没有依据」，不算问题，别把它做成红条吓人。
+    ic = smoke.last(dirs, name)
+    if not ic:
+        rows.append({"level": "info", "item": "节点导入",
+                     "detail": "还没有启动日志，启动一次后自动生成体检依据"})
+    elif ic.get("ok"):
+        rows.append({"level": "ok", "item": "节点导入",
+                     "detail": f"{ic.get('total')} 个节点全部 import 成功"})
+    else:
+        bad = ic.get("failed") or []
+        names = "、".join(x.get("node", "") for x in bad[:2])
+        more = f" 等 {len(bad)} 个" if len(bad) > 2 else ""
+        rows.append({"level": "warn", "item": "节点导入",
+                     "detail": f"{ic.get('total')} 个里 {len(bad)} 个 import 失败：{names}{more}",
+                     "fix": "看「节点导入」详情，按原因补依赖"})
 
     return {
         "name": name,
@@ -581,6 +598,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "msg": f"没有这个环境：{name}"}, 400)
                 return
             self._json(_preflight(cfg, dirs, name))
+        elif u.path == "/api/importcheck":
+            # GET：只回上次结果；没跑过就现算一次（毫秒级，纯读日志）
+            name = (parse_qs(u.query).get("name") or [""])[0]
+            if not name or not (dirs["profiles"] / name).is_dir():
+                self._json({"ok": None, "msg": f"没有这个环境：{name}"}, 400)
+                return
+            self._json(smoke.last(dirs, name) or smoke.check(cfg, dirs, name))
         elif u.path == "/api/job":
             name = (parse_qs(u.query).get("name") or [""])[0]
             self._json(_read_job(dirs, name))
@@ -771,6 +795,11 @@ class Handler(BaseHTTPRequestHandler):
             if not (dirs["profiles"] / name / "profile.toml").exists():
                 self._json({"ok": False, "msg": f"没有这个环境：{name}"}, 400)
                 return
+
+        if u.path == "/api/importcheck":
+            # 重新解析最近一份启动日志（纯读文件，毫秒级）
+            self._json(smoke.check(cfg, dirs, name))
+            return
 
         if u.path in ("/api/engine/build", "/api/engine/remove", "/api/engine/staging"):
             length = int(self.headers.get("Content-Length") or 0)
@@ -1255,6 +1284,12 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/api/stop":
             launch.stop(cfg, dirs, name)
             paths.log(cfg, f"web stop {name}")
+            # 停服后这次启动的日志已经写全，顺势体检一遍节点导入（读日志，毫秒级）。
+            # 放这里而不是物化后面：物化时不启动 ComfyUI，没有当次日志可读。
+            try:
+                smoke.check(cfg, dirs, name)
+            except OSError as exc:
+                paths.log(cfg, f"importcheck {name} 停止后体检失败：{exc}")
             self._json({"ok": True, "msg": "已停止"})
         else:
             self.send_error(404)
