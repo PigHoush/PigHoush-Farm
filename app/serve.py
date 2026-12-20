@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ops import catalog, comfyver, discover, dlq, engine, enginemgr, engineswap, packpin, packrunner, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, repo as repo_mod, scan, wfpacks, workflow  # noqa: E402
+from ops import catalog, comfyver, discover, dlq, engine, enginemgr, engineswap, libintake, packpin, packrunner, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, repo as repo_mod, scan, wfpacks, workflow  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
@@ -697,6 +697,13 @@ class Handler(BaseHTTPRequestHandler):
             # 全局：模型下载队列 + 中央库实际落盘根（library 不存在时是回落根）
             self._json({"ok": True, "queue": dlq.read_state(dirs), "running": dlq.is_running(),
                         "lib": dlq.lib_info(cfg)})
+        elif u.path == "/api/lib/intake":
+            # 只读规划：把各来源包 models 里的模型收进中央库要复制多少、能硬链接多少。
+            # 绝不写盘——真正入库要用户按了才动，这里只是把账摊开。
+            try:
+                self._json(libintake.plan(cfg, dirs))
+            except Exception as exc:  # noqa: BLE001
+                self._json({"ok": False, "msg": f"算不出来：{type(exc).__name__} {exc}"}, 500)
         elif u.path == "/api/repo":
             # 列仓库里的文件：/api/repo?text=owner/repo[&site=hf|ms][&rev=main]
             qs4 = parse_qs(u.query)

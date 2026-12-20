@@ -408,9 +408,11 @@
     <section class="card" id="cardAssets">
       <h2>资产库 <span class="summary" style="font-weight:400">同一份字节多环境引用；hardlink 摊平后按物理占用记账</span>
         <button class="btn xs" id="btnAssetsScan" style="margin-left:8px">重扫</button>
-        <button class="btn xs" id="btnRelib" style="margin-left:6px" title="把库根和分类重写进每个环境的 extra_model_paths.yaml。只改 yaml，不复制不移动任何模型；已在 yaml 里的分类，新文件重启 ComfyUI 就能看见，不必重挂">重挂库到环境</button></h2>
+        <button class="btn xs" id="btnRelib" style="margin-left:6px" title="把库根和分类重写进每个环境的 extra_model_paths.yaml。只改 yaml，不复制不移动任何模型；已在 yaml 里的分类，新文件重启 ComfyUI 就能看见，不必重挂">重挂库到环境</button>
+        <button class="btn xs" id="btnIntake" style="margin-left:6px" title="只读算账：把各来源包 models 里的模型收进库，要复制多少、能硬链接多少、库里已有多少。会读文件首尾算指纹，几秒；不复制不移动任何文件">入库规划（只读）</button></h2>
       <div class="summary" id="assetSum" style="margin:0 0 8px">点「重扫」清点一遍（只读，1 秒级）</div>
       <div class="summary" id="relibOut" style="margin:0 0 8px;display:none"></div>
+      <div id="intakeOut" style="display:none;margin:0 0 10px"></div>
       <div id="assetDups"></div>
       <div id="assetList" class="empty" style="padding:6px 0">—</div>
     </section>
@@ -724,6 +726,44 @@ async function loadAssets(force) {
 
 document.getElementById('btnAssetsScan').onclick = () => loadAssets(true);
 document.getElementById('btnRelib').onclick = relib;
+document.getElementById('btnIntake').onclick = intake;
+
+// ---- 入库规划（只读）：只算账，不复制不移动。几百 GB 的事必须人说了才跑 ----
+async function intake() {
+  const btn = document.getElementById('btnIntake');
+  const out = document.getElementById('intakeOut');
+  const old = btn.textContent;
+  btn.disabled = true; btn.textContent = '算账中…';
+  out.style.display = '';
+  out.innerHTML = '<div class="summary">正在读体积与指纹（来源 495 GB 级，几秒）…</div>';
+  try {
+    const d = await (await fetch('/api/lib/intake')).json();
+    if (!d.ok) throw new Error(d.msg || '失败');
+    const act = { present: '已在库', relink: '补路径', link: '硬链接', copy: '复制' };
+    const rows = d.detail.slice().sort((a, b) => b.bytes - a.bytes);
+    const show = rows.slice(0, 60);
+    out.innerHTML = `<div class="summary" style="margin:0 0 6px">${esc(d.msg)}</div>`
+      + `<div class="summary" style="margin:0 0 8px">库根 <span class="mono">${esc(d.lib)}</span> · 卷 ${esc(d.lib_volume || '?')}`
+      + `${d.lib_fallback ? ' · <span style="color:var(--dy-warn)">回落</span>' : ''}`
+      + ` · 库里现有 ${d.lib_files} 个 ${fmtGB(d.lib_bytes / 1073741824)}</div>`
+      + '<table class="pt"><thead><tr><th>动作</th><th>分类</th><th>入库落点</th><th>体积</th><th>来源</th></tr></thead><tbody>'
+      + show.map(x => `<tr>
+          <td><span class="bdg">${act[x.action] || esc(x.action)}</span></td>
+          <td class="mono">${esc(x.kind || '—')}</td>
+          <td class="mono" style="max-width:400px">${esc(x.rel)}`
+        + (x.lib_rel && x.action !== 'present' ? `<div class="summary mono">库里已有 ${esc(x.lib_rel)}</div>` : '')
+        + (x.extra.length ? `<div class="summary">来源里另有 ${x.extra.length} 份同内容，只入库一份</div>` : '')
+        + `</td>
+          <td class="mono">${fmtBytes(x.bytes)}</td>
+          <td class="mono" style="max-width:300px">${esc(x.models)}</td>
+        </tr>`).join('')
+      + '</tbody></table>'
+      + (rows.length > show.length ? `<div class="summary" style="margin:8px 0 0">按体积降序只列前 ${show.length} 条，共 ${rows.length} 条</div>` : '')
+      + `<div class="summary" style="margin:8px 0 0">${esc(d.note)}</div>`;
+  } catch (e) {
+    out.innerHTML = `<div class="summary" style="color:var(--dy-warn)">失败：${esc(e.message)}</div>`;
+  } finally { btn.disabled = false; btn.textContent = old; }
+}
 
 // ---- 重挂库：只重写每个环境的 extra_model_paths.yaml，不碰模型文件 ----
 async function relib() {
@@ -2408,6 +2448,11 @@ if (onlyCard) {
 // 深链接：?rl=1 直接跑一遍「重挂库到环境」并展开结果（截图/排障用，无头浏览器点不了按钮）
 if (new URLSearchParams(location.search).get('rl') === '1') {
   setTimeout(() => relib(), 600);
+}
+
+// 深链接：?li=1 直接跑一遍「入库规划（只读）」并展开结果（截图/排障用，无头浏览器点不了按钮）
+if (new URLSearchParams(location.search).get('li') === '1') {
+  setTimeout(() => intake(), 600);
 }
 
 // 深链接：?nolog=1 藏掉底部日志条（截图/排障时它常挡住卡片下沿）

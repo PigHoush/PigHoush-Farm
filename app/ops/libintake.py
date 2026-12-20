@@ -1,0 +1,219 @@
+"""入库规划（只读）：把散在各来源包 `ComfyUI\\models` 里的模型收进中央库，代价是多少。
+
+为什么先做「只读规划」而不是直接入库：这一步会碰几百 GB，而且**跨卷复制会让占用先翻倍**，
+收益要等到来源包退役才兑现。所以先把账摊开——库里已有什么、多少能硬链接（同卷 0 字节）、
+多少必须复制（跨卷）、大概要跑多久——让用户自己决定，不替他按下这个按钮。
+
+判「库里有同一份」的规则：**体积相同才去算指纹**（首尾各 8 MB + 体积），
+否则 494 GB 全读一遍要几分钟。体积不同的绝不可能是同一份，不必读。
+"""
+from __future__ import annotations
+
+import os
+import shutil
+from collections import defaultdict
+from pathlib import Path
+
+from . import assets as _assets
+from . import paths
+
+MIN_BYTES = 1024 * 1024  # 小于 1 MB 的不当模型算（config.json / tokenizer 这类跟着权重走，不单独入库）
+ASSUME_MBPS = 150  # 机械盘顺序读的粗估，只用来给个量级
+
+
+def _vol(p: Path | str) -> str:
+    return (os.path.splitdrive(str(p))[0] or "").upper()
+
+
+def _walk_models(root: Path) -> list[dict]:
+    rows: list[dict] = []
+    if not root.is_dir():
+        return rows
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if not d.startswith("_")]
+        for name in filenames:
+            p = Path(dirpath) / name
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            if st.st_size < MIN_BYTES:
+                continue
+            rel = Path(os.path.relpath(str(p), str(root))).as_posix()
+            rows.append({
+                "path": str(p),
+                "rel": rel,
+                "kind": rel.split("/")[0] if "/" in rel else "",
+                "bytes": st.st_size,
+            })
+    return rows
+
+
+def sources(dirs: dict) -> list[dict]:
+    """各环境的来源包 models。同一个包被多个环境引用时合并成一条。"""
+    found: dict[str, dict] = {}
+    for p in sorted(dirs["profiles"].iterdir()):
+        toml = p / "profile.toml"
+        if not toml.exists():
+            continue
+        try:
+            pkg = _assets.source_package(toml)
+        except SystemExit:
+            continue
+        models = pkg / "ComfyUI" / "models"
+        if not models.is_dir():
+            continue
+        key = str(models).lower()
+        row = found.get(key)
+        if row is None:
+            found[key] = {"models": str(models), "package": str(pkg),
+                          "volume": _vol(models), "profiles": [p.name]}
+        elif p.name not in found[key]["profiles"]:
+            found[key]["profiles"].append(p.name)
+    return list(found.values())
+
+
+def plan(cfg: dict, dirs: dict) -> dict:
+    """只读：算出「把这些模型的字节收进库」的四种去处。
+
+    `present` / `relink` / `link` / `copy` 四类的区别很要紧：
+
+    - `present`：库里同路径、同内容，什么都不用做
+    - `relink`：库里已有这份字节但路径不同（比如来源把它塞在 `diffusion_models/vae/` 下），
+      库内补一个硬链接到正确的分类路径 —— **0 字节**
+    - `link`：来源与库同卷，直接硬链接 —— **0 字节**
+    - `copy`：跨卷，只能真复制 —— 这才是要花时间和空间的那一批
+
+    同一份字节在来源里出现多次（H3 包的 `vae/x` 与 `diffusion_models/vae/MiniMax-H3/x` 就是
+    同一份）只入库一次，落点选「分类对、层数浅」的那个，其余记在 `extra` 里。
+    """
+    from . import fetch
+
+    lib, fell = paths.lib_root(cfg)
+    lib_vol = _vol(lib)
+    lib_rows = _walk_models(lib) if lib.is_dir() else []
+
+    by_size: dict[int, list[dict]] = defaultdict(list)
+    for r in lib_rows:
+        by_size[r["bytes"]].append(r)
+
+    fp_cache: dict[str, str] = {}
+
+    def fp(path: str) -> str:
+        if path not in fp_cache:
+            try:
+                fp_cache[path] = _assets._probe_hash(Path(path))
+            except OSError:
+                fp_cache[path] = ""
+        return fp_cache[path]
+
+    src_rows = sources(dirs)
+    src_all: list[dict] = []
+    for src in src_rows:
+        rows = _walk_models(Path(src["models"]))
+        for r in rows:
+            r["models"] = src["models"]
+            r["profiles"] = src["profiles"]
+            src_all.append(r)
+        src.update({"files": len(rows), "bytes": sum(r["bytes"] for r in rows),
+                    "in_lib": 0, "link_bytes": 0, "copy_bytes": 0, "relink_bytes": 0})
+
+    # 按体积分桶，同体积才读指纹；每个指纹组只入库一次
+    by_size_src: dict[int, list[dict]] = defaultdict(list)
+    for r in src_all:
+        by_size_src[r["bytes"]].append(r)
+    groups: list[list[dict]] = []
+    for size, cand in by_size_src.items():
+        same: dict[str, list[dict]] = defaultdict(list)
+        for r in cand:
+            same[fp(r["path"])].append(r)
+        for h, rows in same.items():
+            each = dict(rows[0])
+            groups.append(rows)
+
+    present: list[dict] = []
+    relink: list[dict] = []
+    to_link: list[dict] = []
+    to_copy: list[dict] = []
+
+    for rows in groups:
+        # 代表落点：分类与文件名猜得一致、层数最浅的那条
+        def score(r: dict) -> int:
+            guess = fetch.guess_kind(Path(r["rel"]).name)
+            s = 10 if guess and guess == r["kind"] else 0
+            return s - r["rel"].count("/")
+
+        rows.sort(key=score, reverse=True)
+        rep = rows[0]
+        item = {"models": rep["models"], "profiles": rep["profiles"], "kind": rep["kind"],
+                "rel": rep["rel"], "path": rep["path"], "bytes": rep["bytes"],
+                "fingerprint": fp(rep["path"]),
+                "extra": [{"rel": r["rel"], "models": r["models"], "bytes": r["bytes"]}
+                          for r in rows[1:]]}
+        src = next((s for s in src_rows if s["models"] == rep["models"]), None)
+
+        lib_hits = [c for c in by_size.get(rep["bytes"], []) if fp(c["path"]) == item["fingerprint"]]
+        same_path = [c for c in lib_hits if c["rel"].lower() == rep["rel"].lower()]
+        if same_path:
+            item["action"] = "present"
+            item["lib_rel"] = same_path[0]["rel"]
+            present.append(item)
+            if src:
+                src["in_lib"] += 1
+        elif lib_hits:
+            item["action"] = "relink"
+            item["lib_rel"] = lib_hits[0]["rel"]
+            relink.append(item)
+            if src:
+                src["relink_bytes"] += rep["bytes"]
+        elif _vol(rep["path"]) == lib_vol:
+            item["action"] = "link"
+            to_link.append(item)
+            if src:
+                src["link_bytes"] += rep["bytes"]
+        else:
+            item["action"] = "copy"
+            to_copy.append(item)
+            if src:
+                src["copy_bytes"] += rep["bytes"]
+
+    def mb(n: int) -> str:
+        return f"{n / 1073741824:.1f} GB"
+
+    copy_bytes = sum(x["bytes"] for x in to_copy)
+    link_bytes = sum(x["bytes"] for x in to_link)
+    relink_bytes = sum(x["bytes"] for x in relink)
+    present_bytes = sum(x["bytes"] for x in present)
+    total_src = sum(r["bytes"] for r in src_all)
+    dup_saved = sum(sum(e["bytes"] for e in x["extra"]) for x in (present + relink + to_link + to_copy))
+    base = lib if lib.is_dir() else dirs["assets"]
+    free = shutil.disk_usage(str(base)).free if base.is_dir() else 0
+    eta = int(copy_bytes / (ASSUME_MBPS * 1024 * 1024)) if copy_bytes else 0
+
+    return {
+        "ok": True,
+        "lib": str(lib),
+        "lib_volume": lib_vol,
+        "lib_fallback": fell,
+        "lib_free": free,
+        "lib_files": len(lib_rows),
+        "lib_bytes": sum(r["bytes"] for r in lib_rows),
+        "sources": src_rows,
+        "source_bytes": total_src,
+        "source_files": len(src_all),
+        "dup_bytes": dup_saved,
+        "present": {"count": len(present), "bytes": present_bytes},
+        "relink": {"count": len(relink), "bytes": relink_bytes},
+        "link": {"count": len(to_link), "bytes": link_bytes},
+        "copy": {"count": len(to_copy), "bytes": copy_bytes, "eta_sec": eta},
+        "detail": present + relink + to_link + to_copy,
+        "msg": (f"来源 {len(src_all)} 个文件 {mb(total_src)}（其中同内容重复 {mb(dup_saved)} 只需入库一份）："
+                f"已在库 {len(present)} 个 · 库内补路径 {len(relink)} 个 {mb(relink_bytes)}（0 字节）· "
+                f"同卷可硬链接 {len(to_link)} 个 {mb(link_bytes)}（0 字节）· "
+                f"跨卷要复制 {len(to_copy)} 个 {mb(copy_bytes)}"
+                + (f"（约 {eta // 60} 分钟）" if eta else "")
+                + f"；库在 {lib_vol or '?'} 剩 {mb(free)}"),
+        "note": ("跨卷复制会让占用先翻倍，收益要等来源包退役才兑现；想把复制省掉，"
+                 "可以把库根挪到来源所在的卷（config.assets.library 指过去，再点一次「重挂库到环境」），"
+                 "那样这一批全是硬链接、0 字节。"),
+    }
