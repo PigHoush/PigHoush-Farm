@@ -1,0 +1,41 @@
+name: 功能建议
+description: 想要一个现在没有的能力
+title: "[feat] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        这个工具的取舍很明确：**只管「摆放与记账」**——引擎、节点包、模型、profile 清单怎么组织，以及能不能整包搬走。
+        它不做的事：不重写 ComfyUI、不代跑工作流、不维护自己的模型托管、不做分布式渲染。
+
+  - type: textarea
+    id: scene
+    attributes:
+      label: 你现在的做法是什么
+      description: 描述真实场景比描述功能有用得多。例如「四个环境各有一份 VAE，想只留一份」。
+    validations:
+      required: true
+
+  - type: textarea
+    id: want
+    attributes:
+      label: 你希望它怎么帮你
+    validations:
+      required: true
+
+  - type: textarea
+    id: workaround
+    attributes:
+      label: 现在有没有绕法
+      description: 有的话写一下，能说明痛点的真实程度
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: 确认
+      options:
+        - label: 我搜过现有 issue，没有重复
+          required: true

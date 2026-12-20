@@ -1,0 +1,79 @@
+name: Bug 报告
+description: 报一个问题（环境起不来、节点装不上、界面报错等）
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        先看一眼 [README 的「要求与首次启动」](https://github.com/PigHoush/PigHoush-Farm#要求与首次启动) 和 [概念表](https://github.com/PigHoush/PigHoush-Farm/blob/main/docs/概念表.md)，很多「起不来」是路径带空格、缺 uv、或用了 3.11 以下的 Python。
+
+  - type: input
+    id: version
+    attributes:
+      label: Farm 版本
+      description: 界面顶栏品牌区右边那个版本胶囊，例如 v0.11.22
+      placeholder: v0.11.22
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: 系统
+      options:
+        - Windows 11
+        - Windows 10
+        - Windows Server
+        - 其他（在下面补）
+    validations:
+      required: true
+
+  - type: input
+    id: python
+    attributes:
+      label: 跑 Farm 的 Python 版本
+      description: 输出 `python --version` 的结果
+      placeholder: 3.12.10
+    validations:
+      required: true
+
+  - type: textarea
+    id: what
+    attributes:
+      label: 现象
+      description: 你点了什么、期待什么、实际看到什么。有截图直接拖进来。
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 引擎池新建一台 py312 + torch
+        2. 建环境，来源包填 D:\ComfyUI
+        3. 点「启动」，日志停在 ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志
+      description: |
+        ComfyUI 启动日志在 `profiles\<环境名>\state\logs\`，Farm 自己的日志在 `logs\`。
+        贴之前把里面的本机路径删一删（`C:\Users\你的名字` 这种）。
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: 确认
+      options:
+        - label: 我已经把日志里的个人路径（用户名、盘符）删掉了
+          required: true
+        - label: 我搜过现有 issue，没有重复
+          required: true

@@ -1,4 +1,4 @@
-# PigHoush Farm · 控制台（命令行菜单）
+﻿# PigHoush Farm · 控制台（命令行菜单）
 #
 # 为什么要有它：GUI 是给自己用的，但「启一下/停一下/看看状态/翻日志」这几件小事不该双击三层。
 # 这份脚本只做四件事，全部走 config.json 里的端口与路径，不写死任何盘符或端口。
@@ -50,23 +50,72 @@ function Get-FarmPid {
     return 0
 }
 
+function Test-PythonOk([string]$exe, [string[]]$extra) {
+    # 能 import tomllib 才算可用（3.11+ 的标志，也是本项目读配置的硬依赖）
+    if (-not $exe) { return $false }
+    $cmd = Get-Command $exe -ErrorAction SilentlyContinue
+    if (-not $cmd -and -not (Test-Path -LiteralPath $exe)) { return $false }
+    $real = if ($cmd) { $cmd.Source } else { $exe }
+    try {
+        $a = @($extra) + @('-c', 'import tomllib')
+        $null = & $real @a 2>&1
+        return ($LASTEXITCODE -eq 0)
+    } catch { return $false }
+}
+
 function Resolve-Python {
+    # 返回 @{ Exe = 解释器; Extra = 额外参数（py 启动器要 -3） }
+    # 顺序：配置指定 → 引擎里的 → PATH 的 python/python3 → py 启动器。
+    # 界面只用标准库，所以系统装了 Python 3.11+ 就够起界面，引擎可以进界面再建。
     $cfg = Get-Cfg
     $py = Expand-Cfg ([string]$cfg.runtime.python)
-    if ($py -and (Test-Path $py)) { return $py }
-    $cand = Get-ChildItem -Path (Join-Path (Get-DataRoot) 'engines') -Directory -ErrorAction SilentlyContinue |
-            ForEach-Object { Join-Path $_.FullName 'python\python.exe' } |
-            Where-Object { Test-Path $_ } | Select-Object -First 1
-    if (-not $cand) { throw "找不到可用的 python：config.json 的 runtime.python 没配，engines\ 里也没有" }
-    return $cand
+    if (Test-PythonOk $py @()) { return @{ Exe = $py; Extra = @() } }
+
+    $engines = Join-Path (Get-DataRoot) 'engines'
+    if (Test-Path -LiteralPath $engines) {
+        foreach ($d in (Get-ChildItem -Path $engines -Directory -ErrorAction SilentlyContinue)) {
+            $p = Join-Path $d.FullName 'python\python.exe'
+            if (Test-PythonOk $p @()) { return @{ Exe = $p; Extra = @() } }
+        }
+    }
+
+    foreach ($name in @('python', 'python3')) {
+        $c = Get-Command $name -ErrorAction SilentlyContinue
+        if ($c -and (Test-PythonOk $c.Source @())) { return @{ Exe = $c.Source; Extra = @() } }
+    }
+
+    $l = Get-Command 'py' -ErrorAction SilentlyContinue
+    if ($l -and (Test-PythonOk $l.Source @('-3'))) { return @{ Exe = $l.Source; Extra = @('-3') } }
+
+    throw @"
+找不到可用的 Python（需要 3.11 或更高）。查过：config.json 的 runtime.python、
+engines\*\python\python.exe、PATH 上的 python/python3、py 启动器，都没有。
+界面零第三方依赖，装一个 Python 3.11+ 就能起来（装时勾 Add python.exe to PATH）：
+  https://www.python.org/downloads/windows/
+"@
 }
 
 function Start-Farm([switch]$Open) {
     if (Test-Farm) {
-        Write-Host "Farm 已经在跑：$(Get-Url)（pid $(Get-FarmPid)）" -ForegroundColor Yellow
+        # 端口有应答，但要说清是不是本目录起的（新机上 8819 可能被别的 Farm 或程序占着）
+        $p0 = Get-FarmPid
+        $mine = $false
+        if ($p0) {
+            $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$p0" -ErrorAction SilentlyContinue
+            if ($proc -and $proc.CommandLine -and $proc.CommandLine -like "*$root\app\serve.py*") { $mine = $true }
+        }
+        if ($mine) {
+            Write-Host "这个目录的 Farm 已经在跑：$(Get-Url)（pid $p0）" -ForegroundColor Yellow
+        } else {
+            Write-Host "端口 $(Get-Port) 被另一个服务占着（pid $p0），不是这个目录起的实例。" -ForegroundColor Red
+            Write-Host "要另起一个：把 config.json 的 app.port 改个数字再试。" -ForegroundColor Red
+            return
+        }
     } else {
-        $py = Resolve-Python
-        Start-Process -FilePath $py -ArgumentList (Join-Path $root 'app\serve.py') -WindowStyle Hidden
+        $r = Resolve-Python
+        $py = $r.Exe
+        $argList = @($r.Extra) + @((Join-Path $root 'app\serve.py'))
+        Start-Process -FilePath $py -ArgumentList $argList -WindowStyle Hidden
         for ($i = 0; $i -lt 20; $i++) {
             Start-Sleep -Milliseconds 400
             if (Test-Farm) { break }
@@ -145,8 +194,9 @@ function Invoke-Relink {
         Write-Host "Farm 服务正在跑，先停：很多链接正被 python 占着。" -ForegroundColor Yellow
         Stop-Farm
     }
-    $py = Resolve-Python
-    & $py (Join-Path $root 'app\cli.py') relink
+    $r = Resolve-Python
+    $extra = @($r.Extra)
+    & $r.Exe @extra (Join-Path $root 'app\cli.py') relink
     Write-Host ""
 }
 

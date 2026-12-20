@@ -1,6 +1,7 @@
-# PigHoush Farm · 启动本地管理界面（8819）
-# 端口只从 config.json 读，本脚本不写死端口；解释器优先用 config.json 的 runtime.python，
-# 没有就按顺序探 engines\*\python\python.exe（借用型引擎目录本来就是 junction）。
+﻿# PigHoush Farm · 启动本地管理界面
+# 端口只从 config.json 读，本脚本不写死端口。
+# 解释器优先级：config.runtime.python → engines\*\python\python.exe → PATH 上的 python/python3 → py 启动器。
+# 界面本身只用标准库，所以任何 Python 3.11+ 都能把界面拉起来；引擎可以进界面再建。
 param([switch]$NoBrowser)
 
 $ErrorActionPreference = 'Stop'
@@ -11,7 +12,7 @@ if (-not (Test-Path $cfgPath)) {
     $example = Join-Path $root 'config.example.json'
     if (-not (Test-Path $example)) { throw "缺 config.json，也没有 config.example.json：$cfgPath" }
     Copy-Item -LiteralPath $example -Destination $cfgPath
-    Write-Output "已从 config.example.json 生成 config.json（改扫描根/资产库/代理都在这个文件里）"
+    Write-Output "已从 config.example.json 生成 config.json（扫描根 / 资产库 / 代理都在这个文件里）"
 }
 $cfg = Get-Content $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
 
@@ -19,30 +20,96 @@ $cfg = Get-Content $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $dataRoot = [string]$cfg.data_root
 $dataRoot = $dataRoot.Replace('<ROOT>', $root).Replace('/', '\')
 if (-not $dataRoot) { $dataRoot = $root }
+
 function Expand-Cfg([string]$v) {
     if (-not $v) { return $v }
     return $v.Replace('<ROOT>', $root).Replace('<DATA>', $dataRoot).Replace('/', '\')
 }
 
-$py = Expand-Cfg ([string]$cfg.runtime.python)
-if (-not $py -or -not (Test-Path $py)) {
-    $cand = Get-ChildItem -Path (Join-Path $dataRoot 'engines') -Directory -ErrorAction SilentlyContinue |
-            ForEach-Object { Join-Path $_.FullName 'python\python.exe' } |
-            Where-Object { Test-Path $_ } | Select-Object -First 1
-    if (-not $cand) { throw "找不到可用的 python：config.json 的 runtime.python 没配，engines\ 里也没有" }
-    $py = $cand
+# 判定一个解释器能不能用：能 import tomllib（3.11+ 的标志，也是本项目读配置的硬依赖）
+function Test-PythonOk([string]$exe, [string[]]$extra) {
+    if (-not $exe) { return $false }
+    $cmd = Get-Command $exe -ErrorAction SilentlyContinue
+    if (-not $cmd -and -not (Test-Path -LiteralPath $exe)) { return $false }
+    $real = if ($cmd) { $cmd.Source } else { $exe }
+    try {
+        $a = @($extra) + @('-c', 'import tomllib')
+        $null = & $real @a 2>&1
+        return ($LASTEXITCODE -eq 0)
+    } catch { return $false }
 }
+
+# 返回 @{ Exe = 解释器路径; Extra = 额外参数（py 启动器要 -3） }
+function Resolve-Python {
+    $cand = Expand-Cfg ([string]$cfg.runtime.python)
+    if (Test-PythonOk $cand @()) { return @{ Exe = $cand; Extra = @() } }
+
+    $engines = Join-Path $dataRoot 'engines'
+    if (Test-Path -LiteralPath $engines) {
+        foreach ($d in (Get-ChildItem -Path $engines -Directory -ErrorAction SilentlyContinue)) {
+            $p = Join-Path $d.FullName 'python\python.exe'
+            if (Test-PythonOk $p @()) { return @{ Exe = $p; Extra = @() } }
+        }
+    }
+
+    foreach ($name in @('python', 'python3')) {
+        $c = Get-Command $name -ErrorAction SilentlyContinue
+        if ($c -and (Test-PythonOk $c.Source @())) { return @{ Exe = $c.Source; Extra = @() } }
+    }
+
+    $l = Get-Command 'py' -ErrorAction SilentlyContinue
+    if ($l -and (Test-PythonOk $l.Source @('-3'))) { return @{ Exe = $l.Source; Extra = @('-3') } }
+
+    throw @"
+找不到可用的 Python（需要 3.11 或更高）。查过这几处：
+  1. config.json 的 runtime.python  —— 现在是「$(Expand-Cfg ([string]$cfg.runtime.python))」
+  2. engines\*\python\python.exe   —— 没有引擎时这里是空的
+  3. PATH 上的 python / python3
+  4. py 启动器（py -3）
+
+界面本身零第三方依赖，装一个 Python 3.11+ 就能把它拉起来；引擎可以在界面里再建。
+下载： https://www.python.org/downloads/windows/ （安装时勾 Add python.exe to PATH）
+"@
+}
+
+$resolved = Resolve-Python
+$py = $resolved.Exe
+$extra = @($resolved.Extra)
 
 $port = [int]$cfg.app.port
 $url = "http://127.0.0.1:$port"
-$busy = $false
-try { $null = Invoke-RestMethod -Uri "$url/api/state" -TimeoutSec 2; $busy = $true } catch { }
+$probe = $null
+try { $probe = Invoke-RestMethod -Uri "$url/api/state" -TimeoutSec 2 } catch { }
 
-if ($busy) {
-    Write-Output "Farm 已在运行：$url"
+if ($probe) {
+    # 端口上有服务在应答 —— 但要说清是不是「本目录起的那个」。
+    # 判据：监听进程的命令行里有没有本目录的 app\serve.py。
+    $mine = $false
+    $conn = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($conn) {
+        $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($conn.OwningProcess)" -ErrorAction SilentlyContinue
+        if ($proc -and $proc.CommandLine -and $proc.CommandLine -like "*$root\app\serve.py*") { $mine = $true }
+    }
+    if ($mine) {
+        Write-Output "这个目录的 Farm 已在运行：$url（pid $($conn.OwningProcess)）"
+    } else {
+        Write-Output "端口 $port 被另一个服务占着：$($probe.app.name) $($probe.app.version)，它有 $(@($probe.envs).Count) 个环境。"
+        Write-Output "那不是这个目录起的实例（多半是你另一个 Farm，或别的程序）。"
+        Write-Output "要另起一个：把 config.json 里的 app.port 改个数字再跑。"
+        exit 2
+    }
 } else {
-    Start-Process -FilePath $py -ArgumentList (Join-Path $root 'app\serve.py') -WindowStyle Hidden
-    Start-Sleep -Seconds 2
-    Write-Output "已启动：$url  (python = $py)"
+    $argList = @($extra) + @((Join-Path $root 'app\serve.py'))
+    Start-Process -FilePath $py -ArgumentList $argList -WindowStyle Hidden
+    for ($i = 0; $i -lt 25; $i++) {
+        Start-Sleep -Milliseconds 400
+        try { $null = Invoke-RestMethod -Uri "$url/api/state" -TimeoutSec 2; break } catch { }
+    }
+    try { $null = Invoke-RestMethod -Uri "$url/api/state" -TimeoutSec 2; $busy = $true } catch { }
+    if ($busy) {
+        Write-Output "已启动：$url  (python = $py)"
+    } else {
+        Write-Output "已拉起 $py，但 10 秒没应答。日志：$(Join-Path $dataRoot 'logs\farm.log')"
+    }
 }
 if (-not $NoBrowser) { Start-Process $url }

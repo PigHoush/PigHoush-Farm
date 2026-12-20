@@ -1,0 +1,56 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  check:
+    # 这个工具只在 Windows 上有意义（junction、盘符、pwsh），跑在 windows-latest 才是真环境
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 仓库里不该有 config.json
+        shell: pwsh
+        run: |
+          if (Test-Path config.json) { throw 'config.json 进了仓库：它是本机配置，只该有 config.example.json' }
+          Write-Host 'config.json 未进仓 ✔'
+
+      - name: 语法编译
+        run: python -m compileall -q app
+
+      - name: 模块导入（不启动服务）
+        run: python -c "import sys; sys.path.insert(0,'.'); from app.ops import paths, launchargs, comfylog, smoke; print('import ok')"
+
+      - name: CLI 可用
+        run: python app/cli.py --help
+
+      - name: PowerShell 脚本语法
+        shell: pwsh
+        run: |
+          $bad = 0
+          foreach ($f in @('tools/start-farm.ps1', 'tools/farm-console.ps1')) {
+            $err = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f).Path, [ref]$null, [ref]$err)
+            if ($err.Count -gt 0) {
+              Write-Host "::error file=$f::$($err[0].Message)"
+              $bad++
+            }
+          }
+          if ($bad -gt 0) { exit 1 }
+          Write-Host '两个 ps1：0 语法错误'
+
+      - name: 缺配置能自举
+        shell: pwsh
+        run: |
+          # 克隆下来没有 config.json 时，load_config() 要从模板生成一份而不是崩
+          python -c "import sys; sys.path.insert(0,'.'); from app.ops import paths; c = paths.load_config(); print('self-bootstrap ok, data_root =', c['data_root'])"
+          if (-not (Test-Path config.json)) { throw '没有从 config.example.json 生成 config.json' }
+          Write-Host '首启自举 ✔'
