@@ -313,7 +313,11 @@ def run(cfg: dict, dirs: dict) -> dict:
                     doc = read_state(dirs, live=False)
                     cur = _find(doc, snap["id"])
                     if cur:
-                        cur.update(status="done", got=cur["bytes"], msg=did)
+                        # copy 那类在 pick() 里本就没有 lib_rel；落点其实就是库内 rel，
+                        # 不给它回填，队列里「落点」一列会空着，看不出搬去了哪。
+                        cur.update(status="done", got=cur["bytes"], msg=did,
+                                   lib_rel=cur.get("lib_rel") or snap["rel"],
+                                   to=str(lib / Path(snap["rel"])))
                     _save(dirs, doc)
                 stats["done"] += 1
                 paths.log(cfg, f"libqueue {snap['rel']} → {did}")

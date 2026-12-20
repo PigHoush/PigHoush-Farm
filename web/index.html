@@ -52,6 +52,11 @@
   .bdg.src{color:#cfa96a;border-color:#6a5533}
 .bdg.warn{color:#cfa96a;border-color:#6a5533}
   .bdg.use{color:#7fa8e0;border-color:#3d5675}
+  /* 工具条里的小下拉：跟 .btn.xs 一个高度，别用浏览器默认的白底黑字 */
+  select.mini{background:transparent;border:1px solid var(--dy-hairline);border-radius:3px;color:var(--dy-text);
+    font-size:11.5px;padding:2px 4px;height:22px;vertical-align:middle;max-width:190px}
+  select.mini:hover{border-color:var(--dy-text-dim)}
+  select.mini option{background:var(--dy-panel);color:var(--dy-text)}
 
   /* 总览：一行 KPI + 待办（每条带一个动作，不做二级页面） */
   .kpis{display:flex;flex-wrap:wrap;gap:0;margin:0 0 10px;border:1px solid var(--dy-hairline);border-radius:3px}
@@ -730,7 +735,14 @@ document.getElementById('btnRelib').onclick = relib;
 document.getElementById('btnIntake').onclick = intake;
 
 // ---- 入库规划（只读）：只算账，不复制不移动。几百 GB 的事必须人说了才跑 ----
-let LAST_PLAN = [];   // 规划表原始 detail（带 _i）；勾选靠下标回指，不把路径塞进 HTML 属性
+// 表格状态三件：LAST_D 是整份回执（换分类要重渲染，从它来）、PLAN_KIND 是分类过滤、
+// PICKED 是已选下标的集合。勾选放集合里而不是 DOM 上——换分类表格要重建，
+// 靠 DOM 存一切换就全丢，「视图外还选着几条」也说不清。
+let LAST_PLAN = [];
+let LAST_D = null;
+let PLAN_KIND = '';
+let PICKED = new Set();
+
 async function intake(force) {
   const btn = document.getElementById('btnIntake');
   const out = document.getElementById('intakeOut');
@@ -741,60 +753,91 @@ async function intake(force) {
   try {
     const d = await (await fetch('/api/lib/intake' + (force ? '?fresh=1' : ''))).json();
     if (!d.ok) throw new Error(d.msg || '失败');
-    const act = { present: '已在库', relink: '补路径', link: '硬链接', copy: '复制' };
+    LAST_D = d;
     LAST_PLAN = d.detail.map((x, i) => ({ ...x, _i: i }));
-    const rows = LAST_PLAN.slice().sort((a, b) => b.bytes - a.bytes);
-    const show = rows.slice(0, 60);
-    out.innerHTML = `<div class="summary" style="margin:0 0 6px">${esc(d.msg)}`
-      + (d.cached ? `　<span style="color:var(--dy-text-mid)">（缓存 ${d.age_sec} 秒前）</span> <button class="btn xs" onclick="intake(true)">重扫</button>` : '')
-      + `</div>`
-      + `<div class="summary" style="margin:0 0 8px">库根 <span class="mono">${esc(d.lib)}</span> · 卷 ${esc(d.lib_volume || '?')}`
-      + `${d.lib_fallback ? ' · <span style="color:var(--dy-warn)">回落</span>' : ''}`
-      + ` · 库里现有 ${d.lib_files} 个 ${fmtGB(d.lib_bytes / 1073741824)}</div>`
-      + `<div class="summary" style="margin:0 0 8px">`
-      + `<button class="btn xs" onclick="intakeGo(3, 104857600)" title="挑体积最小的 3 个、总量不超过 100 MB，丢进后台入库队列：能看进度、能暂停、能取消。不动来源文件">入库最小的 3 个</button>`
-      + ` <span id="intake3Out"></span></div>`
-      + `<div class="summary" style="margin:0 0 8px">`
-      + `<button class="btn xs" id="btnPickGo" onclick="intakePickGo()" disabled>入库选中的</button>`
-      + ` <button class="btn xs" onclick="pickOnly('copy')" title="只勾「复制」那一类：库里还没有、跨卷要真搬的那些">全选要复制的</button>`
-      + ` <button class="btn xs" onclick="pickNone()">清空</button>`
-      + ` <span id="pickSum" style="margin-left:8px">未选</span></div>`
-      + '<table class="pt"><thead><tr>'
-      + '<th style="width:26px"><input type="checkbox" id="pickAll" onchange="pickAllToggle()" title="全选可入库的（已在库的选不了）"></th>'
-      + '<th>动作</th><th>分类</th><th>入库落点</th><th>体积</th><th>来源</th></tr></thead><tbody>'
-      + show.map(x => `<tr>
-          <td><input type="checkbox" class="iPK" data-i="${x._i}" ${x.action === 'present' ? 'disabled' : ''} onchange="pickSync()"></td>
-          <td><span class="bdg">${act[x.action] || esc(x.action)}</span></td>
-          <td class="mono">${esc(x.kind || '—')}</td>
-          <td class="mono" style="max-width:400px">${esc(x.rel)}`
-        + (x.lib_rel && x.action !== 'present' ? `<div class="summary mono">库里已有 ${esc(x.lib_rel)}</div>` : '')
-        + (x.extra.length ? `<div class="summary">来源里另有 ${x.extra.length} 份同内容，只入库一份</div>` : '')
-        + `</td>
-          <td class="mono">${fmtBytes(x.bytes)}</td>
-          <td class="mono" style="max-width:300px">${esc(x.models)}</td>
-        </tr>`).join('')
-      + '</tbody></table>'
-      + (rows.length > show.length ? `<div class="summary" style="margin:8px 0 0">按体积降序只列前 ${show.length} 条，共 ${rows.length} 条</div>` : '')
-      + `<div class="summary" style="margin:8px 0 0">${esc(d.note)}</div>`;
+    PLAN_KIND = '';
+    PICKED = new Set();
+    renderIntake();
   } catch (e) {
     out.innerHTML = `<div class="summary" style="color:var(--dy-warn)">失败：${esc(e.message)}</div>`;
   } finally { btn.disabled = false; btn.textContent = old; }
+}
+
+// 换分类、改勾选都走这里重渲染；只重建这一块，不动页面上别的东西
+function renderIntake() {
+  const d = LAST_D;
+  const out = document.getElementById('intakeOut');
+  if (!d || !out) return;
+  const act = { present: '已在库', relink: '补路径', link: '硬链接', copy: '复制' };
+  const rows = LAST_PLAN.slice().sort((a, b) => b.bytes - a.bytes);
+  const kinds = {};
+  LAST_PLAN.forEach(x => { const k = x.kind || '—'; kinds[k] = (kinds[k] || 0) + 1; });
+  const kindOpts = Object.entries(kinds).sort((a, b) => b[1] - a[1])
+    .map(([k, n]) => `<option value="${esc(k)}"${k === PLAN_KIND ? ' selected' : ''}>${esc(k)}（${n}）</option>`)
+    .join('');
+  const vis = PLAN_KIND ? rows.filter(x => x.kind === PLAN_KIND) : rows;
+  const show = vis.slice(0, 60);
+  out.innerHTML = `<div class="summary" style="margin:0 0 6px">${esc(d.msg)}`
+    + (d.cached ? `　<span style="color:var(--dy-text-mid)">（缓存 ${d.age_sec} 秒前）</span> <button class="btn xs" onclick="intake(true)">重扫</button>` : '')
+    + `</div>`
+    + `<div class="summary" style="margin:0 0 8px">库根 <span class="mono">${esc(d.lib)}</span> · 卷 ${esc(d.lib_volume || '?')}`
+    + `${d.lib_fallback ? ' · <span style="color:var(--dy-warn)">回落</span>' : ''}`
+    + ` · 库里现有 ${d.lib_files} 个 ${fmtGB(d.lib_bytes / 1073741824)}</div>`
+    + `<div class="summary" style="margin:0 0 8px">`
+    + `<button class="btn xs" onclick="intakeGo(3, 104857600)" title="挑体积最小的 3 个、总量不超过 100 MB，丢进后台入库队列：能看进度、能暂停、能取消。不动来源文件">入库最小的 3 个</button>`
+    + ` <span id="intake3Out"></span></div>`
+    + `<div class="summary" style="margin:0 0 8px">`
+    + `<select id="pickKind" class="mini" onchange="PLAN_KIND=this.value;renderIntake()" title="按分类过滤表格；勾选不因过滤而丢失">`
+    + `<option value="">全部分类（${LAST_PLAN.length}）</option>${kindOpts}</select>`
+    + ` <button class="btn xs" onclick="pickView()" title="把当前视图里能入库的全部勾上">勾选本分类</button>`
+    + ` <button class="btn xs" onclick="pickInvert()" title="当前视图里能入库的取反">反选</button>`
+    + ` <button class="btn xs" onclick="pickOnly('copy')" title="不分分类，把所有「要复制」的勾上（这是几百 GB 的量）">全选要复制的</button>`
+    + ` <button class="btn xs" onclick="pickNone()">清空</button>`
+    + ` <button class="btn xs" id="btnPickGo" onclick="intakePickGo()" disabled>入库选中的</button>`
+    + ` <span id="pickSum" style="margin-left:8px">未选</span></div>`
+    + '<table class="pt"><thead><tr>'
+    + '<th style="width:26px"><input type="checkbox" id="pickAll" onchange="pickAllToggle()" title="全选当前视图里可入库的（已在库的选不了）"></th>'
+    + '<th>动作</th><th>分类</th><th>入库落点</th><th>体积</th><th>来源</th></tr></thead><tbody>'
+    + show.map(x => `<tr>
+          <td><input type="checkbox" class="iPK" data-i="${x._i}" ${x.action === 'present' ? 'disabled' : ''} ${PICKED.has(x._i) ? 'checked' : ''} onchange="pickSync()"></td>
+          <td><span class="bdg">${act[x.action] || esc(x.action)}</span></td>
+          <td class="mono">${esc(x.kind || '—')}</td>
+          <td class="mono" style="max-width:400px">${esc(x.rel)}`
+      + (x.lib_rel && x.action !== 'present' ? `<div class="summary mono">库里已有 ${esc(x.lib_rel)}</div>` : '')
+      + (x.extra.length ? `<div class="summary">来源里另有 ${x.extra.length} 份同内容，只入库一份</div>` : '')
+      + `</td>
+          <td class="mono">${fmtBytes(x.bytes)}</td>
+          <td class="mono" style="max-width:300px">${esc(x.models)}</td>
+        </tr>`).join('')
+    + '</tbody></table>'
+    + (vis.length > show.length ? `<div class="summary" style="margin:8px 0 0">按体积降序只列前 ${show.length} 条，本分类共 ${vis.length} 条</div>` : '')
+    + `<div class="summary" style="margin:8px 0 0">${esc(d.note)}</div>`;
+  pickSync();
 }
 
 // ---- 入库（后台队列）：入队就走人，进度靠轮询。单条复制分块写，中途能停 ----
 let libqTimer = null;
 
 function pickSync() {
-  const boxes = [...document.querySelectorAll('.iPK')];
-  const sel = boxes.filter(x => x.checked && !x.disabled);
-  const sum = sel.reduce((a, x) => a + (LAST_PLAN[+x.dataset.i]?.bytes || 0), 0);
+  // DOM → PICKED（当前视图里的勾选落到集合上），再以集合为准算总量：
+  // 集合里可能有「换了分类之后看不见」的条目，统计不能只看眼前这几行。
+  document.querySelectorAll('.iPK').forEach(x => {
+    const i = +x.dataset.i;
+    if (x.checked && !x.disabled) PICKED.add(i); else PICKED.delete(i);
+  });
+  const sel = [...PICKED];
+  const sum = sel.reduce((a, i) => a + (LAST_PLAN[i]?.bytes || 0), 0);
+  const visSel = [...document.querySelectorAll('.iPK')].filter(x => x.checked && !x.disabled).length;
+  const visAble = [...document.querySelectorAll('.iPK')].filter(x => !x.disabled).length;
   const el = document.getElementById('pickSum');
-  if (el) el.textContent = sel.length ? `已选 ${sel.length} 条 · ${fmtBytes(sum)}` : '未选';
+  const outside = sel.length - visSel;
+  if (el) el.textContent = sel.length
+    ? `已选 ${sel.length} 条 · ${fmtBytes(sum)}` + (outside > 0 ? `（其中 ${outside} 条不在当前视图）` : '')
+    : '未选';
   const go = document.getElementById('btnPickGo');
   if (go) go.disabled = !sel.length;
   const all = document.getElementById('pickAll');
-  const able = boxes.filter(x => !x.disabled);
-  if (all) all.checked = able.length > 0 && sel.length === able.length;
+  if (all) all.checked = visAble > 0 && visSel === visAble;
 }
 
 function pickAllToggle() {
@@ -804,21 +847,39 @@ function pickAllToggle() {
 }
 
 function pickNone() {
+  PICKED.clear();
   document.querySelectorAll('.iPK').forEach(x => { x.checked = false; });
   pickSync();
 }
 
+// 当前视图（当前分类过滤后的那 60 行）里能入库的全勾上
+function pickView() {
+  document.querySelectorAll('.iPK').forEach(x => { if (!x.disabled) x.checked = true; });
+  pickSync();
+}
+
+// 当前视图取反：勾上的去掉、没勾的勾上；已在库的不动
+function pickInvert() {
+  document.querySelectorAll('.iPK').forEach(x => { if (!x.disabled) x.checked = !x.checked; });
+  pickSync();
+}
+
+// 不分分类，按动作全选（'copy' 是最常用的那个：库里没有、跨卷要真搬）
 function pickOnly(action) {
+  PICKED = new Set(LAST_PLAN.filter(x => x.action === action).map(x => x._i));
   document.querySelectorAll('.iPK').forEach(x => {
-    x.checked = !x.disabled && LAST_PLAN[+x.dataset.i]?.action === action;
+    const i = +x.dataset.i;
+    x.checked = PICKED.has(i);
   });
   pickSync();
 }
 
 async function intakePickGo() {
-  const sel = [...document.querySelectorAll('.iPK')].filter(x => x.checked && !x.disabled);
-  if (!sel.length) return;
-  const items = sel.map(x => LAST_PLAN[+x.dataset.i]).filter(Boolean);
+  // 以 PICKED 为准，不看 DOM：换了分类之后，已选项里可能有当前视图外的条目，
+  // 按 DOM 收集会把它们悄悄丢掉——用户明明勾了 10 条却只入队 3 条。
+  pickSync();
+  const items = [...PICKED].map(i => LAST_PLAN[i]).filter(Boolean);
+  if (!items.length) return;
   const sum = items.reduce((a, x) => a + (x.bytes || 0), 0);
   // 全选「要复制的」就是 460 GB 级，误点一下够灌满半个盘：超过 50 GB 先问一句
   if (sum > 50 * 1073741824
