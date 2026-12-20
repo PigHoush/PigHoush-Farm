@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ops import catalog, comfyver, discover, dlq, engine, enginemgr, engineswap, packpin, packrunner, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, scan, wfpacks, workflow  # noqa: E402
+from ops import catalog, comfyver, discover, dlq, engine, enginemgr, engineswap, packpin, packrunner, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, repo as repo_mod, scan, wfpacks, workflow  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
@@ -697,6 +697,30 @@ class Handler(BaseHTTPRequestHandler):
             # 全局：模型下载队列 + 中央库实际落盘根（library 不存在时是回落根）
             self._json({"ok": True, "queue": dlq.read_state(dirs), "running": dlq.is_running(),
                         "lib": dlq.lib_info(cfg)})
+        elif u.path == "/api/repo":
+            # 列仓库里的文件：/api/repo?text=owner/repo[&site=hf|ms][&rev=main]
+            qs4 = parse_qs(u.query)
+            text = (qs4.get("text") or [""])[0]
+            try:
+                res = repo_mod.list_files(cfg, text,
+                                          site=(qs4.get("site") or [""])[0],
+                                          rev=(qs4.get("rev") or [""])[0])
+            except ValueError as exc:
+                self._json({"ok": False, "msg": str(exc)}, 400)
+                return
+            except Exception as exc:  # noqa: BLE001
+                self._json({"ok": False, "msg": f"列不出来：{type(exc).__name__} {exc}"}, 502)
+                return
+            # 顺带标出哪些库里已经有实体，界面就不用再发一轮请求
+            for f in res["files"]:
+                try:
+                    kind, rel, dest = dlq.plan_dest(cfg, f["path"])
+                except ValueError:
+                    f["kind"], f["exists"] = "", False
+                    continue
+                f["kind"] = kind
+                f["exists"] = dest.exists()
+            self._json({"ok": True, **res, "lib": dlq.lib_info(cfg)["root"]})
         elif u.path == "/api/envnodes":
             name = (parse_qs(u.query).get("name") or [""])[0]
             if not name or not (dirs["profiles"] / name / "profile.toml").exists():
@@ -724,7 +748,7 @@ class Handler(BaseHTTPRequestHandler):
         dirs = paths.ensure_dirs(cfg)
         ENGINE_PATHS = ("/api/engine/build", "/api/engine/remove", "/api/engine/staging")
         GLOBAL_PATHS = ("/api/comfyver/gc", "/api/packqueue/ctl", "/api/download",
-                        "/api/downloads/ctl")  # 不属于某个环境的全局动作
+                        "/api/downloads/ctl", "/api/repo/enqueue")  # 不属于某个环境的全局动作
         if not name and u.path not in GLOBAL_PATHS and u.path not in ENGINE_PATHS:  # gc/引擎池/队列控制是全局的
             self._json({"ok": False, "msg": "缺 name"}, 400)
             return
@@ -1055,6 +1079,28 @@ class Handler(BaseHTTPRequestHandler):
                 dlq.start(cfg, dirs)
             paths.log(cfg, f"web downloads {action}: {res}")
             self._json({"ok": True, **res, "running": dlq.is_running()})
+        elif u.path == "/api/repo/enqueue":
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads((self.rfile.read(length) or b"{}").decode("utf-8"))
+            except ValueError:
+                self._json({"ok": False, "msg": "请求体不是合法 JSON"}, 400)
+                return
+            site = str(body.get("site") or "hf")
+            rep = str(body.get("repo") or "")
+            rev = str(body.get("rev") or "")
+            sel = [str(x) for x in (body.get("paths") or [])]
+            try:
+                spec = repo_mod.parse(rep, site=site, rev=rev)
+                res = dlq.enqueue_many(cfg, dirs, spec["site"], spec["repo"], spec["rev"], sel,
+                                      sizes={str(k): int(v or 0) for k, v in (body.get("sizes") or {}).items()})
+            except ValueError as exc:
+                self._json({"ok": False, "msg": str(exc)}, 400)
+                return
+            dlq.start(cfg, dirs)
+            paths.log(cfg, f"web repo enqueue {spec['repo']} @{spec['rev']}: {res['msg']}")
+            self._json({"ok": True, "added": len(res["added"]), "dup": len(res["dup"]),
+                        "skipped": len(res["skipped"]), "msg": res["msg"]})
         elif u.path == "/api/envnodedeps":
             node = (qs.get("node") or [""])[0]
             if not node:

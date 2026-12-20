@@ -85,12 +85,38 @@ def _now() -> str:
     return time.strftime("%H%M%S")
 
 
+def safe_rel(name: str) -> str:
+    """把名字规范成库内的相对路径：允许子目录，禁止跳出库根。
+
+    仓库里的 `vae/config.json` 要保留子目录（否则不同目录的同名 config.json 会撞），
+    但 `..` 一律**报错而不是静默去掉**——落盘路径来自网络内容，静默改名会让人
+    以为文件下到了他要的位置，实际却不是。
+    """
+    rel = str(name or "").replace("\\", "/").strip().lstrip("/")
+    segs = []
+    for seg in rel.split("/"):
+        seg = seg.strip()
+        if not seg or seg == ".":
+            continue
+        if seg == "..":
+            raise ValueError(f"路径里不能有 ..：{name}")
+        if ":" in seg:  # 盘符 / ADS
+            raise ValueError(f"文件名里不能带冒号：{seg}")
+        segs.append(seg)
+    if not segs:
+        raise ValueError("文件名是空的")
+    return "/".join(segs)
+
+
 def _find(doc: dict, iid: str) -> dict | None:
     return next((x for x in doc["items"] if x.get("id") == iid), None)
 
 
-def enqueue(cfg: dict, dirs: dict, body: dict) -> dict:
-    """入队。同 dest 已在队列且没结束 → 返回那条并标 dup。"""
+def enqueue(cfg: dict, dirs: dict, body: dict, *, size_hint: int = 0, probe: bool = True) -> dict:
+    """入队。同 dest 已在队列且没结束 → 返回那条并标 dup。
+
+    `probe=False` 用于仓库批量入队：体积由列表接口给，不必再为每个文件发一次 HEAD。
+    """
     url = str(body.get("url") or "").strip()
     if not url:
         raise ValueError("缺 url")
@@ -101,18 +127,18 @@ def enqueue(cfg: dict, dirs: dict, body: dict) -> dict:
     proxy = str((cfg.get("net") or {}).get("proxy") or "")
 
     info = {}
-    try:
-        info = fetch.head(url, proxy=proxy, timeout=20)
-    except Exception as exc:  # noqa: BLE001
-        # 探不到头不代表下不了（有的站禁 HEAD），只记一笔，别拦
-        info = {"size": 0, "msg": f"探不到体积：{type(exc).__name__}"}
+    if probe:
+        try:
+            info = fetch.head(url, proxy=proxy, timeout=20)
+        except Exception as exc:  # noqa: BLE001
+            # 探不到头不代表下不了（有的站禁 HEAD），只记一笔，别拦
+            info = {"size": 0, "msg": f"探不到体积：{type(exc).__name__}"}
 
     if not name:
         name = fetch.name_from_url(url, info.get("disposition") or "")
     if not name:
         raise ValueError("URL 里看不出文件名，请手填一个")
-    if "/" in name or "\\" in name:
-        raise ValueError(f"文件名不能带路径分隔符：{name}")
+    name = safe_rel(name)
     if not kind:
         kind = fetch.kind_from_url(url, name)
     if kind not in fetch.KINDS:
@@ -122,7 +148,7 @@ def enqueue(cfg: dict, dirs: dict, body: dict) -> dict:
     dest = root / kind / name
 
     doc = read_state(dirs)
-    iid = f"{_now()}-{name[:24]}"
+    iid = f"{_now()}-{name[-24:]}"
     for it in doc["items"]:
         if it.get("dest") == str(dest) and it.get("status") in ("queued", "running"):
             return {"item": it, "dup": True, "msg": "同一个落盘位置已经在队里了"}
@@ -137,14 +163,88 @@ def enqueue(cfg: dict, dirs: dict, body: dict) -> dict:
         "dest": str(dest),
         "status": "queued",
         "got": 0,
-        "total": int(info.get("size") or 0),
+        "total": int(info.get("size") or 0) or int(size_hint or 0),
         "speed": 0,
         "msg": str(info.get("msg") or ""),
         "at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
     doc["items"].append(item)
     _save(dirs, doc)
-    return {"item": item, "dup": False, "msg": f"已入队：{kind}\\{name}"}
+    return {"item": item, "dup": False, "msg": f"已入队：{kind}\\{name.replace('/', chr(92))}"}
+
+
+def plan_dest(cfg: dict, path: str) -> tuple[str, str, Path]:
+    """仓库内路径 → (分类, 库内相对路径, 绝对落盘路径)。
+
+    仓库里 `vae/config.json` 的目录名本身就是分类，落盘时别再套一层 `vae/vae/`：
+    把第一段认作分类并剥掉，剩下的才是库内相对路径。批量入队与界面上的「已存在」
+    标记共用这一条规则，否则两处算出来的位置会对不上。
+    """
+    rel = safe_rel(path)
+    kind = fetch.kind_from_url("https://h/" + rel, rel.split("/")[-1])
+    parts = rel.split("/")
+    # 第一段如果本身就是分类（含 ComfyUI 习惯的别名：text_encoder/unet/lora），剥掉别再套一层
+    alias = {"text_encoder": "text_encoders", "text_encoders": "text_encoders",
+             "diffusion_model": "diffusion_models", "unet": "diffusion_models",
+             "lora": "loras"}.get(parts[0].lower(), "")
+    if len(parts) > 1 and (parts[0] in fetch.KINDS or alias):
+        kind = alias or parts[0]
+        rel = "/".join(parts[1:])
+    root, _fell = _lib_root(cfg)
+    # 仓库根目录下的权重文件猜不出分类时按 checkpoints 算：HF 上根目录的
+    # .safetensors/.ckpt 基本都是主模型（`v1-5-pruned.safetensors` 这种）。
+    # 子目录里的不算——那里放的多半是 vae/text_encoder 这些组件。
+    if kind == "other" and len(parts) <= 1 and rel.lower().endswith((".safetensors", ".ckpt")):
+        kind = "checkpoints"
+    return kind, rel, root / kind / rel
+
+
+def enqueue_many(cfg: dict, dirs: dict, site: str, repo: str, rev: str, paths: list[str],
+                 sizes: dict | None = None) -> dict:
+    """仓库批量入队：一次写盘，**不逐条探 HEAD**。
+
+    20 个文件逐条 HEAD 就是 20 次往返，批量入队会等到天荒地老；体积从仓库列表里来，
+    没有就写 0（开始下之后会自动补上）。
+    """
+    from . import repo as repo_mod
+
+    if not paths:
+        raise ValueError("没勾任何文件")
+    sizes = sizes or {}
+    doc = read_state(dirs)
+    have = {it.get("dest") for it in doc["items"] if it.get("status") in ("queued", "running", "done")}
+    added, dup, skipped = [], [], []
+    for p in paths:
+        p = str(p or "").strip()
+        try:
+            kind, rel, dest = plan_dest(cfg, p)
+        except ValueError:
+            skipped.append(p)
+            continue
+        if str(dest) in have:
+            dup.append(p)
+            continue
+        have.add(str(dest))
+        item = {
+            "id": f"{_now()}-{rel[-20:]}",
+            "url": repo_mod.file_url(site, repo, rev, safe_rel(p)),
+            "kind": kind,
+            "name": rel,
+            "dest": str(dest),
+            "status": "queued",
+            "got": 0,
+            "total": int(sizes.get(p) or 0),
+            "speed": 0,
+            "msg": "",
+            "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        doc["items"].append(item)
+        added.append(item)
+    if added:
+        _save(dirs, doc)
+    return {"added": added, "dup": dup, "skipped": skipped,
+            "msg": f"入队 {len(added)} 条" + (f"，{len(dup)} 条已在队里" if dup else "")
+                   + (f"，{len(skipped)} 条路径非法被跳过" if skipped else "")}
 
 
 def ctl(cfg: dict, dirs: dict, action: str, iid: str = "") -> dict:

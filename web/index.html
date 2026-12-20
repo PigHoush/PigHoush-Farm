@@ -251,6 +251,30 @@
   </div>
 </div>
 
+<div id="rpDlg" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:47;overflow:auto">
+  <div style="max-width:1000px;margin:6vh auto;background:var(--dy-canvas);border:1px solid var(--dy-hairline);border-radius:3px;padding:20px 22px">
+    <h2 style="margin:0 0 4px;font-size:15px;font-weight:700" id="rpTitle">浏览仓库</h2>
+    <div class="summary" id="rpSub">输 owner/repo 或仓库地址（HF / ModelScope 都认），列出里面的文件，勾要的批量入队。</div>
+    <div class="toolbar" style="padding:10px 0 6px;flex-wrap:wrap;gap:6px">
+      <input id="rpText" class="inp mono" style="flex:1 1 380px;min-width:240px"
+        placeholder="comfyanonymous/flux_text_encoders 或完整仓库地址">
+      <button class="btn xs primary" id="btnRpList">列出文件</button>
+    </div>
+    <div class="toolbar" style="padding:0 0 6px">
+      <button class="btn xs" id="btnRpAll">全选</button>
+      <button class="btn xs" id="btnRpBig">只选 ≥ 1 GB</button>
+      <button class="btn xs" id="btnRpNone">全不选</button>
+      <span class="summary" id="rpState" style="margin:0 0 0 8px"></span>
+    </div>
+    <div id="rpBody" class="empty" style="padding:6px 0;max-height:46vh;overflow:auto">还没列：填仓库名，点「列出文件」</div>
+    <div class="toolbar" style="padding:10px 0 0">
+      <button class="btn primary" id="btnRpGo" disabled>加入下载</button>
+      <button class="btn" id="btnRpClose">关闭</button>
+    </div>
+    <div id="rpMsg" class="summary" style="margin-top:10px"></div>
+  </div>
+</div>
+
 <div class="layout">
   <aside class="sidebar">
     <div class="side-title">环境 · PROFILES</div>
@@ -370,6 +394,7 @@
         <select id="dlKind" class="inp" style="width:150px"></select>
         <input id="dlName" class="inp mono" style="width:200px" placeholder="文件名（留空从 URL 取）">
         <button class="btn xs primary" id="btnDlAdd">加入下载</button>
+        <button class="btn xs" id="btnDlRepo">浏览仓库…</button>
       </div>
       <div class="toolbar" style="padding:0 0 8px">
         <button class="btn xs" id="btnDlPause">暂停</button>
@@ -1102,6 +1127,134 @@ document.getElementById('btnDlPause').onclick = () =>
 document.getElementById('btnDlRetry').onclick = () => dlCtl('retry');
 document.getElementById('btnDlClear').onclick = () => dlCtl('clear');
 dlLoad();
+
+// ---- 浏览仓库：列文件 + 勾选批量入队（HF / ModelScope） ----
+let rpSpec = null;   // {site, repo, rev}
+let rpFiles = [];    // [{path,size,kind,exists}]
+
+function rpOpen() {
+  document.getElementById('rpDlg').style.display = 'block';
+  document.getElementById('rpText').focus();
+}
+function rpClose() { document.getElementById('rpDlg').style.display = 'none'; }
+
+function rpRender() {
+  const box = document.getElementById('rpBody');
+  const st = document.getElementById('rpState');
+  const go = document.getElementById('btnRpGo');
+  if (!rpFiles.length) {
+    box.className = 'empty';
+    box.textContent = '这个仓库里没有可下的文件';
+    go.disabled = true;
+    return;
+  }
+  box.className = '';
+  const totalPicked = () => rpFiles.filter(f => f.pick).reduce((a, f) => a + Math.max(f.size, 0), 0);
+  const nPicked = rpFiles.filter(f => f.pick).length;
+  st.textContent = `${rpFiles.length} 个文件 · ${rpSpec ? rpSpec.site.toUpperCase() + ' ' + rpSpec.repo + ' @' + rpSpec.rev : ''}`;
+  box.innerHTML = `<table class="pt"><thead><tr>
+      <th style="width:34px"></th><th>路径</th><th style="width:110px">分类</th>
+      <th style="width:96px">体积</th><th style="width:78px">状态</th>
+    </tr></thead><tbody>${rpFiles.map((f, i) => `<tr>
+      <td><input type="checkbox" data-rp="${i}" ${f.pick ? 'checked' : ''} ${f.exists ? '' : ''}></td>
+      <td class="mono" style="word-break:break-all">${esc(f.path)}</td>
+      <td class="mono">${esc(f.kind || '')}</td>
+      <td class="mono">${f.size > 0 ? fmtBytes(f.size) : '未知'}</td>
+      <td style="${f.exists ? 'color:var(--dy-accent)' : 'opacity:.55'}">${f.exists ? '库里已有' : '待下'}</td>
+    </tr>`).join('')}</tbody></table>`;
+  box.querySelectorAll('[data-rp]').forEach(cb => {
+    cb.onchange = () => {
+      rpFiles[Number(cb.getAttribute('data-rp'))].pick = cb.checked;
+      const n = rpFiles.filter(f => f.pick).length;
+      go.disabled = !n;
+      go.textContent = n ? `加入下载（${n} 个 · ${fmtBytes(totalPicked())}）` : '加入下载';
+      st.textContent = `${rpFiles.length} 个文件 · 已选 ${n} 个 · ${fmtBytes(totalPicked())}`
+        + (rpSpec ? ` · ${rpSpec.site.toUpperCase()} ${rpSpec.repo} @${rpSpec.rev}` : '');
+    };
+  });
+  go.disabled = !nPicked;
+  go.textContent = nPicked ? `加入下载（${nPicked} 个 · ${fmtBytes(totalPicked())}）` : '加入下载';
+  if (nPicked) st.textContent = `${rpFiles.length} 个文件 · 已选 ${nPicked} 个 · ${fmtBytes(totalPicked())}`
+    + (rpSpec ? ` · ${rpSpec.site.toUpperCase()} ${rpSpec.repo} @${rpSpec.rev}` : '');
+}
+
+async function rpList() {
+  const text = document.getElementById('rpText').value.trim();
+  const msg = document.getElementById('rpMsg');
+  const box = document.getElementById('rpBody');
+  if (!text) { msg.textContent = '先填仓库名'; return; }
+  msg.textContent = '正在列文件 …';
+  box.className = 'empty';
+  box.textContent = '读取中 …';
+  try {
+    const d = await (await fetch('/api/repo?text=' + encodeURIComponent(text), { cache: 'no-store' })).json();
+    if (!d.ok) throw new Error(d.msg || '列不出来');
+    rpSpec = { site: d.site, repo: d.repo, rev: d.rev };
+    rpFiles = (d.files || []).map(f => ({ ...f, pick: false }));
+    msg.textContent = `${d.count} 个文件，合计 ${fmtBytes(d.bytes)}`
+      + (d.unknown ? `（${d.unknown} 个体积未知）` : '')
+      + (d.switched ? ' · HF 上没有，已自动换到 ModelScope' : '')
+      + ` · 落盘根 ${d.lib || ''}`;
+    rpRender();
+  } catch (e) {
+    rpFiles = [];
+    box.className = 'empty';
+    box.textContent = '列不出来：' + e.message;
+    msg.textContent = '';
+    document.getElementById('btnRpGo').disabled = true;
+  }
+}
+
+async function rpGo() {
+  const msg = document.getElementById('rpMsg');
+  const go = document.getElementById('btnRpGo');
+  const picked = rpFiles.filter(f => f.pick);
+  if (!rpSpec || !picked.length) return;
+  const sizes = {};
+  picked.forEach(f => { sizes[f.path] = f.size > 0 ? f.size : 0; });
+  go.disabled = true;
+  try {
+    const r = await (await fetch('/api/repo/enqueue', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ site: rpSpec.site, repo: rpSpec.repo, rev: rpSpec.rev,
+        paths: picked.map(f => f.path), sizes }),
+    })).json();
+    msg.textContent = r.ok ? `${r.msg}——到「模型下载」看进度` : `失败：${r.msg || ''}`;
+    if (r.ok) rpClose();
+  } catch (e) {
+    msg.textContent = '失败：' + e.message;
+  }
+  go.disabled = false;
+  dlLoad();
+}
+
+document.getElementById('btnDlRepo').onclick = () => rpOpen();
+document.getElementById('btnRpClose').onclick = () => rpClose();
+document.getElementById('btnRpList').onclick = () => rpList();
+document.getElementById('rpText').addEventListener('keydown', e => { if (e.key === 'Enter') rpList(); });
+document.getElementById('btnRpAll').onclick = () => { rpFiles.forEach(f => { f.pick = true; }); rpRender(); };
+document.getElementById('btnRpNone').onclick = () => { rpFiles.forEach(f => { f.pick = false; }); rpRender(); };
+document.getElementById('btnRpBig').onclick = () => {
+  rpFiles.forEach(f => { f.pick = f.size >= 1073741824; });
+  rpRender();
+};
+document.getElementById('btnRpGo').onclick = () => rpGo();
+
+// 深链接：?rp=1&rpq=<owner/repo>[&rpsel=a,b] 直接打开弹层并列出文件
+(() => {
+  const q = new URLSearchParams(location.search);
+  if (!q.get('rp')) return;
+  rpOpen();
+  const rq = q.get('rpq');
+  if (!rq) return;
+  document.getElementById('rpText').value = rq;
+  rpList().then(() => {
+    const pick = (q.get('rpsel') || '').split(',').map(s => s.trim()).filter(Boolean);
+    if (!pick.length) return;
+    rpFiles.forEach(f => { f.pick = pick.includes(f.path); });
+    rpRender();
+  });
+})();
 
 document.getElementById('btnWfFile').onclick = () => {
   const p = document.getElementById('wfPath').value.trim();
