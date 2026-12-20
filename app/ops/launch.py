@@ -1,0 +1,246 @@
+"""启停：按清单拉起 ComfyUI，日志与 pid 落在 profile 的 state 里。
+
+不碰被借用的引擎目录：`-B` + `PYTHONDONTWRITEBYTECODE=1` 保证不往引擎里写 .pyc。
+HF 下载缓存按环境分开，避免两个环境争同一份缓存。
+"""
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+DETACHED = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+
+
+def _read_toml_head(toml_path: Path) -> dict:
+    out: dict[str, str] = {}
+    for line in toml_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or s.startswith("["):
+            continue
+        if "=" not in s:
+            continue
+        k, _, v = s.partition("=")
+        out[k.strip()] = v.strip().strip('"')
+    return out
+
+
+def port_free(port: int, host: str = "127.0.0.1") -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind((host, port))
+            return True
+        except OSError:
+            return False
+
+
+def pid_alive(pid: int) -> bool:
+    rc = subprocess.run(
+        ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+        capture_output=True,
+        text=True,
+        encoding="mbcs",
+        errors="replace",
+    )
+    return str(pid) in (rc.stdout or "")
+
+
+def gpu_busy() -> str | None:
+    """启动前体检：有大任务在跑就先报告，不抢占。"""
+    try:
+        rc = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if rc.returncode != 0:
+        return None
+    used, total = (x.strip() for x in rc.stdout.strip().splitlines()[0].split(","))
+    if int(used) > 2048:
+        return f"显存已用 {used}/{total} MB，可能有任务在跑"
+    return None
+
+
+def start(cfg: dict, dirs: dict, name: str, wait_sec: int = 240) -> int:
+    pdir = dirs["profiles"] / name
+    toml_path = pdir / "profile.toml"
+    if not toml_path.exists():
+        raise SystemExit(f"没有这个环境：{name}")
+    head = _read_toml_head(toml_path)
+    manifest_path = pdir / "state" / "materialize.json"
+    if not manifest_path.exists():
+        raise SystemExit("还没物化，先跑 materialize")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    run_path = pdir / "state" / "run.json"
+    if run_path.exists():
+        old = json.loads(run_path.read_text(encoding="utf-8"))
+        if pid_alive(int(old.get("pid", 0))):
+            print(f"已在运行：pid={old['pid']} port={old['port']}")
+            return 0
+        run_path.unlink()
+
+    port = int(head["port"])
+    if not port_free(port):
+        raise SystemExit(f"端口 {port} 已被占用，先停掉占用者或改清单里的 port")
+
+    busy = gpu_busy()
+    if busy:
+        print(f"注意：{busy}（继续启动，仅加载阶段占显存）")
+
+    # 引擎以**清单**为准，不以物化时记下的路径为准：
+    # 物化之后换引擎（借用的 -> 自建的、换 python 版本）是常规操作，
+    # 若还按 state\materialize.json 里的旧路径起，就会静默跑在旧引擎上（实测踩到：
+    # 清单已写 native 引擎，启动日志里 python 还是 3.13.11 = 旧借用版）。
+    eng_id = head.get("engine", "").strip()
+    python: Path | None = None
+    if eng_id:
+        cand = dirs["engines"] / eng_id / "python" / "python.exe"
+        if cand.exists():
+            python = cand
+    if python is None:
+        python = Path(manifest["engine"]) / "python" / "python.exe"
+        if eng_id:
+            print(f"注意：清单指定的引擎 {eng_id} 不在引擎池里，退回物化时的引擎 {manifest['engine']}")
+    main_py = Path(manifest["source_worktree"]) / "main.py"
+    base = pdir / "base"
+    if not python.exists():
+        raise SystemExit(f"引擎里的 python 不存在：{python}")
+
+    logs = pdir / "state" / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    log_file = logs / f"comfy-{datetime.now():%Y%m%d-%H%M%S}.log"
+
+    env = os.environ.copy()
+    env.update(
+        {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONUTF8": "1",
+            "HF_HOME": str(dirs["cache"] / "hf" / name),
+            "HF_HUB_CACHE": str(dirs["cache"] / "hf" / name / "hub"),
+        }
+    )
+    # 环境级依赖层前置到 PYTHONPATH：引擎只背底座，各环境自己的包放 profiles\<名>\deps。
+    # PYTHONPATH 排在 site-packages 之前，所以同名包以本环境 overlay 为准（冲突时不被引擎盖掉）。
+    deps = pdir / "deps"
+    if deps.is_dir():
+        env["PYTHONPATH"] = str(deps) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    cmd = [
+        str(python),
+        "-B",
+        str(main_py),
+        "--base-directory",
+        str(base),
+        "--extra-model-paths-config",
+        str(base / "extra_model_paths.yaml"),
+        # 数据库必须显式指到本环境的 base\user：
+        # ComfyUI 的默认值是 `<ComfyUI 源码目录>\user\comfyui.db`，跟 --base-directory 无关。
+        # 不指就会往共享源码快照里写（多个环境抢同一个文件），源码快照里没有 user 目录时
+        # 直接报 `sqlite3.OperationalError: unable to open database file`（实测踩到）。
+        # 三斜杠后面用正斜杠：sqlalchemy 的 sqlite URL 在 Windows 上不认反斜杠。
+        "--database-url",
+        "sqlite:///" + (base / "user" / "comfyui.db").as_posix(),
+        "--listen",
+        "127.0.0.1",
+        "--port",
+        str(port),
+    ]
+    # 清单里的 [launch] 参数追加在 Farm 自己那几条之后：
+    # argparse 后者覆盖前者，所以用户想改 --preview-method 这类能生效；
+    # 但路径/端口/数据库是 Farm 的地盘（RESERVED），一律过滤，避免环境跑错地方。
+    from ops import launchargs  # 局部导入：launch 只在这一刻需要它
+
+    launch_cfg = launchargs.read_launch(toml_path)
+    user_args = [a for a in launch_cfg["args"] if a not in launchargs.RESERVED]
+    dropped = [a for a in launch_cfg["args"] if a in launchargs.RESERVED]
+    if dropped:
+        print(f"注意：清单里有 Farm 接管的参数，已忽略：{' '.join(dropped)}")
+    cmd += user_args
+    env.update({k: str(v) for k, v in launch_cfg["env"].items()})
+
+    with open(log_file, "wb") as out:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(Path(manifest["source_worktree"])),
+            stdout=out,
+            stderr=subprocess.STDOUT,
+            env=env,
+            creationflags=DETACHED,
+        )
+
+    run = {
+        "pid": proc.pid,
+        "port": port,
+        "started": datetime.now().isoformat(timespec="seconds"),
+        "engine": str(python),
+        "overlay": str(deps) if deps.is_dir() else "",
+        "log": str(log_file),
+        "cmd": cmd,
+        "launch_args": user_args,
+    }
+    run_path.write_text(json.dumps(run, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    url = f"http://127.0.0.1:{port}/system_stats"
+    deadline = time.time() + wait_sec
+    print(f"已拉起 pid={proc.pid} port={port}，等待就绪 …")
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            tail = log_file.read_text(encoding="utf-8", errors="replace").splitlines()[-15:]
+            print("进程已退出，日志尾部：")
+            print("\n".join(tail))
+            return 2
+        try:
+            with urllib.request.urlopen(url, timeout=3) as r:
+                if r.status == 200:
+                    print(f"就绪：{url}（{time.time() - deadline + wait_sec:.1f}s）")
+                    print(f"日志：{log_file}")
+                    return 0
+        except (urllib.error.URLError, OSError):
+            pass
+        time.sleep(2)
+    print("等待超时，进程仍在但未响应；看日志确认")
+    return 3
+
+
+def stop(cfg: dict, dirs: dict, name: str) -> int:
+    pdir = dirs["profiles"] / name
+    run_path = pdir / "state" / "run.json"
+    if not run_path.exists():
+        print("没有运行记录")
+        return 0
+    run = json.loads(run_path.read_text(encoding="utf-8"))
+    pid = int(run["pid"])
+    if not pid_alive(pid):
+        run_path.unlink()
+        print(f"进程已不在（pid={pid}），清掉运行记录")
+        return 0
+    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+    for _ in range(20):
+        if not pid_alive(pid):
+            break
+        time.sleep(0.5)
+    run_path.unlink()
+    print(f"已停止 pid={pid}")
+    return 0
+
+
+def status(cfg: dict, dirs: dict, name: str) -> int:
+    pdir = dirs["profiles"] / name
+    run_path = pdir / "state" / "run.json"
+    if not run_path.exists():
+        print(f"{name}: 未运行")
+        return 0
+    run = json.loads(run_path.read_text(encoding="utf-8"))
+    alive = pid_alive(int(run["pid"]))
+    print(f"{name}: pid={run['pid']} port={run['port']} alive={alive} since={run['started']}")
+    return 0 if alive else 1

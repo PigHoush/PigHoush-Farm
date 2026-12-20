@@ -1,0 +1,935 @@
+"""PigHoush Farm 本地管理界面（端口取 config.json，默认 8819）。
+
+只用标准库：本机没有系统 python，服务由任一已登记的引擎解释器拉起。
+职责刻意收窄——**看状态、看日志、按一下启停**；扫描 / 物化 / 去重仍然走 CLI，
+避免把长任务塞进 HTTP 请求里做出半截状态。
+"""
+from __future__ import annotations
+
+import json
+import socket
+import sys
+import threading
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from ops import catalog, comfyver, discover, packpin, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, scan, wfpacks, workflow  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+WEB = ROOT / "web"
+MIME = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".png": "image/png",
+    ".svg": "image/svg+xml",
+    ".ico": "image/x-icon",
+}
+
+
+def _dir_bytes(p: Path) -> int:
+    """真实占用：hardlink 的同一份文件按链接数摊分，避免把库放大成逻辑体积。"""
+    total = 0
+    if not p.is_dir():
+        return 0
+    for dirpath, _dirnames, filenames in __import__("os").walk(p):
+        for name in filenames:
+            try:
+                st = (Path(dirpath) / name).stat()
+            except OSError:
+                continue
+            total += st.st_size if st.st_nlink <= 1 else st.st_size / st.st_nlink
+    return int(round(total))
+
+
+def _gpu() -> dict:
+    try:
+        import subprocess
+
+        rc = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name,memory.used,memory.total,utilization.gpu",
+             "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=6,
+        )
+        if rc.returncode != 0:
+            return {}
+        name, used, total, util = [x.strip() for x in rc.stdout.strip().splitlines()[0].split(",")]
+        return {"name": name, "used": int(used), "total": int(total), "util": int(util)}
+    except Exception:
+        return {}
+
+
+def _listening(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(0.35)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def _tail(path: Path, lines: int = 12) -> list[str]:
+    if not path.exists():
+        return []
+    try:
+        rows = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    # 两处清洗：注册表拉取进度是噪音；ComfyUI 日志带 ANSI 颜色码，直接塞进 <pre> 会变成乱码。
+    ansi = __import__("re").compile(r"\x1b\[[0-9;]*m")
+    rows = [ansi.sub("", r) for r in rows if "FETCH ComfyRegistry" not in r]
+    return rows[-lines:]
+
+
+def _preflight(cfg: dict, dirs: dict, name: str) -> dict:
+    """环境级预检：清单预检（来自 scan.json）+ 四项运行期检查。
+
+    只判断、不动盘；结果直接喂界面。检查项之所以分「清单」和「运行期」两组，
+    是因为前者回答「这个包能不能被复述成清单」，后者回答「现在还能不能起」。
+    """
+    pdir = dirs["profiles"] / name
+    rows: list[dict] = []
+    scan_path = pdir / "state" / "scan.json"
+    scan_doc: dict = {}
+    if scan_path.exists():
+        try:
+            doc = json.loads(scan_path.read_text(encoding="utf-8"))
+            # 物化时写的是 {cfg_data_root, scan:{...}} 的包装；早期文件是裸 scan。
+            scan_doc = doc.get("scan") if isinstance(doc.get("scan"), dict) else doc
+            rows = profile.preflight(scan_doc, cfg)
+        except (json.JSONDecodeError, OSError, KeyError) as exc:
+            rows = [{"level": "block", "item": "清单", "detail": f"scan.json 读不了：{exc}"}]
+    else:
+        rows = [{"level": "warn", "item": "清单", "detail": "没有 state\\scan.json，只做运行期检查"}]
+
+    head = launch._read_toml_head(pdir / "profile.toml")
+    port = int(head.get("port") or 0)
+
+    # 运行期四项
+    rows.append({
+        "level": "ok" if (pdir / "state" / "materialize.json").exists() else "warn",
+        "item": "物化",
+        "detail": "已物化" if (pdir / "state" / "materialize.json").exists() else "未物化，不能启动",
+    })
+    yml = pdir / "base" / "extra_model_paths.yaml"
+    rows.append({
+        "level": "ok" if yml.exists() else "warn",
+        "item": "模型路径",
+        "detail": "extra_model_paths.yaml 就绪" if yml.exists() else "缺 extra_model_paths.yaml",
+    })
+    if port:
+        free = launch.port_free(port)
+        rows.append({
+            "level": "ok" if free else "warn",
+            "item": "端口",
+            "detail": f"{port} 空闲" if free else f"{port} 已被占用（可能另一个实例在跑）",
+        })
+    src = head.get("source_package", "")
+    rows.append({
+        "level": "ok" if (src and Path(src).is_dir()) else "warn",
+        "item": "来源包",
+        "detail": "仍可读" if (src and Path(src).is_dir()) else "不可读（只影响重新物化，已物化的环境仍可启动）",
+    })
+
+    # 版本漂移：清单记的 commit 与当前扫描结果不一致时提醒
+    if scan_doc:
+        cur = (scan_doc.get("comfyui") or {}).get("short", "")
+        pinned = (head.get("comfyui") or "")[: len(cur)] if cur else ""
+        if cur and pinned and cur != pinned:
+            rows.append({"level": "warn", "item": "版本漂移", "detail": f"清单 {pinned} ≠ 当前 {cur}"})
+
+    return {
+        "name": name,
+        "rows": rows,
+        "block": sum(1 for r in rows if r["level"] == "block"),
+        "warn": sum(1 for r in rows if r["level"] == "warn"),
+        "ok": sum(1 for r in rows if r["level"] == "ok"),
+    }
+
+
+def _job_path(dirs: dict, name: str) -> Path:
+    d = dirs["profiles"] / name / "state"
+    d.mkdir(parents=True, exist_ok=True)
+    return d / "web_job.json"
+
+
+def _write_job(dirs: dict, name: str, doc: dict) -> None:
+    _job_path(dirs, name).write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _read_job(dirs: dict, name: str) -> dict:
+    p = _job_path(dirs, name)
+    if not p.exists():
+        return {"status": "idle"}
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return {"status": "idle"}
+
+
+def run_propose(cfg: dict, dirs: dict, name: str, package: str) -> None:
+    """扫描 + 生成清单；顺带把 scan.json 落下来，界面预检才有料可用。
+
+    注意：CLI 的 propose 不写 scan.json（只有 materialize 写），这里补上是有意的——
+    否则界面点「预检」会只剩运行期四项，用户会以为预检功能坏了。
+    """
+    _write_job(dirs, name, {"kind": "propose", "status": "running", "at": datetime.now().isoformat(timespec="seconds")})
+    pdir = dirs["profiles"] / name
+    try:
+        pkg = Path(package)
+        if not (pkg / "ComfyUI").is_dir():
+            raise SystemExit(f"不是整合包（缺 ComfyUI 目录）：{pkg}")
+        data = scan.scan_package(pkg)
+        port = profile.next_port(cfg, dirs["profiles"])
+        toml_path = profile.write_profile(dirs["profiles"], name, data, port, cfg)
+        (pdir / "state").mkdir(parents=True, exist_ok=True)
+        (pdir / "state" / "scan.json").write_text(
+            json.dumps({"cfg_data_root": cfg["data_root"], "scan": data}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        rows = profile.preflight(data, cfg)
+        _write_job(dirs, name, {
+            "kind": "propose", "status": "done", "at": datetime.now().isoformat(timespec="seconds"),
+            "toml": str(toml_path), "engine": profile.engine_id(data), "port": port, "rows": rows,
+        })
+        paths.log(cfg, f"web propose {name}: engine={profile.engine_id(data)} port={port}")
+    except SystemExit as exc:
+        _write_job(dirs, name, {"kind": "propose", "status": "error", "msg": str(exc)})
+    except Exception as exc:  # noqa: BLE001 — 线程里任何异常都要落成可读状态，不能静默
+        _write_job(dirs, name, {"kind": "propose", "status": "error", "msg": f"{type(exc).__name__}: {exc}"})
+
+
+def run_materialize(cfg: dict, dirs: dict, name: str, package: str) -> None:
+    _write_job(dirs, name, {"kind": "materialize", "status": "running", "at": datetime.now().isoformat(timespec="seconds")})
+    try:
+        pdir = dirs["profiles"] / name
+        scan_doc = json.loads((pdir / "state" / "scan.json").read_text(encoding="utf-8"))
+        data = scan_doc["scan"] if isinstance(scan_doc.get("scan"), dict) else scan_doc
+        cfg["_engine_id"] = profile.engine_id(data)
+        cfg["_sharing"] = profile.classify_nodes(data["nodes"])
+        result = materialize.materialize(cfg, dirs, name, data)
+        _write_job(dirs, name, {
+            "kind": "materialize", "status": "done", "at": datetime.now().isoformat(timespec="seconds"),
+            "report": result["report"],
+        })
+        paths.log(cfg, f"web materialize {name}: worktree={result['worktree']}")
+    except SystemExit as exc:
+        _write_job(dirs, name, {"kind": "materialize", "status": "error", "msg": str(exc)})
+    except Exception as exc:  # noqa: BLE001
+        _write_job(dirs, name, {"kind": "materialize", "status": "error", "msg": f"{type(exc).__name__}: {exc}"})
+
+
+def _profile_runtime(dirs: dict, name: str) -> tuple[Path, Path]:
+    """按清单取「源包 python」和「引擎 python」——overlay 要拿这两个对比/安装。"""
+    pdir = dirs["profiles"] / name
+    head = launch._read_toml_head(pdir / "profile.toml")
+    src = Path(head.get("source_package") or "")
+    src_py = src / "python" / "python.exe"
+    if not src_py.exists():
+        raise SystemExit(f"来源包缺 python：{src_py}")
+    eng_py = dirs["engines"] / head.get("engine", "") / "python" / "python.exe"
+    if not eng_py.exists():
+        raise SystemExit(f"引擎不存在：{eng_py}（清单里的 engine 对不上引擎池）")
+    return src_py, eng_py
+
+
+def run_nodedeps(cfg: dict, dirs: dict, name: str, node: str) -> None:
+    """单节点装依赖：写 deps\\overlay.json（读改写，不许冲掉 overlay.build 那段）。"""
+    _write_job(dirs, name, {"kind": "node-deps", "status": "running", "node": node,
+                            "at": datetime.now().isoformat(timespec="seconds")})
+    try:
+        rec = nodedeps.install(cfg, dirs, name, node)
+        _write_job(dirs, name, {
+            "kind": "node-deps", "status": "done", "node": node,
+            "at": datetime.now().isoformat(timespec="seconds"),
+            "installed": len(rec["installed"]),
+            "failed": rec["failed"],
+            "shielded": rec["shielded"],
+            "skipped": len(rec["skipped"]),
+            "escaped": rec.get("escaped") or [],
+            "smoke": rec["smoke"],
+            "shadow": rec.get("shadow") or [],
+        })
+        paths.log(cfg, f"web node-deps {name} <- {node}: ok={len(rec['installed'])} fail={len(rec['failed'])}")
+    except SystemExit as exc:
+        _write_job(dirs, name, {"kind": "node-deps", "status": "error", "node": node, "msg": str(exc)})
+    except Exception as exc:  # noqa: BLE001
+        _write_job(dirs, name, {"kind": "node-deps", "status": "error", "node": node,
+                                "msg": f"{type(exc).__name__}: {exc}"})
+
+
+def run_wfinstall(cfg: dict, dirs: dict, name: str, keys: list[str], with_deps: bool,
+                  need: dict | None = None) -> None:
+    """缺失包批量装：clone/复用 → junction → 各自依赖。逐包落 job，界面能看着走。"""
+    _write_job(dirs, name, {"kind": "wf-install", "status": "running", "keys": keys,
+                            "at": datetime.now().isoformat(timespec="seconds")})
+
+    def prog(i: int, n: int, key: str) -> None:
+        _write_job(dirs, name, {"kind": "wf-install", "status": "running", "keys": keys,
+                                "step": f"{i}/{n}", "current": key,
+                                "at": datetime.now().isoformat(timespec="seconds")})
+
+    try:
+        res = wfpacks.install(cfg, dirs, name, keys, with_deps=with_deps, progress=prog,
+                              missing=need or {})
+        _write_job(dirs, name, {"kind": "wf-install", "status": "done",
+                                "at": datetime.now().isoformat(timespec="seconds"), **res})
+        paths.log(cfg, f"web wf-install {name}: ok={res['ok']} fail={res['failed']}")
+    except SystemExit as exc:
+        _write_job(dirs, name, {"kind": "wf-install", "status": "error", "msg": str(exc)})
+    except Exception as exc:  # noqa: BLE001
+        _write_job(dirs, name, {"kind": "wf-install", "status": "error",
+                                "msg": f"{type(exc).__name__}: {exc}"})
+
+
+def _wf_doc(body: dict) -> tuple[dict | None, str]:
+    """界面格式 / API 格式都认；粘贴的 doc 优先于路径。"""
+    doc = body.get("doc")
+    if not doc and body.get("path"):
+        p = Path(str(body["path"]))
+        if not p.is_file():
+            return None, f"文件不存在：{p}"
+        try:
+            doc = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+        except ValueError as exc:
+            return None, f"这个文件不是合法 JSON：{exc}"
+    if not isinstance(doc, dict):
+        return None, "缺工作流内容（粘贴 JSON 或给个文件路径）"
+    return doc, ""
+
+
+def run_overlay(cfg: dict, dirs: dict, name: str, mode: str) -> None:
+    _write_job(dirs, name, {"kind": f"overlay-{mode}", "status": "running", "at": datetime.now().isoformat(timespec="seconds")})
+    try:
+        src_py, eng_py = _profile_runtime(dirs, name)
+        p = overlay.plan(src_py, eng_py)
+        head = {
+            "source_count": p["source_count"],
+            "engine_count": p["engine_count"],
+            "missing": len(p["missing"]),
+            "drift": len(p["drift"]),
+        }
+        if mode == "plan":
+            _write_job(dirs, name, {
+                "kind": "overlay-plan", "status": "done", "at": datetime.now().isoformat(timespec="seconds"),
+                **head,
+                "sample": [f"{r['name']} {r['version']}" for r in p["missing"][:12]],
+            })
+            return
+        man = overlay.build(cfg, dirs, name, src_py, eng_py)
+        _write_job(dirs, name, {
+            "kind": "overlay-build", "status": "done", "at": datetime.now().isoformat(timespec="seconds"),
+            **head,
+            "installed": len(man.get("pypi_installed") or []),
+            "copied": len(man.get("copied_from_package") or []),
+            "unresolved": man.get("unresolved") or [],
+            "size_gb": man.get("size_gb"),
+        })
+        paths.log(cfg, f"web overlay-build {name}: {man.get('size_gb')} GB")
+    except SystemExit as exc:
+        _write_job(dirs, name, {"kind": f"overlay-{mode}", "status": "error", "msg": str(exc)})
+    except Exception as exc:  # noqa: BLE001
+        _write_job(dirs, name, {"kind": f"overlay-{mode}", "status": "error", "msg": f"{type(exc).__name__}: {exc}"})
+
+
+def run_create(cfg: dict, dirs: dict, name: str, source: str, engine: str) -> None:
+    """空白新建：只有源码的包 → 清单（引擎由用户点名）。
+
+    与 run_propose 的差别：engine 不猜，来自请求；origin 记成 blank，
+    以后看清单就知道这台环境的运行时是「外挂引擎」而不是「原包自带」。
+    """
+    _write_job(dirs, name, {"kind": "create", "status": "running", "at": datetime.now().isoformat(timespec="seconds")})
+    pdir = dirs["profiles"] / name
+    try:
+        if (pdir / "profile.toml").exists():
+            raise SystemExit(f"环境已存在：{name}")
+        src = newenv.check_source(Path(source))["path"]
+        meta = newenv.engine_meta(dirs, engine)
+        data = newenv.describe(Path(src), meta)
+        port = profile.next_port(cfg, dirs["profiles"])
+        toml_path = profile.write_profile(dirs["profiles"], name, data, port, cfg, engine=engine, origin="blank")
+        (pdir / "state").mkdir(parents=True, exist_ok=True)
+        (pdir / "state" / "scan.json").write_text(
+            json.dumps({"cfg_data_root": cfg["data_root"], "scan": data}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        rows = profile.preflight(data, cfg)
+        _write_job(dirs, name, {
+            "kind": "create", "status": "done", "at": datetime.now().isoformat(timespec="seconds"),
+            "toml": str(toml_path), "engine": engine, "port": port, "rows": rows,
+        })
+        paths.log(cfg, f"web create {name}: source={src} engine={engine} port={port}")
+    except SystemExit as exc:
+        _write_job(dirs, name, {"kind": "create", "status": "error", "msg": str(exc)})
+    except Exception as exc:  # noqa: BLE001
+        _write_job(dirs, name, {"kind": "create", "status": "error", "msg": f"{type(exc).__name__}: {exc}"})
+
+
+def _engines(dirs: dict) -> list[dict]:
+    """给向导用的轻量引擎清单：只读 engine.json，不算体积（算体积要遍历几 GB）。"""
+    rows: list[dict] = []
+    root = dirs["engines"]
+    if not root.is_dir():
+        return rows
+    for p in sorted(root.glob("*/engine.json")):
+        if "@" in p.parent.name:
+            continue
+        try:
+            meta = json.loads(p.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            continue
+        exe = Path(meta.get("exe") or (p.parent / "python" / "python.exe"))
+        rows.append({
+            "id": p.parent.name,  # 与清单对齐：engine 写的是目录名，不是 engine.json 里的 id
+            "borrowed": bool(meta.get("borrowed")),
+            "python": meta.get("python") or "",
+            "torch": meta.get("torch") or "",
+            "cuda": meta.get("cuda") or "",
+            "exe_ok": exe.exists(),
+        })
+    return rows
+
+
+def _env(cfg: dict, dirs: dict, pdir: Path) -> dict:
+    toml = pdir / "profile.toml"
+    head = launch._read_toml_head(toml)
+    port = int(head.get("port") or 0)
+    run = pdir / "state" / "run.json"
+    running = bool(port) and _listening(port)
+    pid = ""
+    if run.exists():
+        try:
+            pid = json.loads(run.read_text(encoding="utf-8")).get("pid", "")
+        except (json.JSONDecodeError, OSError):
+            pid = ""
+    man = pdir / "state" / "materialize.json"
+    mat = {}
+    if man.exists():
+        try:
+            mat = json.loads(man.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            mat = {}
+    logs = sorted((pdir / "state" / "logs").glob("comfy-*.log")) if (pdir / "state" / "logs").is_dir() else []
+    nodes = mat.get("custom_nodes") or []
+    ovl = pdir / "deps" / "overlay.json"
+    ov = {}
+    if ovl.exists():
+        try:
+            ov = json.loads(ovl.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            ov = {}
+    return {
+        "name": head.get("name") or pdir.name,
+        "engine": head.get("engine", ""),
+        "comfyui": (head.get("comfyui", "") or "")[:8],
+        "port": port,
+        "materialized": head.get("materialized") == "true",
+        "source_package": head.get("source_package", ""),
+        "running": running,
+        "pid": pid,
+        "models_gb": round(float(mat.get("models_shared_gb") or 0), 1),
+        "nodes_shared": sum(1 for n in nodes if n.get("kind") in ("link", "junction")),
+        "nodes_private": sum(1 for n in nodes if n.get("kind") == "copy"),
+        "overlay_pkgs": len(ov.get("pypi_installed") or []) + len(ov.get("copied_from_package") or []),
+        "overlay_gb": round(float(ov.get("size_gb") or 0), 2),
+        "overlay_unresolved": len(ov.get("unresolved") or []),
+        "overlay_built": (ov.get("built") or "")[:16],
+        "log_file": str(logs[-1]) if logs else "",
+        "log_tail": _tail(logs[-1], 16) if logs else [],
+        "base": str(pdir / "base"),
+    }
+
+
+def _count_native_engines(dirs: dict) -> int:
+    """引擎池里自建（engine.json 的 borrowed=false）有几个。借用型是指到来源包 python 的 junction。"""
+    root = dirs["engines"]
+    if not root.is_dir():
+        return 0
+    n = 0
+    for d in root.iterdir():
+        if not d.is_dir() or d.name.startswith(".") or "@old-" in d.name:
+            continue
+        f = d / "engine.json"
+        if not f.exists():
+            continue
+        try:
+            if json.loads(f.read_text(encoding="utf-8")).get("borrowed") is False:
+                n += 1
+        except (json.JSONDecodeError, OSError):
+            pass
+    return n
+
+
+def collect(cfg: dict, dirs: dict) -> dict:
+    envs = []
+    pdir = dirs["profiles"]
+    if pdir.is_dir():
+        for toml in sorted(pdir.glob("*/profile.toml")):
+            envs.append(_env(cfg, dirs, toml.parent))
+    shared = {
+        "engines": len(list(dirs["engines"].iterdir())) if dirs["engines"].is_dir() else 0,
+        "engines_native": _count_native_engines(dirs),
+        "nodepacks": len(list(dirs["nodepacks"].iterdir())) if dirs["nodepacks"].is_dir() else 0,
+        "assets_bytes": _dir_bytes(dirs["assets"]),
+        "sources": len(list(dirs["sources"].iterdir())) if dirs["sources"].is_dir() else 0,
+    }
+    return {
+        "app": {
+            "name": cfg["app"]["name"],
+            "version": cfg["app"]["version"],
+            "subtitle": cfg["app"].get("subtitle", ""),
+            "port": cfg["app"]["port"],
+        },
+        "envs": envs,
+        "shared": shared,
+        "gpu": _gpu(),
+        "now": datetime.now().strftime("%H:%M:%S"),
+        "farm_log": _tail(dirs["logs"] / "farm.log", 10),
+    }
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "PigHoushFarm"
+
+    def log_message(self, fmt, *args):  # 静音，避免刷屏
+        return
+
+    def _json(self, doc: dict, code: int = 200) -> None:
+        body = json.dumps(doc, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _file(self, path: Path) -> None:
+        if not path.is_file():
+            self.send_error(404)
+            return
+        data = path.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", MIME.get(path.suffix.lower(), "application/octet-stream"))
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self) -> None:  # noqa: N802
+        u = urlparse(self.path)
+        cfg = paths.load_config()
+        dirs = paths.ensure_dirs(cfg)
+        if u.path in ("/", "/index.html"):
+            self._file(WEB / "index.html")
+        elif u.path.startswith("/static/"):
+            target = (WEB / u.path.lstrip("/")).resolve()
+            if WEB.resolve() in target.parents:
+                self._file(target)
+            else:
+                self.send_error(403)
+        elif u.path == "/api/state":
+            self._json(collect(cfg, dirs))
+        elif u.path == "/api/overview":
+            base = collect(cfg, dirs)
+            self._json({"ok": True, **overview.build(cfg, dirs, base["envs"]),
+                        "app": base["app"], "shared": base["shared"], "gpu": base["gpu"]})
+        elif u.path == "/api/comfyver":
+            # 只读：本地快照 + 谁在用 + 远端 tag。远端走代理，失败就退缓存
+            doc = comfyver.tags(cfg, dirs, refresh=("refresh" in parse_qs(u.query)))
+            loc = comfyver.local(dirs, with_size=True)
+            refs: dict[str, list[str]] = {}
+            for e in collect(cfg, dirs)["envs"]:
+                # collect 给的是短 sha（8 位），快照目录是 12 位，按前缀对
+                c = (e.get("comfyui") or "").strip()
+                if c:
+                    refs.setdefault(c, []).append(e["name"])
+            for r in loc:
+                r["envs"] = [n for c, names in refs.items() if r["commit"].startswith(c) for n in names]
+            mirror = dirs["sources"] / "git" / "ComfyUI.git"
+            self._json({"ok": True, "local": loc, "tags": doc.get("tags") or [],
+                        "tags_ok": doc.get("ok"), "tags_at": doc.get("at"),
+                        "tags_msg": doc.get("msg") or "",
+                        "mirror": mirror.exists()})
+        elif u.path == "/api/comfyver/gc":
+            self._json({"ok": True, **comfyver.gc_plan(dirs, collect(cfg, dirs)["envs"])})
+        elif u.path == "/api/packver":
+            repo = (parse_qs(u.query).get("repo") or [""])[0]
+            if not repo:
+                self._json({"ok": False, "msg": "缺 repo"}, 400)
+                return
+            try:
+                self._json({"ok": True, **packpin.versions(dirs, cfg, repo)})
+            except FileNotFoundError as exc:
+                self._json({"ok": False, "msg": str(exc)}, 404)
+        elif u.path == "/api/packupd":
+            qs2 = parse_qs(u.query)
+            repo = (qs2.get("repo") or [""])[0]
+            ver = (qs2.get("ver") or [""])[0]
+            if not repo or not ver:
+                self._json({"ok": False, "msg": "缺 repo / ver"}, 400)
+                return
+            try:
+                res = packpin.updates(cfg, dirs, repo, ver)
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                self._json({"ok": False, "msg": f"查上游失败：{exc}"}, 400)
+                return
+            paths.log(cfg, f"packupd {repo}/{ver}: behind={res.get('behind')} ok={res.get('ok')}")
+            self._json(res)
+        elif u.path == "/api/preflight":
+            name = (parse_qs(u.query).get("name") or [""])[0]
+            if not name or not (dirs["profiles"] / name / "profile.toml").exists():
+                self._json({"ok": False, "msg": f"没有这个环境：{name}"}, 400)
+                return
+            self._json(_preflight(cfg, dirs, name))
+        elif u.path == "/api/job":
+            name = (parse_qs(u.query).get("name") or [""])[0]
+            self._json(_read_job(dirs, name))
+        elif u.path == "/api/launchargs":
+            name = (parse_qs(u.query).get("name") or [""])[0]
+            if not name or not (dirs["profiles"] / name / "profile.toml").exists():
+                self._json({"ok": False, "msg": f"没有这个环境：{name}"}, 400)
+                return
+            self._json(launchargs.describe(dirs, name))
+        elif u.path == "/api/discover":
+            qs2 = parse_qs(u.query)
+            root = (qs2.get("root") or [""])[0].strip()
+            if not root:
+                roots = cfg.get("scan_roots") or []
+                root = roots[0] if roots else ""
+            if not root:
+                self._json({"ok": False, "msg": "还没设置扫描根目录：在向导里填一个，或在 config.json 的 scan_roots 里配"}, 400)
+                return
+            try:
+                # 默认下潜 3 层：本机自家的源码快照在 <DATA>\sources\wt\<commit>，正好第三层
+                doc = discover.scan_root(Path(root), dirs["profiles"], depth=int((qs2.get("depth") or ["3"])[0]))
+            except SystemExit as exc:
+                self._json({"ok": False, "msg": str(exc)}, 400)
+                return
+            self._json({"ok": True, **doc})
+        elif u.path == "/api/engines":
+            self._json({"ok": True, "items": _engines(dirs)})
+        elif u.path == "/api/enginepool":
+            self._json({"ok": True, "items": pool.engines(dirs)})
+        elif u.path == "/api/nodepacks":
+            self._json({"ok": True, "items": pool.nodepacks(dirs)})
+        elif u.path == "/api/assets":
+            doc = catalog.build(dirs, cfg)
+            t = doc.get("totals") or {}
+            try:
+                (dirs["cache"] / "assets-summary.json").write_text(json.dumps({
+                    "logical_gb": round(int(t.get("logical_bytes") or 0) / 1073741824, 1),
+                    "actual_gb": round(int(t.get("physical_bytes") or 0) / 1073741824, 1),
+                    "reclaim_gb": round(int(t.get("waste_bytes") or 0) / 1073741824, 1),
+                    "files": int(t.get("files") or 0),
+                    "at": datetime.now().isoformat(timespec="seconds"),
+                }, ensure_ascii=False, indent=2), encoding="utf-8")
+            except OSError:
+                pass
+            self._json({"ok": True, **doc})
+        elif u.path == "/api/libdedupe":
+            self._json({"ok": True, **libdedupe.plan(dirs), "journals": libdedupe.journals(dirs)})
+        elif u.path == "/api/envnodes":
+            name = (parse_qs(u.query).get("name") or [""])[0]
+            if not name or not (dirs["profiles"] / name / "profile.toml").exists():
+                self._json({"ok": False, "msg": f"没有这个环境：{name}"}, 400)
+                return
+            self._json({"ok": True, **nodes.env_nodes(cfg, dirs, name)})
+        elif u.path == "/api/envnodedeps":
+            name = (parse_qs(u.query).get("name") or [""])[0]
+            node = (parse_qs(u.query).get("node") or [""])[0]
+            if not node:
+                self._json({"ok": False, "msg": "缺 node"}, 400)
+                return
+            try:
+                self._json({"ok": True, **nodedeps.preview(dirs, name, node)})
+            except SystemExit as exc:
+                self._json({"ok": False, "msg": str(exc)}, 400)
+        else:
+            self.send_error(404)
+
+    def do_POST(self) -> None:  # noqa: N802
+        u = urlparse(self.path)
+        qs = parse_qs(u.query)
+        name = (qs.get("name") or [""])[0]
+        cfg = paths.load_config()
+        dirs = paths.ensure_dirs(cfg)
+        if not name and u.path != "/api/comfyver/gc":  # gc 是全局的，不属于某个环境
+            self._json({"ok": False, "msg": "缺 name"}, 400)
+            return
+
+        # propose / create 是「造环境」，此时 profile 还不存在，不能套用「环境必须已存在」的校验。
+        # comfyver/gc 是全局清理，不属于某个环境。
+        if u.path not in ("/api/propose", "/api/create", "/api/comfyver/gc"):
+            if not (dirs["profiles"] / name / "profile.toml").exists():
+                self._json({"ok": False, "msg": f"没有这个环境：{name}"}, 400)
+                return
+
+        if u.path == "/api/start":
+            busy = launch.gpu_busy()
+            if busy:
+                self._json({"ok": False, "msg": f"先看显卡：{busy}"}, 409)
+                return
+
+            def run() -> None:
+                try:
+                    launch.start(cfg, dirs, name)
+                except SystemExit as exc:
+                    paths.log(cfg, f"web start {name} 失败：{exc}")
+
+            threading.Thread(target=run, daemon=True).start()
+            paths.log(cfg, f"web start {name}")
+            self._json({"ok": True, "msg": "已开始启动，就绪后刷新状态"})
+        elif u.path == "/api/create":
+            source = (qs.get("source") or [""])[0]
+            engine = (qs.get("engine") or [""])[0]
+            if not source or not engine:
+                self._json({"ok": False, "msg": "缺 source 或 engine"}, 400)
+                return
+            threading.Thread(target=run_create, args=(cfg, dirs, name, source, engine), daemon=True).start()
+            self._json({"ok": True, "msg": "已开始扫描源码并生成清单"})
+        elif u.path == "/api/propose":
+            package = (qs.get("package") or [""])[0]
+            if not package:
+                self._json({"ok": False, "msg": "缺 package"}, 400)
+                return
+            if not (dirs["profiles"] / name / "profile.toml").exists() and not Path(package).is_dir():
+                self._json({"ok": False, "msg": f"来源包不存在：{package}"}, 400)
+                return
+            threading.Thread(target=run_propose, args=(cfg, dirs, name, package), daemon=True).start()
+            self._json({"ok": True, "msg": "已开始扫描并生成清单"})
+        elif u.path == "/api/materialize":
+            package = (qs.get("package") or [""])[0]
+            if not (dirs["profiles"] / name / "state" / "scan.json").exists():
+                self._json({"ok": False, "msg": "先跑扫描生成清单"}, 400)
+                return
+            threading.Thread(target=run_materialize, args=(cfg, dirs, name, package), daemon=True).start()
+            self._json({"ok": True, "msg": "已开始物化，通常 1–3 分钟"})
+        elif u.path == "/api/overlay":
+            mode = (qs.get("mode") or ["plan"])[0]
+            if mode not in ("plan", "build"):
+                self._json({"ok": False, "msg": f"mode 只能是 plan / build：{mode}"}, 400)
+                return
+            job = _read_job(dirs, name)
+            if job.get("status") == "running":
+                self._json({"ok": False, "msg": f"已经有任务在跑：{job.get('kind')}"}, 409)
+                return
+            threading.Thread(target=run_overlay, args=(cfg, dirs, name, mode), daemon=True).start()
+            self._json({"ok": True, "msg": "已开始算差异" if mode == "plan" else "已开始装依赖，几百 MB 要几分钟"})
+        elif u.path == "/api/launchargs":
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads((self.rfile.read(length) or b"{}").decode("utf-8"))
+            except ValueError:
+                self._json({"ok": False, "msg": "请求体不是合法 JSON"}, 400)
+                return
+            args = [str(x) for x in (body.get("args") or []) if str(x).strip()]
+            env = {str(k): str(v) for k, v in (body.get("env") or {}).items()}
+            bad = [a for a in args if a in launchargs.RESERVED]
+            if bad:
+                self._json({"ok": False, "msg": f"这些参数由 Farm 接管，不能改：{' '.join(bad)}"}, 400)
+                return
+            launchargs.write_launch(dirs["profiles"] / name / "profile.toml", args, env)
+            paths.log(cfg, f"launch args {name}: {' '.join(args) or '(空)'}")
+            self._json({"ok": True, "msg": f"已保存 {len(args)} 个参数，下次启动生效"})
+        elif u.path == "/api/envnode":
+            node = (qs.get("node") or [""])[0]
+            on = (qs.get("on") or ["1"])[0] in ("1", "true", "yes")
+            if not node:
+                self._json({"ok": False, "msg": "缺 node"}, 400)
+                return
+            try:
+                res = nodes.set_enabled(cfg, dirs, name, node, on)
+            except SystemExit as exc:
+                self._json({"ok": False, "msg": str(exc)}, 400)
+                return
+            except OSError as exc:
+                self._json({"ok": False, "msg": f"{type(exc).__name__}: {exc}"}, 400)
+                return
+            paths.log(cfg, f"web node {name}: {node} -> {'on' if on else 'off'}")
+            self._json({"ok": True, "msg": f"{node} 已{'启用' if on else '停用'}，下次启动/重载生效", **res})
+        elif u.path == "/api/wfanalyze":
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads((self.rfile.read(length) or b"{}").decode("utf-8"))
+            except ValueError:
+                self._json({"ok": False, "msg": "请求体不是合法 JSON"}, 400)
+                return
+            doc, err = _wf_doc(body)
+            if err:
+                self._json({"ok": False, "msg": err}, 400)
+                return
+            try:
+                res = workflow.analyze(dirs, name, doc)
+            except SystemExit as exc:
+                self._json({"ok": False, "msg": str(exc)}, 400)
+                return
+            paths.log(cfg, f"web wfanalyze {name}: types={res['total_types']} missing={res['missing']}")
+            if str(body.get("path") or ""):
+                try:
+                    overview.record_check(dirs, name, str(body["path"]), res)
+                except OSError:
+                    pass
+            self._json({"ok": True, **res})
+        elif u.path == "/api/wfplan":
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads((self.rfile.read(length) or b"{}").decode("utf-8"))
+            except ValueError:
+                self._json({"ok": False, "msg": "请求体不是合法 JSON"}, 400)
+                return
+            doc, err = _wf_doc(body)
+            if err:
+                self._json({"ok": False, "msg": err}, 400)
+                return
+            try:
+                ana = workflow.analyze(dirs, name, doc)
+            except SystemExit as exc:
+                self._json({"ok": False, "msg": str(exc)}, 400)
+                return
+            keys = list((ana.get("missing_by_package") or {}).keys())
+            unknown = ana.get("missing_unknown") or []
+            if not keys and not unknown:
+                self._json({"ok": True, "env": name, "rows": [], "reuse": 0, "stale": 0,
+                            "clone": 0, "skip": 0, "guess": 0, "unknown_nodes": [],
+                            "msg": "没有缺失项", })
+                return
+            self._json({"ok": True, **wfpacks.plan(cfg, dirs, name, keys,
+                                                   missing=ana.get("missing_by_package"),
+                                                   unknown_nodes=unknown),
+                        "unknown_nodes": unknown})
+        elif u.path == "/api/wfinstall":
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads((self.rfile.read(length) or b"{}").decode("utf-8"))
+            except ValueError:
+                self._json({"ok": False, "msg": "请求体不是合法 JSON"}, 400)
+                return
+            job = _read_job(dirs, name)
+            if job.get("status") == "running":
+                self._json({"ok": False, "msg": f"这个环境已有任务在跑：{job.get('kind')}"}, 409)
+                return
+            pid = nodedeps.env_running(dirs, name)
+            if pid:
+                self._json({"ok": False, "msg": f"环境正在运行（pid {pid}），先停再装"}, 409)
+                return
+            keys = [str(k) for k in (body.get("keys") or []) if str(k).strip()]
+            need = {str(k): list(v) for k, v in (body.get("need") or {}).items()}
+            if not keys:
+                doc, err = _wf_doc(body)
+                if err:
+                    self._json({"ok": False, "msg": err}, 400)
+                    return
+                ana = workflow.analyze(dirs, name, doc)
+                keys = list((ana.get("missing_by_package") or {}).keys())
+                # 从工作流直接装时，缺失节点名也得一起带下去：否则判断不了「池内这一版够不够」
+                need = need or {k: list(v) for k, v in (ana.get("missing_by_package") or {}).items()}
+            if not keys:
+                self._json({"ok": False, "msg": "没有要装的包"}, 400)
+                return
+            threading.Thread(
+                target=run_wfinstall,
+                args=(cfg, dirs, name, keys, bool(body.get("deps", True)), need),
+                daemon=True,
+            ).start()
+            self._json({"ok": True, "msg": f"已开始装 {len(keys)} 个节点包"})
+        elif u.path == "/api/envnodedeps":
+            node = (qs.get("node") or [""])[0]
+            if not node:
+                self._json({"ok": False, "msg": "缺 node"}, 400)
+                return
+            job = _read_job(dirs, name)
+            if job.get("status") == "running":
+                self._json({"ok": False, "msg": f"这个环境已有任务在跑：{job.get('kind')}"}, 409)
+                return
+            pid = nodedeps.env_running(dirs, name)
+            if pid:
+                self._json({"ok": False, "msg": f"环境正在运行（pid {pid}），先停再装"}, 409)
+                return
+            threading.Thread(target=run_nodedeps, args=(cfg, dirs, name, node), daemon=True).start()
+            self._json({"ok": True, "msg": f"已开始装 {node} 的依赖，几百 MB 大概几分钟"})
+        elif u.path == "/api/comfyver":
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads((self.rfile.read(length) or b"{}").decode("utf-8"))
+            except ValueError:
+                body = {}
+            ref = str(body.get("ref") or "").strip()
+            if not ref:
+                self._json({"ok": False, "msg": "缺 ref（tag 名或 commit）"}, 400)
+                return
+            pid = nodedeps.env_running(dirs, name)
+            if pid:
+                self._json({"ok": False, "msg": f"环境正在运行（pid {pid}），先停再换版本"}, 409)
+                return
+            try:
+                res = comfyver.apply(cfg, dirs, name, ref,
+                                     progress=lambda m: paths.log(cfg, f"comfyver {name}: {m}"))
+            except (RuntimeError, ValueError, FileNotFoundError) as exc:
+                paths.log(cfg, f"web comfyver {name} -> {ref} 失败：{exc}")
+                self._json({"ok": False, "msg": str(exc)[:400]}, 400)
+                return
+            was = (res.get("was") or "")[:12]
+            paths.log(cfg, f"web comfyver {name}: {was} -> {res['now'][:12]} ({res.get('tag') or res.get('version')})")
+            self._json(res)
+        elif u.path == "/api/comfyver/gc":
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads((self.rfile.read(length) or b"{}").decode("utf-8"))
+            except ValueError:
+                body = {}
+            what = str(body.get("what") or "all")
+            if what not in ("orphan", "gitdir", "all"):
+                self._json({"ok": False, "msg": "what 只能是 orphan / gitdir / all"}, 400)
+                return
+            # 有环境在跑就别动盘：删的虽然都是没人用的东西，但不在运行中去动
+            running = [e["name"] for e in collect(cfg, dirs)["envs"] if e.get("running")]
+            if running:
+                self._json({"ok": False, "msg": f"这些环境在跑：{'、'.join(running)}，先停再清"}, 409)
+                return
+            res = comfyver.gc_apply(dirs, collect(cfg, dirs)["envs"], what)
+            for d in res["done"]:
+                paths.log(cfg, f"comfyver gc {d['kind']} {d['commit']} -{d['mb']} MB")
+            self._json(res)
+        elif u.path == "/api/packpin":
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads((self.rfile.read(length) or b"{}").decode("utf-8"))
+            except ValueError:
+                body = {}
+            node = str(body.get("node") or "").strip()
+            ver = str(body.get("ver") or "").strip()
+            if not node or not ver:
+                self._json({"ok": False, "msg": "缺 node / ver"}, 400)
+                return
+            try:
+                res = packpin.pin(cfg, dirs, name, node, ver, force=bool(body.get("force")))
+            except (RuntimeError, ValueError, FileNotFoundError) as exc:
+                paths.log(cfg, f"web packpin {name} {node}->{ver} 失败：{exc}")
+                self._json({"ok": False, "msg": str(exc)[:300]}, 400)
+                return
+            paths.log(cfg, f"web packpin {name}: {node} {Path(res['was']).name} -> {ver} changed={res['changed']}")
+            self._json(res)
+        elif u.path == "/api/stop":
+            launch.stop(cfg, dirs, name)
+            paths.log(cfg, f"web stop {name}")
+            self._json({"ok": True, "msg": "已停止"})
+        else:
+            self.send_error(404)
+
+
+def main() -> int:
+    cfg = paths.load_config()
+    paths.ensure_dirs(cfg)
+    port = int(cfg["app"]["port"])
+    srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    print(f"PigHoush Farm {cfg['app']['version']} · http://127.0.0.1:{port}")
+    print(f"数据根 {cfg['data_root']}")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\n已退出")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

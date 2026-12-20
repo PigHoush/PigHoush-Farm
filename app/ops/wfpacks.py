@@ -1,0 +1,535 @@
+"""缺失节点包一键装：把体检报的「缺」变成「装上并接进这个环境」。
+
+链路只有四步，每步都能单独看结果：
+  1) 认来源：工作流里 `properties.cnr_id`（Comfy Registry id）或 `aux_id`（owner/repo）
+     → 换成 GitHub 仓库地址。Registry 只用来问「这个 id 是哪个仓」，不下载它的包。
+  2) 落池子：`nodepacks\\<仓名>\\<commit 前 12 位>\\`，与 materialize 物化出的池子同构。
+     **池子里已经有这个仓就复用**——同一个包被两个工作流要，只该有一份源码。
+  3) 接进环境：`base\\custom_nodes\\<仓名>` 建 junction 指回池子，并写进 `state\\materialize.json`
+     （「谁在用」反查靠它，不写就等于隐形链接）。
+  4) 装它自己的依赖：交给 nodedeps（带引擎 constraints 装进本环境 deps）。
+
+三条不肯让步的规矩：
+  - 环境在跑就不装：装到一半被 ComfyUI 读到，等于给运行中的进程换零件。
+  - 不猜来源：认不出 cnr_id/aux_id 的包**不装**，只报「无来源线索」，让人自己决定。
+  - 不搬别人的代码：只 clone 上游公开仓到池子，Farm 自己不复制任何第三方源码进代码根。
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import urllib.error
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+from . import materialize as _mat
+from . import nodedeps as _nd
+from . import paths as _paths
+
+REGISTRY = "https://api.comfy.org"
+TMP = ".tmp-clone"
+SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
+
+
+def _net(cfg: dict) -> dict:
+    return cfg.get("net") or {}
+
+
+# 社区维护的「节点名 → 仓库」映射（ComfyUI-Manager 的 extension-node-map.json）。
+# 只用来**列候选**，绝不当判据：实测这份表滞后（comfyui-various 的 76 个节点里就漏了
+# JWInteger），拿它当「有没有」的证据会直接违反「宁可报缺，不许报有」。
+NODE_MAP_URL = ("https://raw.githubusercontent.com/ltdrdata/ComfyUI-Manager/"
+                "main/extension-node-map.json")
+NODE_MAP_TTL_DAYS = 7
+
+
+def node_map(cfg: dict, dirs: dict, force: bool = False) -> dict[str, list[str]]:
+    """节点名 → [仓库地址…]。缓存到 <DATA>\\cache\\node-map.json，7 天有效。
+
+    2.5 MB / 1.2 秒（走代理实测）；只在有「认不出来源」的缺项时才会问它，
+    所以正常情况下体检不会因为这张表变慢。
+    """
+    cache = dirs["cache"]
+    f = cache / "node-map.json"
+    meta = cache / "node-map.meta.json"
+    fresh = False
+    if f.is_file() and meta.is_file() and not force:
+        try:
+            age = (datetime.now() - datetime.fromisoformat(
+                json.loads(meta.read_text(encoding="utf-8"))["fetched_at"])).days
+            fresh = age < NODE_MAP_TTL_DAYS
+        except (ValueError, KeyError, OSError):
+            fresh = False
+    if not fresh:
+        url = str(_net(cfg).get("node_map_url") or NODE_MAP_URL)
+        try:
+            raw = _fetch(url, cfg, timeout=120)
+            data = json.loads(raw)
+            cache.mkdir(parents=True, exist_ok=True)
+            f.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            meta.write_text(json.dumps({"fetched_at": datetime.now().isoformat(timespec="seconds"),
+                                        "url": url, "packs": len(data)}), encoding="utf-8")
+        except Exception:  # noqa: BLE001 — 网络不通就用旧缓存；没有旧缓存就返回空（不报错）
+            if not f.is_file():
+                return {}
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return {}
+    out: dict[str, list[str]] = {}
+    for repo, val in data.items():
+        names = val[0] if isinstance(val, list) and val and isinstance(val[0], list) else []
+        for n in names:
+            out.setdefault(str(n), [])
+            if repo not in out[str(n)]:
+                out[str(n)].append(str(repo))
+    return out
+
+
+def _proxy(cfg: dict) -> str:
+    return str(_net(cfg).get("proxy") or "")
+
+
+def _opener(cfg: dict):
+    proxy = _proxy(cfg)
+    if proxy:
+        return urllib.request.build_opener(
+            urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+        )
+    return urllib.request.build_opener()
+
+
+def registry_node(cfg: dict, caid: str) -> dict:
+    """问 Registry：这个 cnr_id 是哪个仓、最新版多少。只读，不下包。"""
+    base = str(_net(cfg).get("registry") or REGISTRY).rstrip("/")
+    req = urllib.request.Request(
+        f"{base}/nodes/{caid}",
+        headers={"Accept": "application/json", "User-Agent": "PigHoushFarm"},
+    )
+    with _opener(cfg).open(req, timeout=20) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def _fetch(url: str, cfg: dict, timeout: int = 120) -> str:
+    req = urllib.request.Request(url, headers={"User-Agent": "PigHoushFarm"})
+    with _opener(cfg).open(req, timeout=timeout) as r:
+        return r.read().decode("utf-8", errors="replace")
+
+
+def repo_name(url: str) -> str:
+    """https://github.com/a/b.git → b。也认 a/b 这种简写。"""
+    s = url.strip().rstrip("/")
+    if s.endswith(".git"):
+        s = s[: -len(".git")]
+    return s.split("/")[-1]
+
+
+def _owner_repo(url: str) -> str:
+    """https://github.com/a/b.git → a/b。装包要的是这个形状（resolve 认 owner/repo）。"""
+    s = url.strip().rstrip("/")
+    if s.endswith(".git"):
+        s = s[: -len(".git")]
+    parts = [p for p in s.split("/") if p]
+    return "/".join(parts[-2:]) if len(parts) >= 2 else (parts[0] if parts else "")
+
+
+def _github(url: str) -> str:
+    s = url.strip()
+    if s.startswith("http://") or s.startswith("https://"):
+        return s
+    if re.fullmatch(r"[\w.\-]+/[\w.\-]+", s):
+        return f"https://github.com/{s}"
+    return ""
+
+
+def resolve(cfg: dict, key: str, kind: str = "") -> dict:
+    """包线索 → {kind, repo_url, repo, version, note}。认不出就 kind=unknown，不硬试。"""
+    out = {"key": key, "kind": "unknown", "repo_url": "", "repo": "", "version": "", "note": ""}
+    if not key:
+        out["note"] = "工作流没记包来源"
+        return out
+    # aux_id 形如 owner/repo，最直接
+    if "/" in key:
+        url = _github(key)
+        if url:
+            out.update({"kind": "github", "repo_url": url, "repo": repo_name(url), "note": "aux_id（owner/repo）"})
+        return out
+    # 否则当 Registry id 查一次
+    try:
+        info = registry_node(cfg, key)
+    except urllib.error.HTTPError as exc:
+        out["note"] = f"Registry 没有这个 id（HTTP {exc.code}）"
+        return out
+    except Exception as exc:  # noqa: BLE001 — 网络问题不能变成「装了一个来路不明的包」
+        out["note"] = f"问 Registry 失败：{type(exc).__name__}: {exc}"
+        return out
+    url = _github(str(info.get("repository") or ""))
+    if not url:
+        out["note"] = "Registry 记录里没有 repository"
+        return out
+    ver = str((info.get("latest_version") or {}).get("version") or "")
+    out.update({
+        "kind": "registry",
+        "repo_url": url,
+        "repo": repo_name(url),
+        "version": ver,
+        "note": f"Registry {key}" + (f" · 最新 {ver}" if ver else ""),
+    })
+    return out
+
+
+def _versions(dirs: dict, repo: str) -> list[Path]:
+    """池内这个仓已有的版本目录（大小写不敏感匹配，Windows 上仓名常被改写大小写）。"""
+    root = dirs["nodepacks"]
+    if not root.is_dir():
+        return []
+    for d in os.scandir(root):
+        if d.is_dir() and d.name.lower() == repo.lower():
+            return sorted(
+                [Path(v.path) for v in os.scandir(d.path) if v.is_dir() and not v.name.startswith(TMP)],
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+    return []
+
+
+def _linked(dirs: dict, name: str, repo: str) -> bool:
+    dst = dirs["profiles"] / name / "base" / "custom_nodes" / repo
+    return os.path.lexists(dst)
+
+
+def _link_state(p: Path) -> tuple[str, str]:
+    """这个 custom_nodes 位置现在是啥：('none'|'link'|'real', 真实目标)。
+
+    junction 在 Windows 上被不少判断当成「普通目录」（`os.path.islink` 早期版本返回 False），
+    所以认它一律看 **reparse point 属性**，取目标一律走 resolve。
+    """
+    if not os.path.lexists(p):
+        return "none", ""
+    try:
+        st = os.lstat(p)
+        real = str(Path(p).resolve())
+    except OSError:
+        return "none", ""
+    is_reparse = bool(getattr(st, "st_file_attributes", 0) & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
+    return ("link" if is_reparse else "real"), real
+
+
+def _git(cfg: dict, args: list[str], log: Path, cwd: Path | None = None, timeout: int = 900):
+    proxy = _proxy(cfg)
+    cmd = ["git"]
+    if proxy:
+        cmd += ["-c", f"http.proxy={proxy}", "-c", f"https.proxy={proxy}"]
+    cmd += args
+    env = dict(os.environ)
+    env["GIT_TERMINAL_PROMPT"] = "0"  # 没有令牌时就报错，绝不能卡在等输入上
+    env["GCM_INTERACTIVE"] = "never"
+    p = subprocess.run(
+        cmd, cwd=str(cwd) if cwd else None, capture_output=True, text=True,
+        encoding="utf-8", errors="replace", env=env, timeout=timeout,
+    )
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("a", encoding="utf-8") as fh:
+        fh.write(f"$ {' '.join(cmd)}\n")
+        if p.stdout:
+            fh.write(p.stdout[-4000:] + "\n")
+        if p.stderr:
+            fh.write(p.stderr[-4000:] + "\n")
+        fh.write(f"rc={p.returncode}\n\n")
+    return p
+
+
+def _dir_size(path: Path) -> int:
+    total = 0
+    for root, _d, files in os.walk(path):
+        for n in files:
+            try:
+                total += os.path.getsize(os.path.join(root, n))
+            except OSError:
+                pass
+    return total
+
+
+def _lacking(pack: Path, need: list[str]) -> list[str]:
+    """池子里这一版注册不出哪些要的节点名。
+
+    v0.11.1 实测暴露的坑：KJNodes 池内只有 `e8e88f7`，而工作流要 `GetNode` / `SetNode`
+    ——这个 commit 里根本没有。旧逻辑「池内已有同名仓就复用」，接上去一个缺节点的版本，
+    体检结果一个字都没变，用户会以为装失败了。**同名不等于够用，得看这一版注册得出什么。**
+    """
+    if not need:
+        return []
+    from . import workflow as _wf
+
+    have = _wf.names_in_dir(pack)
+    return [n for n in need if n not in have]
+
+
+def plan(cfg: dict, dirs: dict, name: str, keys: list[str],
+         missing: dict[str, list[str]] | None = None,
+         unknown_nodes: list[str] | None = None) -> dict:
+    """只读预演：每个包会走「复用池子 / 池内版本不够要取新版 / clone / 认不出」。
+
+    认不出来源的缺项（工作流没记 cnr_id/aux_id）不算完事：拿社区节点映射表列**候选包**，
+    由人点一下决定装不装。表会滞后，所以候选只当线索，绝不自动装。
+    """
+    miss = missing or {}
+    rows: list[dict] = []
+    for key in keys:
+        r = resolve(cfg, key)
+        row = {**r, "action": "", "pool_ver": "", "pool_size_mb": 0, "linked": False,
+               "lack": [], "need": list(miss.get(key) or []), "candidates": []}
+        if r["kind"] == "unknown":
+            row["action"] = "skip"
+            rows.append(row)
+            continue
+        vers = _versions(dirs, r["repo"])
+        state, cur = _link_state(dirs["profiles"] / name / "base" / "custom_nodes" / r["repo"])
+        row["linked"] = state != "none"
+        # 候选顺序＝「现在挂的」→「池内新到旧」：和 install 的选法一致，预演说的就是真会发生的
+        cands: list[Path] = []
+        if state == "link" and cur:
+            cands.append(Path(cur))
+        cands += [c for c in vers if str(c) not in {str(x) for x in cands}]
+        ok_pick = next((c for c in cands if c.is_dir() and not _lacking(c, row["need"])), None)
+        if ok_pick is not None:
+            row["action"] = "reuse"
+            row["pool_ver"] = ok_pick.name
+            row["pool_size_mb"] = round(_dir_size(ok_pick) / 1048576, 1)
+        elif vers:
+            row["action"] = "stale"
+            row["pool_ver"] = vers[0].name
+            row["pool_size_mb"] = round(_dir_size(vers[0]) / 1048576, 1)
+            row["lack"] = _lacking(vers[0], row["need"])
+        else:
+            row["action"] = "clone"
+        rows.append(row)
+    # 认不出「包」的节点：给候选。这一步是可选的——表拿不到就什么都不加，不阻塞体检
+    unknown = [n for n in (unknown_nodes or []) if n]
+    if unknown:
+        try:
+            nmap = node_map(cfg, dirs)
+        except Exception:  # noqa: BLE001 — 候选拿不到不影响「缺」这个结论
+            nmap = {}
+        for node in unknown:
+            repos = nmap.get(node) or []
+            rows.append({
+                "key": f"节点 {node}", "kind": "unknown", "repo": "", "repo_url": "",
+                "version": "", "note": "工作流没记包来源",
+                "action": "guess" if repos else "skip",
+                "pool_ver": "", "pool_size_mb": 0, "linked": False, "lack": [],
+                "need": [node],
+                "candidates": [{"repo": repo_name(u), "url": u, "key": _owner_repo(u)}
+                               for u in repos[:4]],
+            })
+    return {
+        "env": name,
+        "rows": rows,
+        "reuse": sum(1 for r in rows if r["action"] == "reuse"),
+        "stale": sum(1 for r in rows if r["action"] == "stale"),
+        "clone": sum(1 for r in rows if r["action"] == "clone"),
+        "skip": sum(1 for r in rows if r["action"] == "skip"),
+        "guess": sum(1 for r in rows if r["action"] == "guess"),
+        "need": {r["key"]: r["need"] for r in rows if r["need"] and r["kind"] != "unknown"},
+    }
+
+
+def _write_source(dirs: dict, repo: str, info: dict) -> None:
+    """池子里留一张来源卡：日后要更新/换版本，能说清这个目录是从哪来的。"""
+    pack_root = dirs["nodepacks"] / repo
+    pack_root.mkdir(parents=True, exist_ok=True)
+    f = pack_root / "source.json"
+    doc = {}
+    if f.exists():
+        try:
+            doc = json.loads(f.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            doc = {}
+    doc.update({
+        "repo": repo,
+        "url": info.get("repo_url") or doc.get("url", ""),
+        "cnr_id": info.get("key") if info.get("kind") == "registry" else doc.get("cnr_id", ""),
+        "registry_version": info.get("version") or doc.get("registry_version", ""),
+        "fetched_at": datetime.now().isoformat(timespec="seconds"),
+        "fetched_by": "farm.wfpacks",
+    })
+    f.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _clone(cfg: dict, dirs: dict, info: dict, log: Path) -> dict:
+    """clone 到池子。目录名用 commit 前 12 位：与物化时 `short` 的命名一致，一个 commit 一份。"""
+    repo = info["repo"]
+    pack_root = dirs["nodepacks"] / repo
+    pack_root.mkdir(parents=True, exist_ok=True)
+    tmp = pack_root / TMP
+    if tmp.exists():
+        shutil.rmtree(tmp, ignore_errors=True)  # 只清自家半截克隆，不碰任何用户目录
+    p = _git(cfg, ["clone", "--depth", "1", "--single-branch", info["repo_url"], str(tmp)], log)
+    if p.returncode != 0 or not (tmp / ".git").exists():
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise RuntimeError(f"clone 失败：{(p.stderr or p.stdout or '').strip()[-300:]}")
+    sha = _git(cfg, ["-C", str(tmp), "rev-parse", "HEAD"], log).stdout.strip()
+    if not SHA_RE.match(sha or ""):
+        raise RuntimeError(f"读不到 commit：{sha!r}")
+    short = sha[:12]
+    dest = pack_root / short
+    if dest.exists():
+        shutil.rmtree(tmp, ignore_errors=True)  # 另一个进程刚好先落地了，复用它的
+    else:
+        os.replace(tmp, dest)
+    return {"pack_dir": dest, "commit": short, "reused": False, "cloned": True}
+
+
+def _append_manifest(dirs: dict, name: str, node: str, target: Path) -> None:
+    """把这条 junction 写进 materialize.json：节点包池的「谁在用」就靠它反查。"""
+    f = dirs["profiles"] / name / "state" / "materialize.json"
+    doc: dict = {}
+    if f.exists():
+        try:
+            doc = json.loads(f.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            doc = {}
+    doc.setdefault("profile", name)
+    rows = [r for r in doc.get("custom_nodes") or [] if r.get("node") != node]
+    rows.append({"node": node, "kind": "junction", "target": str(target)})
+    doc["custom_nodes"] = rows
+    doc["materialized_at"] = datetime.now().isoformat(timespec="seconds")
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def install(cfg: dict, dirs: dict, name: str, keys: list[str], with_deps: bool = True,
+            progress=None, missing: dict[str, list[str]] | None = None) -> dict:
+    """真装：认来源 → 池子复用/取新版/clone → junction → 装依赖。逐包记账，一个失败不拖累其它。"""
+    pid = _nd.env_running(dirs, name)
+    if pid:
+        raise SystemExit(f"环境正在运行（pid {pid}），先停再装：装到一半被读到就是半残状态")
+
+    miss = missing or {}
+    pdir = dirs["profiles"] / name
+    log = pdir / "state" / "wfpacks.log"
+    cn = pdir / "base" / "custom_nodes"
+    cn.mkdir(parents=True, exist_ok=True)
+
+    rows: list[dict] = []
+    for i, key in enumerate(keys, 1):
+        info = resolve(cfg, key)
+        row = {
+            "key": key, "kind": info["kind"], "repo": info["repo"], "repo_url": info["repo_url"],
+            "registry_version": info["version"], "note": info["note"],
+            "status": "error", "reused": False, "refreshed": False, "commit": "", "pack_dir": "",
+            "link": "", "size_mb": 0, "deps": {}, "msg": "", "lack": [],
+        }
+        if progress:
+            progress(i, len(keys), key)
+        need = list(miss.get(key) or [])
+        try:
+            if info["kind"] == "unknown":
+                row["msg"] = info["note"] or "认不出来源，未装"
+                rows.append(row)
+                continue
+            _write_source(dirs, info["repo"], info)
+            vers = _versions(dirs, info["repo"])
+            dst = cn / info["repo"]
+            state, cur_real = _link_state(dst)
+            if state == "real":
+                # 这里是真目录（本环境自己的私有副本），不是我们挂的链接。
+                # 既不能覆盖、也不能改指向；账本里也不许写成 junction（写错就是谎账）。
+                row.update({"status": "ok", "msg": "本环境是私有副本（真实目录），未改动；要换成共享链接得先删掉它"})
+                rows.append(row)
+                continue
+
+            # 选版本：**现状够用就不动**（别每次装都换一次版本），否则从新到旧挑第一个够用的。
+            # 「够用」= 这一版能注册出工作流要的节点名；同名仓的老 commit 可能缺节点，
+            # 只按仓库名复用会把一个缺节点的版本接上去，装完体检一点没变。
+            pick: Path | None = None
+            if cur_real:
+                pick_lack = _lacking(Path(cur_real), need)
+                if not pick_lack:
+                    pick = Path(cur_real)
+                    row["reused"] = True
+            for cand in vers:
+                if pick is not None:
+                    break
+                lack_c = _lacking(cand, need)
+                if not lack_c:
+                    pick, row["reused"] = cand, True
+            if pick is None:
+                # 池内一版都不够（或池里根本没有这个仓）→ 去上游取最新，扫过再定
+                newest = vers[0] if vers else None
+                try:
+                    got = _clone(cfg, dirs, info, log)
+                    cpack = got["pack_dir"]
+                    lack_new = _lacking(cpack, need)
+                    if newest is None or len(lack_new) < len(_lacking(newest, need)):
+                        pick = cpack
+                        row["refreshed"], row["msg"] = True, ("已 clone 并接入" if newest is None
+                            else f"池内 {newest.name} 注册不出 {'、'.join(_lacking(newest, need))}，已取新版 {cpack.name}")
+                    else:
+                        pick = newest
+                        row["msg"] = f"上游最新 {cpack.name} 也注册不出：{'、'.join(lack_new)}"
+                except Exception as exc:  # noqa: BLE001 — 取不到新版不算失败，池内旧版照常接
+                    if newest is None:
+                        raise
+                    pick = newest
+                    row["msg"] = f"取新版失败（仍用池内 {newest.name}）：{type(exc).__name__}: {exc}"
+            assert pick is not None
+            pack = pick
+            row["commit"] = pack.name
+            row["lack"] = _lacking(pack, need)
+            row["pack_dir"] = str(pack)
+            row["size_mb"] = round(_dir_size(pack) / 1048576, 1)
+
+            # 换指向必须摘了重挂：junction() 见到路径已存在会直接返回，不会改指向
+            if state == "link" and os.path.normcase(os.path.normpath(cur_real)) != os.path.normcase(str(pack.resolve())):
+                _mat.remove_link(dst)
+                state = "none"
+                moved = f"版本换了：{Path(cur_real).name} → {pack.name}"
+                row["refreshed"] = True
+                row["msg"] = f"{moved}；" + row["msg"] if row["msg"] else moved
+            if state == "none":
+                _mat.junction(dst, pack)
+            row["link"] = str(dst)
+            _append_manifest(dirs, name, info["repo"], pack)
+
+            if with_deps and (pack / "requirements.txt").is_file():
+                try:
+                    rec = _nd.install(cfg, dirs, name, info["repo"])
+                    row["deps"] = {
+                        "installed": len(rec["installed"]),
+                        "failed": rec["failed"],
+                        "shadow": rec.get("shadow") or [],
+                        "escaped": rec.get("escaped") or [],
+                    }
+                except SystemExit as exc:  # 依赖装不动不该把「包已经接上了」说成失败
+                    row["deps"] = {"installed": 0, "failed": [], "shadow": [], "error": str(exc)}
+            row["status"] = "ok"
+            if not row["msg"]:
+                row["msg"] = "复用池内版本" if row["reused"] else "已 clone 并接入"
+            if row["lack"]:
+                row["msg"] += f"（仍缺：{'、'.join(row['lack'])}）"
+        except Exception as exc:  # noqa: BLE001 — 逐包记账，一个包炸不影响别的包
+            row["msg"] = f"{type(exc).__name__}: {exc}"
+        rows.append(row)
+
+    ok = [r for r in rows if r["status"] == "ok"]
+    _paths.log(
+        cfg,
+        f"wfpacks {name}: ok={len(ok)} fail={len(rows) - len(ok)}"
+        + f" reused={sum(1 for r in ok if r['reused'])}"
+        + f" refreshed={sum(1 for r in ok if r['refreshed'])}",
+    )
+    return {
+        "env": name,
+        "rows": rows,
+        "ok": len(ok),
+        "failed": len(rows) - len(ok),
+        "reused": sum(1 for r in ok if r["reused"]),
+        "refreshed": sum(1 for r in ok if r["refreshed"]),
+        "linked": [r["repo"] for r in ok],
+        "log": str(log),
+    }

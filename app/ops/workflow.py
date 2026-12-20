@@ -1,0 +1,312 @@
+"""工作流体检：从一份 ComfyUI 工作流 JSON 里读出「它需要哪些节点」，再对着环境问「缺哪个」。
+
+为什么不用 `/object_info`：那要先把 ComfyUI 起起来（吃显存、占端口），而用户最需要这份答案的
+时刻恰恰是「还没跑起来、想先知道缺什么」。所以走**离线索引**：扫 `base\\nodes.py`、
+`base\\comfy_extras\\*.py` 与各 `custom_nodes\\*\\*.py`，把形如 `"名字":` 的键收成集合。
+
+索引是粗的（会把一些无关字符串也收进来），但方向是安全的：
+  - 命中 core / 某个包 → 说明这个名字**确实在那里出现过**；
+  - 没命中 → 报「缺」，而真缺的代价是装一次；误报「有」的代价是起不来才发现。宁可报缺。
+
+节点包里 `properties.cnr_id`（Comfy Registry id）与 `aux_id`（owner/repo）是工作流自带的线索，
+原样带出来给下一版「一键装缺失包」用。
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
+
+KEY_RE = re.compile(r'"([^"\n]{2,80})"\s*:')
+# 新版 ComfyUI 的 V3 节点 schema 不走 `"名字": 类` 字典，而是
+#   class ImageFromBatch(IO.ComfyNode):
+#       @classmethod
+#       def define_schema(cls): return Schema(node_id="ImageFromBatch", ...)
+# 只认 KEY_RE 会把这类核心节点全误判成「缺」（v0.11.0 实测：ImageFromBatch / ImageToMask 中招）。
+NODE_ID_RE = re.compile(r'node_id\s*=\s*"([^"\n]{2,80})"')
+COMFY_NODE_RE = re.compile(r'^class\s+([A-Za-z_]\w*)\s*\([^)]*IO\.ComfyNode', re.M)
+# 还有一种注册法：常量拼名字，如 ComfyUI-Crystools 的
+#   CSWITCH_ANY_NAME = 'Switch any [Crystools]'
+# 只认以 _NAME 结尾的常量，避免把代码里普通字符串全收进索引（那是假命中，比漏报更危险）。
+CONST_NAME_RE = re.compile(r"^\s*[A-Z][A-Z0-9_]*_NAME\s*=\s*['\"]([^'\"\n]{2,80})['\"]", re.M)
+# 第四种注册法：装饰器工厂生成节点，名字是**参数**而不是字典键。如 comfyui-various：
+#   @generate_functional_node("jamesWalker55", "JWInteger", "Integer")
+# 只认「装饰器名里带 node 的调用」里那一段，再从中取**标识符形态**的字符串
+# （`"Integer to Float"` 这种显示名不收，避免把人类可读标题塞进索引造成假命中）。
+DECO_NODE_RE = re.compile(r"@\w*node\w*\([^)\n]*\)", re.M | re.I)
+STR_IDENT_RE = re.compile(r"[\"']([A-Za-z_]\w{1,79})[\"']")
+UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+SKIP_DIRS = {"__pycache__", ".git", "node_modules", "site-packages", "venv", ".venv", "tests", "test", "docs"}
+MAX_PY = 2 * 1024 * 1024  # 单个 .py 超过 2 MB 不读（多是数据文件改名的）
+
+# 前端自己实现的节点：后端不需要任何包注册，装什么都没用。
+# `GetNode` / `SetNode` 是前端 1.52.7 的 Set/Get 节点（在 comfyui_frontend_package 的
+# GraphView / settingStore 里实现）——离线索引扫的是 python 源码，永远扫不到它们，
+# v0.11.1 实测这三份工作流都被误报「缺」。
+UI_NODES = {
+    "Reroute", "Note", "MarkdownNote", "PrimitiveNode",
+    "GetNode", "SetNode",
+}
+
+
+def _keys_in(files: list[Path]) -> set[str]:
+    out: set[str] = set()
+    for f in files:
+        try:
+            if f.stat().st_size > MAX_PY:
+                continue
+            text = f.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        out.update(KEY_RE.findall(text))
+        out.update(NODE_ID_RE.findall(text))
+        out.update(COMFY_NODE_RE.findall(text))
+        out.update(CONST_NAME_RE.findall(text))
+        for deco in DECO_NODE_RE.findall(text):
+            out.update(STR_IDENT_RE.findall(deco))
+    return out
+
+
+def names_in_dir(root: Path) -> set[str]:
+    """一个节点包目录**能注册出哪些节点名**：与 env_index 同一套口径。
+
+    用途不是体检，而是回答「池子里这一版到底够不够」——同一个仓有新旧两个 commit 时，
+    缺的节点名不在旧版里、只在新版里，那是要换版本，不是要再装一遍。
+    """
+    p = Path(root)
+    return _keys_in(_py_files(p)) if p.is_dir() else set()
+
+
+def _py_files(root: Path, limit_files: int = 4000) -> list[Path]:
+    files: list[Path] = []
+    for dirpath, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if d.lower() not in SKIP_DIRS]
+        for n in names:
+            if n.endswith(".py"):
+                files.append(Path(dirpath) / n)
+                if len(files) >= limit_files:
+                    return files
+    return files
+
+
+def _source_root(dirs: dict, name: str) -> Path | None:
+    """核心节点在**源码快照**里，不在 base 里。
+
+    base 只有 custom_nodes / extra_model_paths / user 这些「环境自己的东西」，ComfyUI 本体是
+    `<DATA>\\sources\\wt\\<commit 前 12 位>`，启动时用 `--base-directory` 指回 base。
+    第一版漏了这一步，结果 KSampler / UNETLoader 全被报成「缺」——最不该误报的正是核心节点。
+    """
+    from . import launch as _launch
+
+    head = _launch._read_toml_head(dirs["profiles"] / name / "profile.toml")
+    commit = str(head.get("comfyui") or "")
+    if not commit:
+        return None
+    wt = dirs["sources"] / "wt"
+    cand = wt / commit[:12]
+    if cand.is_dir():
+        return cand
+    if wt.is_dir():
+        for d in wt.iterdir():
+            if d.is_dir() and commit.startswith(d.name):
+                return d
+    return None
+
+
+_CACHE: dict[str, dict] = {}
+INDEX_VER = 4  # 索引口径改了就 +1：否则内存里旧索引会让「已修好的误报」继续报
+
+
+def _sig(dirs: dict, name: str) -> tuple:
+    """索引指纹：源码快照 + custom_nodes 的目录改动时间。变了才重建（建一次 2 秒）。"""
+    base = dirs["profiles"] / name / "base"
+    src = _source_root(dirs, name)
+    def mt(p: Path | None) -> int:
+        try:
+            return p.stat().st_mtime_ns if p else 0
+        except OSError:
+            return 0
+    cn = base / "custom_nodes"
+    writes = sorted((mt(b / "nodes.py"), mt(b / "comfy_extras")) for b in ([src] if src else []) + [base])
+    return (INDEX_VER, name, str(src), mt(cn), tuple(writes), len(list(cn.iterdir())) if cn.is_dir() else 0)
+
+
+def env_index(dirs: dict, name: str) -> dict:
+    """给一个环境建「节点名 -> 出处」索引。core 与每个 custom_nodes 包分开记。"""
+    base = dirs["profiles"] / name / "base"
+    index: dict[str, str] = {}
+    if not base.is_dir():
+        return {"index": {}, "packages": [], "base": str(base), "source": ""}
+
+    src = _source_root(dirs, name)
+    core_files: list[Path] = []
+    if src:
+        if (src / "nodes.py").is_file():
+            core_files.append(src / "nodes.py")
+        if (src / "comfy_extras").is_dir():
+            core_files += _py_files(src / "comfy_extras")
+    if (base / "nodes.py").is_file():  # 万一以后 base 里也带一份
+        core_files.append(base / "nodes.py")
+    for k in _keys_in(core_files):
+        index.setdefault(k, "core")
+
+    packages: list[str] = []
+    cn = base / "custom_nodes"
+    if cn.is_dir():
+        for d in sorted(os.scandir(cn), key=lambda x: x.name.lower()):
+            if not d.is_dir():
+                continue
+            nm = d.name
+            disabled = nm.endswith(".disabled")
+            pkg = nm[: -len(".disabled")] if disabled else nm
+            if pkg.startswith(".") or pkg == "__pycache__":
+                continue
+            if not disabled and (cn / f"{pkg}.disabled").is_dir():
+                continue  # 同一包只记一次（停用态优先由上一条覆盖）
+            label = f"custom:{pkg}" + ("（已停用）" if disabled else "")
+            for k in _keys_in(_py_files(Path(d.path))):
+                index.setdefault(k, label)
+            packages.append(pkg)
+    return {"index": index, "packages": packages, "base": str(base), "source": str(src or "")}
+
+
+def parse_workflow(doc: dict) -> list[dict]:
+    """取出节点清单：类型 + 工作流自带的包线索（cnr_id / aux_id / ver）。"""
+    nodes = doc.get("nodes")
+    if nodes is None:
+        # API 格式（prompt）：{id: {"class_type": ...}}
+        if isinstance(doc, dict) and all(isinstance(v, dict) and "class_type" in v for v in doc.values()):
+            return [{"id": k, "type": v.get("class_type"), "cnr_id": "", "aux_id": "", "ver": ""}
+                    for k, v in doc.items()]
+        return []
+    out: list[dict] = []
+    for n in nodes:
+        if not isinstance(n, dict):
+            continue
+        props = n.get("properties") or {}
+        out.append({
+            "id": n.get("id"),
+            "type": str(n.get("type") or ""),
+            "cnr_id": str(props.get("cnr_id") or ""),
+            "aux_id": str(props.get("aux_id") or ""),
+            "ver": str(props.get("ver") or ""),
+        })
+    # 子图内部的节点也要算（type 形如 "xxx" 的自定义子图本身不需要装）
+    for sub in (doc.get("definitions") or {}).get("subgraphs") or []:
+        for n in sub.get("nodes") or []:
+            if isinstance(n, dict):
+                props = n.get("properties") or {}
+                out.append({"id": n.get("id"), "type": str(n.get("type") or ""),
+                            "cnr_id": str(props.get("cnr_id") or ""), "aux_id": str(props.get("aux_id") or ""),
+                            "ver": str(props.get("ver") or "")})
+    return out
+
+
+def _js_files(root: Path, limit_files: int = 2000) -> list[Path]:
+    out: list[Path] = []
+    for dirpath, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if d.lower() not in SKIP_DIRS]
+        for n in names:
+            if n.endswith((".js", ".mjs")):
+                out.append(Path(dirpath) / n)
+                if len(out) >= limit_files:
+                    return out
+    return out
+
+
+BRACKET_RE = re.compile(r"^(.+?)\s*\(([\w .\-]{2,24})\)$")
+
+
+def _frontend_hit(cn: Path, packages: list[str], type_name: str) -> str:
+    """前端虚拟节点：不在 python 里注册，只在包的 js 里注册，节点名带包标记。
+
+    实测（v0.11.1）：rgthree 的 `Label` 是纯前端节点，源码里只有
+    `LABEL: addRgthree("Label")`，注册出来的类型名是 `Label (rgthree)`——
+    **源码里根本没有完整的 `Label (rgthree)` 这个字符串**，所以扫字符串也没用。
+    真正可靠的线索是工作流里的写法本身：`名字 (标记)`，标记对应包名。
+    于是：名字带括号标记 → 去包名含该标记的包里搜 `"名字"` 字面量，搜到就算「有」。
+
+    只在**已经判缺**时调用（每次至多一两个名字），不做全量 js 索引：83 个包的 js
+    全扫一遍要几十秒，而这件事一天只发生几次。
+    """
+    m = BRACKET_RE.match(type_name)
+    if not m:
+        return ""
+    base, tag = m.group(1).strip(), m.group(2).strip().lower().replace(" ", "")
+    if not base or not tag:
+        return ""
+    for pkg in packages:
+        if tag not in pkg.lower().replace("-", "").replace("_", ""):
+            continue
+        root = cn / pkg
+        if not root.is_dir():
+            continue
+        needles = (f'"{base}"', f"'{base}'")
+        for f in _js_files(root):
+            try:
+                if f.stat().st_size > MAX_PY:
+                    continue
+                text = f.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            if any(n in text for n in needles):
+                return f"custom:{pkg}（前端节点）"
+    return ""
+
+
+def analyze(dirs: dict, name: str, doc: dict) -> dict:
+    nodes = parse_workflow(doc)
+    if not nodes:
+        raise SystemExit("这份 JSON 里没有 nodes（既不是界面格式也不是 API 格式）")
+    sig = _sig(dirs, name)
+    hit = _CACHE.get(name)
+    if hit and hit["sig"] == sig:
+        idx = hit["index"]
+    else:
+        idx = env_index(dirs, name)
+        _CACHE[name] = {"sig": sig, "index": idx}
+    seen: dict[str, dict] = {}
+    for n in nodes:
+        t = n["type"]
+        if not t:
+            continue
+        if t not in seen:
+            seen[t] = {"type": t, "count": 0, "cnr_id": n["cnr_id"], "aux_id": n["aux_id"], "ver": n["ver"]}
+        seen[t]["count"] += 1
+        seen[t]["cnr_id"] = seen[t]["cnr_id"] or n["cnr_id"]
+        seen[t]["aux_id"] = seen[t]["aux_id"] or n["aux_id"]
+
+    rows = []
+    cn = dirs["profiles"] / name / "base" / "custom_nodes"
+    for t, row in sorted(seen.items(), key=lambda kv: kv[0].lower()):
+        where = idx["index"].get(t, "")
+        subgraph = (
+            t.startswith("workflow>")
+            or t in UI_NODES
+            or bool(UUID_RE.match(t))  # 子图定义：新版前端把 group/subgraph 存成 UUID 类型
+        )
+        if not where and not subgraph:
+            where = _frontend_hit(cn, idx["packages"], t) if cn.is_dir() else ""
+        rows.append({**row, "found": where, "missing": not where and not subgraph, "ui_only": subgraph})
+
+    missing = [r for r in rows if r["missing"]]
+    by_pkg: dict[str, list[str]] = {}
+    unknown: list[str] = []
+    for r in missing:
+        key = r["cnr_id"] or r["aux_id"]
+        if key and key != "comfy-core":
+            by_pkg.setdefault(key, []).append(r["type"])
+        else:
+            unknown.append(r["type"])
+    return {
+        "env": name,
+        "total_types": len(rows),
+        "ok": sum(1 for r in rows if r["found"]),
+        "missing": len(missing),
+        "ui_only": sum(1 for r in rows if r["ui_only"]),
+        "rows": rows,
+        "missing_by_package": by_pkg,
+        "missing_unknown": unknown,
+        "packages_installed": idx["packages"],
+    }

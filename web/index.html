@@ -1,0 +1,1652 @@
+<!doctype html>
+<html lang="zh-CN" data-dy="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PigHoush Farm · ComfyUI 多环境农场</title>
+<link rel="stylesheet" href="static/tokens.css">
+<style>
+  .empty{padding:18px 16px;color:var(--dy-text-dim);font-size:13px;line-height:1.7}
+  .empty b{color:var(--dy-text);font-weight:600}
+  .kv dd.mono{font-family:ui-monospace,Consolas,monospace;font-size:12px}
+  .tag{display:inline-block;padding:1px 7px;border:1px solid var(--dy-hairline);border-radius:3px;font-size:11px}
+  .btn[disabled]{opacity:.38;cursor:not-allowed}
+  .logbar{white-space:pre-wrap}
+  .pf-row{display:flex;align-items:baseline;gap:10px;padding:4px 0;font-size:12.5px;border-bottom:1px dashed var(--dy-hairline)}
+  .pf-row:last-child{border-bottom:0}
+  .pf-row .mk{width:14px;flex:0 0 14px;font-family:ui-monospace,Consolas,monospace}
+  .pf-row .it{flex:0 0 132px;color:var(--dy-text-mid)}
+  .pf-row .dt{flex:1;color:var(--dy-text);word-break:break-all}
+  .pf-row.warn .mk{color:#e0b25a}.pf-row.block .mk{color:#e06a6a}.pf-row.ok .mk{color:#5aa87a}
+  .summary{font-size:12px;color:var(--dy-text-dim);margin-bottom:8px}
+  .ta{width:100%;background:transparent;border:1px solid var(--dy-hairline);border-radius:3px;color:var(--dy-text);font-family:ui-monospace,Consolas,monospace;font-size:12px;padding:6px 8px;resize:vertical}
+  .la-row{display:flex;align-items:flex-start;gap:8px;padding:5px 0;font-size:12.5px;border-bottom:1px dashed var(--dy-hairline)}
+  .la-row:last-child{border-bottom:0}
+  .la-row .fl{flex:0 0 210px;font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--dy-text-dim);word-break:break-all}
+  .la-row .bd{flex:1;min-width:0;line-height:1.7}
+  .la-row .hint{display:block;color:var(--dy-text-dim);font-size:11.5px;margin-top:2px;line-height:1.55}
+  .la-row.resv{opacity:.45}
+  .la-row input[type=text],.la-row input[type=number],.la-row select{background:transparent;border:1px solid var(--dy-hairline);border-radius:3px;color:var(--dy-text);font-size:12px;padding:3px 6px;width:150px}
+  .la-group{margin-top:8px;border-top:1px solid var(--dy-hairline);padding-top:6px}
+  .la-group > summary{cursor:pointer;font-size:12.5px;font-weight:600;padding:2px 0}
+  .la-preset{display:inline-block;margin:0 6px 6px 0}
+  /* 日志条是 sticky 贴底的，页面变长后必须给主区留出尾部空间，否则最后一段永远被它压住 */
+  .layout .main{padding-bottom:320px}
+
+  /* 新建环境向导 */
+  .inp{background:transparent;border:1px solid var(--dy-hairline);border-radius:3px;color:var(--dy-text);font-size:12px;padding:5px 8px}
+  .inp.mono{font-family:ui-monospace,Consolas,monospace}
+  .pick-list{display:flex;flex-direction:column;gap:6px;max-height:340px;overflow:auto;margin-bottom:4px}
+  .pick{border:1px solid var(--dy-hairline);border-radius:3px;padding:8px 10px;cursor:pointer;background:var(--dy-panel)}
+  .pick:hover{border-color:var(--dy-text-dim)}
+  .pick.on{border-color:#4c8dff;box-shadow:inset 0 0 0 1px #4c8dff}
+  .pick.off{opacity:.5;cursor:not-allowed}
+  .pick .r1{display:flex;align-items:baseline;gap:8px}
+  .pick .nm{font-size:13px;font-weight:600}
+  .pick .bd2{margin-left:auto;font-size:11px;color:var(--dy-text-dim)}
+  .pick .pth{margin-top:3px;font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--dy-text-dim);word-break:break-all}
+  .pick .mt{margin-top:4px;font-size:11.5px;color:var(--dy-text-mid);display:flex;flex-wrap:wrap;gap:10px}
+  .pick .mt s{text-decoration:none;color:var(--dy-text-dim)}
+  .bdg{display:inline-block;padding:0 6px;border:1px solid var(--dy-hairline);border-radius:3px;font-size:10.5px;line-height:17px;color:var(--dy-text-mid)}
+  .bdg.pk{color:#7fbf9a;border-color:#3c6a52}
+  .bdg.src{color:#cfa96a;border-color:#6a5533}
+.bdg.warn{color:#cfa96a;border-color:#6a5533}
+  .bdg.use{color:#7fa8e0;border-color:#3d5675}
+
+  /* 总览：一行 KPI + 待办（每条带一个动作，不做二级页面） */
+  .kpis{display:flex;flex-wrap:wrap;gap:0;margin:0 0 10px;border:1px solid var(--dy-hairline);border-radius:3px}
+  .kpis > div{flex:1 1 0;min-width:118px;padding:8px 12px;border-right:1px solid var(--dy-hairline)}
+  .kpis > div:last-child{border-right:0}
+  .kpis .k{font-size:10.5px;letter-spacing:.5px;color:var(--dy-text-dim);text-transform:uppercase}
+  .kpis .v{margin-top:2px;font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}
+  .kpis .v s{text-decoration:none;font-size:11px;font-weight:400;color:var(--dy-text-dim);margin-left:5px}
+  .td{display:flex;align-items:center;gap:10px;padding:7px 0;border-bottom:1px dashed var(--dy-hairline)}
+  .td:last-child{border-bottom:0}
+  .td .tx{flex:1 1 auto;min-width:0}
+  .td .tx b{font-weight:600;font-size:12.5px}
+  .td .tx .dt{margin-top:2px;font-size:11.5px;color:var(--dy-text-dim);word-break:break-all}
+  .td .go{flex:0 0 auto}
+
+  /* 节点开关 / 共享池表格 */
+  .nrow{display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px dashed var(--dy-hairline);font-size:12.5px}
+  .nrow:last-child{border-bottom:0}
+  .nrow .nm{flex:1;min-width:0;word-break:break-all}
+  .nrow.off .nm{opacity:.5}
+  .btn.xs{padding:1px 7px;font-size:11px;line-height:1.6}
+  .sw{width:34px;height:18px;border-radius:9px;border:1px solid var(--dy-hairline);position:relative;cursor:pointer;background:transparent;flex:0 0 34px;padding:0}
+  .sw::after{content:'';position:absolute;top:1px;left:1px;width:14px;height:14px;border-radius:50%;background:var(--dy-text-dim);transition:left .12s}
+  .sw.on{background:#3c6a52;border-color:#3c6a52}
+  .sw.on::after{left:17px;background:#fff}
+  .sw[disabled]{opacity:.4;cursor:wait}
+  .pt{width:100%;border-collapse:collapse;font-size:12.5px}
+  .pt th{text-align:left;font-weight:600;color:var(--dy-text-mid);padding:6px 8px;border-bottom:1px solid var(--dy-hairline);font-size:11.5px}
+  .pt td{padding:6px 8px;border-bottom:1px dashed var(--dy-hairline);vertical-align:top}
+  .pt td.mono{font-family:ui-monospace,Consolas,monospace;font-size:11.5px}
+  .pt tr:last-child td{border-bottom:0}
+  .pt td:last-child{white-space:normal;word-break:normal;min-width:150px}
+  /* 引擎 id 是长串（py313-torch2.13-cu130-native），不允许断行就会把整张表撑出卡片被裁掉 */
+  .pt td:first-child{word-break:break-all}
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand-block">
+    <img class="logo-img" id="brandIcon" src="static/brand/icon-white.png" alt="PigHoush">
+    <div class="brand">
+      <span>PigHoush</span><span class="sub">Farm</span>
+      <span class="ver-tag" id="verTag">v0.1.9</span>
+    </div>
+  </div>
+  <div class="brand-block">
+    <span class="tag" id="gpuTag">显卡 —</span>
+    <button class="btn" id="themeBtn">浅色</button>
+    <button class="btn primary" id="btnNew">新建环境</button>
+  </div>
+</header>
+
+<div id="dlg" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:40;overflow:auto">
+  <div style="max-width:920px;margin:6vh auto;background:var(--dy-canvas);border:1px solid var(--dy-hairline);border-radius:3px;padding:20px 22px">
+    <h2 style="margin:0 0 4px;font-size:15px;font-weight:700">新建环境</h2>
+    <div class="summary">Farm 不复制源包：只读扫描 → 生成清单 → 物化出 base（源码快照 + 节点链接 + 模型引用）。源包随时可删，环境照跑。</div>
+
+    <div class="side-title" style="margin:16px 0 8px">① 找包：扫一个根目录，列表点选（不用记路径）</div>
+    <div class="toolbar" style="padding:0 0 8px">
+      <input id="scanRoot" class="inp mono" style="width:420px" placeholder="例如 D:\ 或 D:\ComfyUI" value="">
+      <button class="btn" id="btnDiscover">扫描这个目录</button>
+      <span id="discMsg" class="summary" style="margin:0"></span>
+    </div>
+    <div id="pickList" class="pick-list"></div>
+
+    <div class="side-title" style="margin:16px 0 8px">② 定名：环境名随便起，端口自动分配</div>
+    <dl class="kv" style="margin:0 0 12px">
+      <dt>来源包</dt><dd><input id="pkg" class="inp mono" style="width:560px" placeholder="点上面列表，或直接粘路径"></dd>
+      <dt>环境名</dt><dd><input id="envName" class="inp" style="width:260px" placeholder="例如 H3-视频"></dd>
+      <dt id="dtEngine" style="display:none">引擎</dt><dd id="ddEngine" style="display:none">
+        <select id="engSel" class="inp" style="width:300px"></select>
+        <span class="summary" style="margin:0 0 0 8px">空白新建：运行时来自引擎池，不借用来源包</span>
+      </dd>
+    </dl>
+
+    <div class="toolbar" style="padding:0 0 12px">
+      <button class="btn primary" id="btnScan">扫描并生成清单</button>
+      <button class="btn" id="btnMat" disabled>物化</button>
+      <button class="btn" id="btnDlgClose">关闭</button>
+    </div>
+    <div id="jobMsg" class="summary"></div>
+    <div id="jobRows"></div>
+  </div>
+</div>
+
+<div id="ndDlg" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:41;overflow:auto">
+  <div style="max-width:760px;margin:8vh auto;background:var(--dy-canvas);border:1px solid var(--dy-hairline);border-radius:3px;padding:20px 22px">
+    <h2 style="margin:0 0 4px;font-size:15px;font-weight:700" id="ndTitle">装依赖</h2>
+    <div class="summary" id="ndSub"></div>
+    <div id="ndBody" style="margin:10px 0"></div>
+    <div class="toolbar" style="padding:0">
+      <button class="btn primary" id="btnNdGo">装进本环境</button>
+      <button class="btn" id="btnNdClose">关闭</button>
+    </div>
+    <div id="ndMsg" class="summary" style="margin-top:10px"></div>
+    <div id="ndRows"></div>
+  </div>
+</div>
+
+<div id="fpDlg" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:42;overflow:auto">
+  <div style="max-width:880px;margin:7vh auto;background:var(--dy-canvas);border:1px solid var(--dy-hairline);border-radius:3px;padding:20px 22px">
+    <h2 style="margin:0 0 4px;font-size:15px;font-weight:700" id="fpTitle">装缺失包</h2>
+    <div class="summary" id="fpSub"></div>
+    <div id="fpBody" style="margin:10px 0"></div>
+    <div class="toolbar" style="padding:0">
+      <button class="btn primary" id="btnFpGo" disabled>开始装</button>
+      <button class="btn" id="btnFpClose">关闭</button>
+    </div>
+    <div id="fpMsg" class="summary" style="margin-top:10px"></div>
+    <div id="fpRows"></div>
+  </div>
+</div>
+
+<div id="cvDlg" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:43;overflow:auto">
+  <div style="max-width:900px;margin:7vh auto;background:var(--dy-canvas);border:1px solid var(--dy-hairline);border-radius:3px;padding:20px 22px">
+    <h2 style="margin:0 0 4px;font-size:15px;font-weight:700" id="cvTitle">换 ComfyUI 版本</h2>
+    <div class="summary" id="cvSub">换的是这个环境指向的源码快照，不动引擎、不动节点包；换完要先看依赖差。</div>
+    <div id="cvBody" style="margin:10px 0 4px"></div>
+    <div class="toolbar" style="padding:8px 0 0">
+      <input id="cvRef" class="inp mono" style="width:260px" placeholder="也可以直接填 tag 或 commit，例如 v0.49.3">
+      <button class="btn primary" id="btnCvGo">换成这个</button>
+      <button class="btn" id="btnCvRefresh">刷新远端</button>
+      <button class="btn" id="btnCvGc">回收空间</button>
+      <button class="btn" id="btnCvClose">关闭</button>
+    </div>
+    <div id="cvGcBox" style="display:none;margin-top:10px"></div>
+    <div id="cvMsg" class="summary" style="margin-top:10px"></div>
+  </div>
+</div>
+
+<div id="pvDlg" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:44;overflow:auto">
+  <div style="max-width:980px;margin:7vh auto;background:var(--dy-canvas);border:1px solid var(--dy-hairline);border-radius:3px;padding:20px 22px">
+    <h2 style="margin:0 0 4px;font-size:15px;font-weight:700" id="pvTitle">换节点包版本</h2>
+    <div class="summary" id="pvSub">只改这个环境指向的源码目录，池里别的版本不删、不重新下载；换完要重跑工作流体检。</div>
+    <div id="pvBody" style="margin:10px 0 4px"></div>
+    <div class="toolbar" style="padding:8px 0 0">
+      <button class="btn" id="btnPvClose">关闭</button>
+    </div>
+    <div id="pvMsg" class="summary" style="margin-top:10px"></div>
+  </div>
+</div>
+
+<div class="layout">
+  <aside class="sidebar">
+    <div class="side-title">环境 · PROFILES</div>
+    <div id="envList"><div class="empty">加载中 …</div></div>
+    <div class="side-title" style="margin-top:18px">共享 · SHARED</div>
+    <div id="sharedList"><div class="empty">加载中 …</div></div>
+  </aside>
+
+  <main class="main">
+    <section class="card" id="cardOverview">
+      <h2>总览 <span class="summary" style="font-weight:400" id="ovwSub">正在收集 …</span>
+        <button class="btn xs" id="btnOvRefresh" style="margin-left:8px">刷新</button></h2>
+      <div class="kpis" id="ovwKpi">—</div>
+      <div id="ovwTodo"><div class="empty" style="padding:6px 0">—</div></div>
+    </section>
+
+    <section class="card">
+      <h2 id="envTitle">当前环境</h2>
+      <dl class="kv" id="envKv">
+        <dt>状态</dt><dd>—</dd>
+      </dl>
+      <div class="toolbar">
+        <button class="btn primary" id="btnStart" disabled>启动</button>
+        <button class="btn" id="btnStop" disabled>停止</button>
+        <button class="btn" id="btnPre" disabled>预检</button>
+        <button class="btn" id="btnOvPlan" disabled title="只读：算出「来源包 - 引擎」还缺哪些包">依赖预览</button>
+        <button class="btn" id="btnOvBuild" disabled title="真装：写进本环境 deps，可删目录回滚">装依赖</button>
+        <button class="btn" id="btnRefresh">刷新</button>
+      </div>
+      <div id="envHint" class="empty" style="padding:10px 0 0"></div>
+      <div id="ovl" class="empty" style="display:none;padding:8px 0 0"></div>
+      <div id="preflight" style="display:none;padding-top:10px"></div>
+    </section>
+
+    <section class="card">
+      <h2>启动参数</h2>
+      <div class="summary" id="launchSrc">选一个环境后加载 —— 开关清单来自该版本 ComfyUI 的 comfy\cli_args.py，跟着版本变，不是我硬编的。</div>
+      <div id="launchPresets" class="toolbar" style="display:none"></div>
+      <div id="launchForm" class="empty" style="padding:6px 0">—</div>
+      <details style="margin-top:10px">
+        <summary style="cursor:pointer;font-size:12.5px;color:var(--dy-text-mid)">原始参数 / 环境变量（高级）</summary>
+        <div style="padding-top:8px">
+          <div class="summary">命令行参数（空格分隔，改这里就是最终真值）</div>
+          <textarea id="launchRaw" class="ta" rows="2" spellcheck="false"></textarea>
+          <div class="summary" style="margin-top:8px">环境变量（一行一个 KEY=VALUE）</div>
+          <textarea id="launchEnv" class="ta" rows="2" spellcheck="false"></textarea>
+        </div>
+      </details>
+      <div class="toolbar" style="margin-top:10px">
+        <button class="btn primary" id="btnLaunchSave" disabled>保存参数</button>
+        <button class="btn" id="btnLaunchReload" disabled>重新读取</button>
+        <span id="launchMsg" class="summary" style="margin:0"></span>
+      </div>
+    </section>
+
+    <section class="card" id="cardNodes">
+      <h2>节点 <span class="summary" style="font-weight:400" id="nodeSum">选一个环境后加载</span></h2>
+      <div id="nodeList" class="empty" style="padding:6px 0">—</div>
+    </section>
+
+    <section class="card" id="cardWf">
+      <h2>工作流体检 <span class="summary" style="font-weight:400">丢一份工作流进来，看这个环境缺哪些节点（离线判断，不用起 ComfyUI）</span></h2>
+      <div class="toolbar" style="padding:0 0 8px">
+        <input id="wfPath" class="inp mono" style="width:520px" placeholder="工作流 JSON 的路径，例如 D:\...\工作流.json">
+        <button class="btn" id="btnWfFile">分析这个文件</button>
+        <button class="btn" id="btnWfPaste">粘贴 JSON</button>
+      </div>
+      <div id="wfPasteBox" style="display:none;margin-bottom:8px">
+        <textarea id="wfJson" class="ta" rows="6" placeholder="把 workflow 的 JSON 粘进来（界面格式或 API 格式都认）"></textarea>
+        <div class="toolbar" style="padding:8px 0 0">
+          <button class="btn primary" id="btnWfGo">分析</button>
+          <span class="summary" style="margin:0" id="wfPasteMsg"></span>
+        </div>
+      </div>
+      <div class="summary" id="wfSum" style="margin:0 0 8px">先选环境；分析只读，不动节点也不装东西</div>
+      <div id="wfList"></div>
+    </section>
+
+    <section class="card" id="cardShared">
+      <h2>共享池</h2>
+      <dl class="kv" id="shareKv">
+        <dt>引擎池</dt><dd>—</dd>
+      </dl>
+    </section>
+
+    <section class="card" id="cardEngines">
+      <h2>引擎池 <span class="summary" style="font-weight:400">python + torch + cu 的组合；多环境共用，只读</span></h2>
+      <div id="engList" class="empty" style="padding:6px 0">—</div>
+    </section>
+
+    <section class="card" id="cardPacks">
+      <h2>节点包池 <span class="summary" style="font-weight:400">节点源码按 commit 入池，环境里是 junction，多环境共用同一份</span></h2>
+      <div id="npList" class="empty" style="padding:6px 0">—</div>
+    </section>
+
+    <section class="card" id="cardAssets">
+      <h2>资产库 <span class="summary" style="font-weight:400">同一份字节多环境引用；hardlink 摊平后按物理占用记账</span>
+        <button class="btn xs" id="btnAssetsScan" style="margin-left:8px">重扫</button></h2>
+      <div class="summary" id="assetSum" style="margin:0 0 8px">点「重扫」清点一遍（只读，1 秒级）</div>
+      <div id="assetDups"></div>
+      <div id="assetList" class="empty" style="padding:6px 0">—</div>
+    </section>
+
+    <div class="logbar" id="log">正在连接 Farm 服务 …</div>
+  </main>
+</div>
+
+<script>
+const root = document.documentElement;
+const icon = document.getElementById('brandIcon');
+document.getElementById('themeBtn').onclick = e => {
+  const dark = root.dataset.dy === 'dark';
+  root.dataset.dy = dark ? 'light' : 'dark';
+  icon.src = dark ? 'static/brand/icon.png' : 'static/brand/icon-white.png';
+  e.target.textContent = dark ? '深色' : '浅色';
+};
+
+let state = null;
+let selected = null;
+
+const fmtGB = n => (n >= 1 ? n.toFixed(1) + ' GB' : Math.round(n * 1024) + ' MB');
+
+function render() {
+  if (!state) return;
+  document.getElementById('verTag').textContent = 'v' + state.app.version;
+  const g = state.gpu || {};
+  document.getElementById('gpuTag').textContent = g.name
+    ? `显卡 ${(g.used / 1024).toFixed(1)}/${Math.round(g.total / 1024)} GB · ${g.util}%`
+    : '显卡 —';
+
+  // 侧栏：环境
+  const list = document.getElementById('envList');
+  if (!state.envs.length) {
+    list.innerHTML = '<div class="empty">还没有环境。<b>用 CLI 建第一个：</b><br>'
+      + 'propose → materialize → start</div>';
+  } else {
+    if (!selected || !state.envs.some(e => e.name === selected)) selected = state.envs[0].name;
+    list.innerHTML = state.envs.map(e =>
+      `<div class="pf ${e.name === selected ? 'on' : ''}" data-name="${e.name}">
+         <span><span class="dot ${e.running ? 'run' : ''}"></span> ${e.name}</span>
+         <span class="port">${e.port || '—'}</span>
+       </div>`).join('');
+    list.querySelectorAll('.pf').forEach(el => {
+      el.onclick = () => { selected = el.dataset.name; render(); };
+    });
+  }
+
+  // 侧栏：共享池（点一下滚到对应卡片，不做二级页面——单页里滚比跳页快）
+  const s = state.shared;
+  document.getElementById('sharedList').innerHTML = `
+    <div class="pf" data-go="cardEngines"><span><span class="dot"></span> 引擎池</span><span class="port">${s.engines}</span></div>
+    <div class="pf" data-go="cardPacks"><span><span class="dot"></span> 节点包</span><span class="port">${s.nodepacks}</span></div>
+    <div class="pf" data-go="cardAssets"><span><span class="dot"></span> 库本体</span><span class="port">${fmtGB(s.assets_bytes / 1073741824)}</span></div>
+    <div class="pf"><span><span class="dot"></span> 源码快照</span><span class="port">${s.sources}</span></div>`;
+  document.querySelectorAll('#sharedList .pf[data-go]').forEach(el => {
+    el.style.cursor = 'pointer';
+    el.onclick = () => {
+      const t = document.getElementById(el.dataset.go);
+      if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
+  });
+
+  const env = state.envs.find(e => e.name === selected);
+  const kv = document.getElementById('envKv');
+  const hint = document.getElementById('envHint');
+  const bStart = document.getElementById('btnStart');
+  const bStop = document.getElementById('btnStop');
+  const bPre = document.getElementById('btnPre');
+  const pre = document.getElementById('preflight');
+
+  if (!env) {
+    document.getElementById('envTitle').textContent = '当前环境';
+    kv.innerHTML = '<dt>状态</dt><dd>还没有环境</dd>';
+    bStart.disabled = bStop.disabled = bPre.disabled = true;
+    hint.textContent = '';
+    pre.style.display = 'none';
+  } else {
+    document.getElementById('envTitle').textContent = env.name;
+    kv.innerHTML = `
+      <dt>引擎</dt><dd class="mono">${env.engine || '—'}</dd>
+      <dt>ComfyUI</dt><dd class="mono">${env.comfyui || '—'}
+        <button class="btn xs" id="btnComfyVer" style="margin-left:8px" ${env.running ? 'disabled title="先停再换"' : ''}>换版本</button></dd>
+      <dt>端口</dt><dd class="mono">${env.port || '—'} · 127.0.0.1</dd>
+      <dt>状态</dt><dd>${env.running ? '运行中 · pid ' + env.pid : (env.materialized ? '已物化，未启动' : '仅清单')}</dd>
+      <dt>节点</dt><dd>${env.nodes_shared} 链接 / ${env.nodes_private} 私有副本</dd>
+      <dt>依赖层</dt><dd>${env.overlay_pkgs ? `${env.overlay_pkgs} 包 · ${env.overlay_gb.toFixed(2)} GB${env.overlay_unresolved ? ' · ' + env.overlay_unresolved + ' 未解决' : ''}` : '无（全部由引擎提供）'}</dd>
+      <dt>模型</dt><dd>${env.models_gb ? env.models_gb.toFixed(1) + ' GB 引用，不复制' : '—'}</dd>
+      <dt>来源包</dt><dd class="mono">${env.source_package || '—'}</dd>`;
+    const bcv = document.getElementById('btnComfyVer');
+    if (bcv) bcv.onclick = () => cvOpen();
+    bStart.disabled = env.running || !env.materialized;
+    bStop.disabled = !env.running;
+    bPre.disabled = false;
+    document.getElementById('btnOvPlan').disabled = false;
+    document.getElementById('btnOvBuild').disabled = !env.materialized;
+    hint.textContent = env.materialized ? '' : '还没物化：先跑 materialize，或在 CLI 里生成 base。';
+    const lines = env.log_tail.length ? env.log_tail : state.farm_log;
+    document.getElementById('log').textContent = lines.join('\n') || '暂无日志';
+    // 换环境时收起上一次的预检 / 依赖结果，避免把 A 的结论看成 B 的
+    if (pre.dataset.for !== env.name) { pre.style.display = 'none'; pre.dataset.for = ''; }
+    const ov = document.getElementById('ovl');
+    if (ov.dataset.for !== env.name) { ov.style.display = 'none'; ov.dataset.for = ''; }
+  }
+
+  document.getElementById('shareKv').innerHTML = `
+    <dt>引擎池</dt><dd>${s.engines} 个（自建 ${s.engines_native} / 借用 ${Math.max(0, s.engines - (s.engines_native||0))}，借用型是指向来源包 python 的 junction）</dd>
+    <dt>节点包</dt><dd>${s.nodepacks} 个（有独立仓才入池）</dd>
+    <dt>资产库</dt><dd>${fmtGB(s.assets_bytes / 1073741824)} · hardlink 摊平后实际占用</dd>
+    <dt>源码快照</dt><dd>${s.sources} 份（只读，按 commit 定格）</dd>`;
+
+  // 换环境才重新拉启动参数：轮询每 5 秒一次，不能把用户没保存的编辑冲掉
+  if (env) loadLaunch();
+  else { la = null; laFor = null; buildLaunchForm(); }
+  loadNodes();
+  loadPools();
+  loadAssets();
+}
+
+// ---- 节点：列表 + 启停 ----
+let nodesFor = null;
+
+function nodeRow(r) {
+  const kind = r.kind === 'junction' ? '<span class="bdg pk">链接</span>'
+    : r.kind === 'copy' ? '<span class="bdg">私有副本</span>'
+    : '<span class="bdg src">自带/手装</span>';
+  const req = r.has_requirements ? '<span class="bdg">有 requirements</span>' : '<span class="bdg">无 requirements</span>';
+  const dang = r.dangling ? '<span class="bdg src">链接目标已丢失</span>' : '';
+  const nd = r.has_requirements ? `<button class="btn xs nd" data-node="${esc(r.node)}" title="把这个节点 requirements.txt 装进本环境 deps（不碰引擎）">装依赖</button>` : '';
+  const pv = r.kind === 'junction' ? `<button class="btn xs pv" data-node="${esc(r.node)}" title="这个包在池里还有别的 commit，可以只给这个环境换一份">换版本</button>` : '';
+  return `<div class="nrow${r.enabled ? '' : ' off'}">
+    <span class="nm">${esc(r.node)}</span>${kind}${req}${dang}${nd}${pv}
+    <button class="sw${r.enabled ? ' on' : ''}" data-node="${esc(r.node)}" data-on="${r.enabled ? 1 : 0}"
+      title="${r.enabled ? '停用（不删字节，随时能开回来）' : '启用'}"></button></div>`;
+}
+
+async function loadNodes(force) {
+  const box = document.getElementById('nodeList');
+  const sum = document.getElementById('nodeSum');
+  if (!selected) { box.innerHTML = '<div class="summary" style="margin:0">先选环境</div>'; sum.textContent = ''; nodesFor = null; return; }
+  if (!force && nodesFor === selected) return;
+  nodesFor = selected;
+  box.innerHTML = '<div class="summary" style="margin:0">加载节点 …</div>';
+  try {
+    const d = await (await fetch('/api/envnodes?name=' + encodeURIComponent(selected), { cache: 'no-store' })).json();
+    if (!d.ok) { box.innerHTML = `<div class="summary" style="margin:0">${esc(d.msg || '读取失败')}</div>`; return; }
+    sum.textContent = `${d.on} 启用 / ${d.off} 停用`;
+    if (!d.rows.length) {
+      box.innerHTML = '<div class="summary" style="margin:0">这个环境还没有节点。物化时会按清单把节点串进来。</div>';
+      return;
+    }
+    box.innerHTML = d.rows.map(nodeRow).join('');
+    box.querySelectorAll('.nd').forEach(el => { el.onclick = () => openNd(el.dataset.node); });
+    box.querySelectorAll('.pv').forEach(el => { el.onclick = () => pvOpen(el.dataset.node); });
+    box.querySelectorAll('.sw').forEach(el => {
+      el.onclick = async () => {
+        const on = el.dataset.on === '1';
+        el.disabled = true;
+        const name = el.dataset.node;
+        const r = await fetch(`/api/envnode?name=${encodeURIComponent(selected)}&node=${encodeURIComponent(name)}&on=${on ? 0 : 1}`, { method: 'POST' });
+        const j = await r.json();
+        sum.textContent = j.msg || (j.ok ? '已切换' : '失败了');
+        loadNodes(true);
+      };
+    });
+  } catch (e) {
+    box.innerHTML = `<div class="summary" style="margin:0">读取节点失败：${esc(e.message)}</div>`;
+  }
+}
+
+// ---- 单节点装依赖：先看清要装什么，再装，装完看 import 冒烟 ----
+let ndNode = null, ndTimer = null;
+const ndDlg = document.getElementById('ndDlg');
+
+function ndClose() {
+  clearInterval(ndTimer);
+  ndTimer = null;
+  ndDlg.style.display = 'none';
+}
+
+async function openNd(node) {
+  if (!selected) return;
+  ndNode = node;
+  ndDlg.style.display = 'block';
+  document.getElementById('ndTitle').textContent = `装依赖 · ${node}`;
+  document.getElementById('ndSub').textContent = `环境 ${selected} · 装进该环境自己的 deps 层，引擎和其它环境不受影响`;
+  document.getElementById('ndBody').innerHTML = '<div class="summary" style="margin:0">读取 requirements …</div>';
+  document.getElementById('ndMsg').textContent = '';
+  document.getElementById('ndRows').innerHTML = '';
+  document.getElementById('btnNdGo').disabled = true;
+  try {
+    const d = await (await fetch(`/api/envnodedeps?name=${encodeURIComponent(selected)}&node=${encodeURIComponent(node)}`, { cache: 'no-store' })).json();
+    if (!d.ok) { document.getElementById('ndBody').innerHTML = `<div class="summary" style="margin:0">${esc(d.msg || '读取失败')}</div>`; return; }
+    if (!d.exists) {
+      document.getElementById('ndBody').innerHTML = '<div class="summary" style="margin:0">这个节点没有 requirements.txt，没什么可装。</div>';
+      return;
+    }
+    const spec = d.specs.length
+      ? d.specs.map(s => `<div class="pf-row"><span class="mk">·</span><span class="dt mono">${esc(s)}</span></div>`).join('')
+      : '<div class="summary" style="margin:0">requirements 里没有可直装的条目</div>';
+    const shield = (d.shielded || []).length
+      ? `<div class="summary" style="margin:8px 0 0">底座隔离：${d.shielded.map(esc).join('、')} 归引擎，不装进 deps（装了会用 CPU 版盖掉 cu 版）</div>`
+      : '';
+    const skip = (d.skipped || []).length
+      ? `<div class="summary" style="margin:8px 0 0">不代跑（原样记账）：</div>` +
+        d.skipped.map(x => `<div class="pf-row"><span class="mk">–</span><span class="dt mono">${esc(x.line)}</span><span class="it" style="text-align:right;color:var(--dy-text-dim)">${esc(x.why)}</span></div>`).join('')
+      : '';
+    document.getElementById('ndBody').innerHTML = `<div class="summary" style="margin:0 0 6px">共 ${d.specs.length} 条可装</div>${spec}${shield}${skip}`;
+    document.getElementById('ndSub').textContent += ` · 落地到 ${d.deps}`;
+    document.getElementById('btnNdGo').disabled = !d.specs.length;
+  } catch (e) {
+    document.getElementById('ndBody').innerHTML = `<div class="summary" style="margin:0">读取失败：${esc(e.message)}</div>`;
+  }
+}
+
+document.getElementById('btnNdGo').onclick = async () => {
+  if (!selected || !ndNode) return;
+  const go = document.getElementById('btnNdGo');
+  go.disabled = true;
+  document.getElementById('ndMsg').textContent = '已提交，正在装 …';
+  const r = await fetch(`/api/envnodedeps?name=${encodeURIComponent(selected)}&node=${encodeURIComponent(ndNode)}`, { method: 'POST' });
+  const j = await r.json();
+  if (!j.ok) { document.getElementById('ndMsg').textContent = j.msg || '提交失败'; go.disabled = false; return; }
+  clearInterval(ndTimer);
+  ndTimer = setInterval(async () => {
+    const s = await (await fetch(`/api/job?name=${encodeURIComponent(selected)}`, { cache: 'no-store' })).json();
+    if (s.status === 'running') { document.getElementById('ndMsg').textContent = `正在装（${s.kind}）… 详细日志 profiles\\${selected}\\state\\nodedeps.log`; return; }
+    clearInterval(ndTimer);
+    ndTimer = null;
+    const box = document.getElementById('ndRows');
+    if (s.status === 'error') {
+      document.getElementById('ndMsg').textContent = '装失败了';
+      box.innerHTML = `<div class="pf-row block"><span class="mk">✕</span><span class="dt">${esc(s.msg || '')}</span></div>`;
+      go.disabled = false;
+      return;
+    }
+    document.getElementById('ndMsg').textContent = `装完：落地 ${s.installed || 0} 个` + ((s.failed || []).length ? `，失败 ${s.failed.length} 个` : '') + ((s.shadow || []).length ? `，${s.shadow.length} 个覆盖引擎版本` : '');
+    const smoke = Object.entries(s.smoke || {});
+    const shadow = s.shadow || [];
+    box.innerHTML = (s.failed || []).map(f => `<div class="pf-row warn"><span class="mk">!</span><span class="dt mono">${esc(f)}</span><span class="it" style="text-align:right">装不上</span></div>`).join('')
+      + shadow.map(x => `<div class="pf-row warn"><span class="mk">≈</span><span class="dt mono">${esc(x.name)} deps ${esc(x.deps)} 覆盖引擎 ${esc(x.engine)}</span><span class="it" style="text-align:right">影子</span></div>`).join('')
+      + smoke.map(([m, v]) => `<div class="pf-row ${String(v).startsWith('OK') ? 'ok' : 'block'}"><span class="mk">${String(v).startsWith('OK') ? '✓' : '✕'}</span><span class="dt mono">${esc(m)} ${esc(String(v))}</span></div>`).join('');
+    go.disabled = false;
+  }, 2500);
+};
+document.getElementById('btnNdClose').onclick = ndClose;
+
+// ---- 资产库：谁在用哪份字节 + 同内容多份白扔多少 ----
+let assetsLoaded = false;
+
+function fmtBytes(n) {
+  const gb = n / 1073741824;
+  if (gb >= 1) return gb.toFixed(1) + ' GB';
+  return (n / 1048576).toFixed(0) + ' MB';
+}
+
+async function loadAssets(force) {
+  if (assetsLoaded && !force) return;
+  assetsLoaded = true;
+  const list = document.getElementById('assetList');
+  const dups = document.getElementById('assetDups');
+  const sum = document.getElementById('assetSum');
+  sum.textContent = '正在清点（只读，1 秒级）…';
+  try {
+    const d = await (await fetch('/api/assets', { cache: 'no-store' })).json();
+    if (!d.ok) { sum.textContent = d.msg || '读取失败'; list.innerHTML = ''; return; }
+    const t = d.totals;
+    const saved = Math.max(0, t.logical_bytes - t.physical_bytes);
+    sum.innerHTML = `${t.files} 个模型 · 逻辑 ${fmtBytes(t.logical_bytes)} · 实占 <b>${fmtBytes(t.physical_bytes)}</b>`
+      + (saved > 0 ? `（hardlink 摊平省 ${fmtBytes(saved)}）` : '')
+      + ` · 共享 ${t.shared_files} 个 / ${fmtBytes(t.shared_bytes)}`
+      + (t.dup_groups ? ` · <span style="color:#e0b25a">重复可回收 ${fmtBytes(t.waste_bytes)}</span>` : ' · 无内容重复');
+
+    // 库内摊平现状：libdedupe 只看 <DATA>\assets，来源包一根手指都不动
+    fetch('/api/libdedupe', { cache: 'no-store' }).then(r => r.json()).then(dd => {
+      if (!dd.ok) return;
+      const extra = dd.saved_bytes > 0
+        ? ` · <span style="color:#e0b25a">库内可摊平 ${fmtBytes(dd.saved_bytes)}（${dd.links} 个文件）</span>`
+        : ` · 库内已摊平，没有可省的（${dd.files_scanned} 个文件扫过）`;
+      sum.innerHTML += extra;
+    }).catch(() => {});
+
+    dups.innerHTML = !d.duplicates.length ? '' : `<div class="summary" style="margin:0 0 6px">同内容、多份物理文件（不是硬链接，是真占了两份）</div>`
+      + d.duplicates.map(g => `<div class="pf-row warn">
+          <span class="mk">!</span>
+          <span class="dt"><span class="mono">${fmtBytes(g.bytes)}</span> 白扔 <b>${fmtBytes(g.waste)}</b>
+            <span style="color:var(--dy-text-dim)"> · ${g.owners.join('、') || '未归属环境'}</span>
+            <div class="mono" style="font-size:11px;color:var(--dy-text-dim);word-break:break-all">${g.paths.map(esc).join('<br>')}</div>
+          </span>
+        </div>`).join('');
+
+    const rows = d.models;
+    const show = rows.slice(0, 40);
+    list.className = '';
+    list.innerHTML = `<table class="pt"><thead><tr>
+        <th>分类</th><th>模型</th><th>体积</th><th>被环境引用</th></tr></thead><tbody>
+        ${show.map(m => `<tr>
+          <td class="mono">${esc(m.category || '—')}</td>
+          <td class="mono" style="max-width:460px">${esc(m.rel)}${m.nlink > 1 ? ' <span class="bdg">hardlink ×' + m.nlink + '</span>' : ''}</td>
+          <td class="mono">${fmtBytes(m.bytes)}</td>
+          <td>${m.owners.map(o => `<span class="bdg">${esc(o)}</span>`).join(' ')}</td>
+        </tr>`).join('')}</tbody></table>`
+      + (rows.length > show.length ? `<div class="summary" style="margin:8px 0 0">按体积降序，只显示前 ${show.length} 条，另有 ${rows.length - show.length} 条更小的没列</div>` : '');
+  } catch (e) {
+    sum.textContent = '读取失败：' + e.message;
+  }
+}
+
+document.getElementById('btnAssetsScan').onclick = () => loadAssets(true);
+
+// ---- 工作流体检：文件名/粘贴 → 需要哪些节点 → 这个环境缺哪个 ----
+let wfLast = null;  // 上一次分析用的入参，装完包要拿它重跑一遍
+
+function wfRender(d) {
+  const sum = document.getElementById('wfSum');
+  sum.innerHTML = `${d.total_types} 种节点 · 命中 <b>${d.ok}</b>`
+    + (d.missing ? ` · <span style="color:#e0b25a">缺 ${d.missing}</span>` : ' · 一个不缺')
+    + (d.ui_only ? ` · ${d.ui_only} 个是界面节点/子图，不用装` : '');
+  const pkgs = Object.entries(d.missing_by_package || {});
+  const unknown = d.missing_unknown || [];
+  const pkgHtml = pkgs.length ? `<div class="summary" style="margin:8px 0 4px">缺失的按工作流里记的包线索分组（点下面按钮：先预演，再装）</div>`
+    + pkgs.map(([k, v]) => `<div class="pf-row warn"><span class="mk">!</span><span class="dt mono">${esc(k)}</span><span class="it" style="text-align:right">${v.length} 个节点</span></div>`).join('')
+    : '';
+  const unkHtml = unknown.length ? `<div class="pf-row warn"><span class="mk">?</span><span class="dt mono">${unknown.map(esc).join('、')}</span><span class="it" style="text-align:right">无包线索</span></div>` : '';
+  const rows = d.rows.map(r => {
+    const tag = r.found === 'core' ? '<span class="bdg pk">核心</span>'
+      : r.found ? `<span class="bdg">${esc(r.found)}</span>`
+      : r.ui_only ? '<span class="bdg">界面节点</span>' : '<span class="bdg src">缺</span>';
+    return `<div class="pf-row ${r.missing ? 'block' : 'ok'}">
+      <span class="mk">${r.missing ? '✕' : '✓'}</span>
+      <span class="dt mono">${esc(r.type)}</span>
+      <span class="it" style="text-align:right;flex:0 0 320px">${tag}${r.count > 1 ? ` <span class="summary" style="margin:0">×${r.count}</span>` : ''}</span></div>`;
+  }).join('');
+  const installBtn = pkgs.length
+    ? `<div class="toolbar" style="padding:12px 0 0"><button class="btn primary" id="btnWfInstall">装缺失包（${pkgs.length}）</button>
+        <span class="summary" style="margin:0">先预演：哪些池子里已有（直接复用）、哪些要 clone</span></div>`
+    : '';
+  document.getElementById('wfList').innerHTML = pkgHtml + unkHtml + `<div style="margin-top:10px">${rows}</div>` + installBtn;
+  const bi = document.getElementById('btnWfInstall');
+  if (bi) bi.onclick = wfPlan;
+}
+
+async function wfAnalyze(payload) {
+  if (!selected) { document.getElementById('wfSum').textContent = '先选一个环境'; return; }
+  wfLast = payload;
+  document.getElementById('wfSum').textContent = '正在分析（首次建索引约 2 秒）…';
+  document.getElementById('wfList').innerHTML = '';
+  try {
+    const r = await fetch('/api/wfanalyze?name=' + encodeURIComponent(selected), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    });
+    const d = await r.json();
+    if (!d.ok) { document.getElementById('wfSum').textContent = d.msg || '分析失败'; return; }
+    wfRender(d);
+  } catch (e) {
+    document.getElementById('wfSum').textContent = '分析失败：' + e.message;
+  }
+}
+
+// ---- 装缺失包：先预演（复用 / clone / 认不出），再真装，装完重跑体检 ----
+const fpDlg = document.getElementById('fpDlg');
+let fpTimer = null, fpKeys = [], fpNeed = {}, fpRows = [];
+
+function fpClose() {
+  clearInterval(fpTimer);
+  fpTimer = null;
+  fpDlg.style.display = 'none';
+}
+
+function fpRowHtml(r, okState) {
+  const act = r.action === 'reuse' ? '<span class="bdg pk">复用池内</span>'
+    : r.action === 'stale' ? '<span class="bdg warn">池内版本不够</span>'
+    : r.action === 'clone' ? '<span class="bdg">要 clone</span>'
+    : r.action === 'guess' ? '<span class="bdg src">候选来源</span>'
+    : '<span class="bdg src">无来源</span>';
+  const extra = (r.action === 'reuse' || r.action === 'stale')
+    ? `<span class="summary" style="margin:0 0 0 8px">${esc(r.pool_ver)} · ${r.pool_size_mb} MB</span>`
+    : '';
+  const lack = (r.lack || []).length
+    ? `<div class="mono" style="font-size:11px;color:#e0b25a">这一版注册不出：${esc(r.lack.join('、'))}</div>`
+    : '';
+  // 认不出来源的节点：社区映射表给的候选，点一下才真的装（表会滞后，只当线索）
+  const cands = (r.candidates || []).length
+    ? `<div style="margin-top:5px">${r.candidates.map(c => {
+        const on = fpKeys.includes(c.key || c.repo);
+        return `<span class="bdg ${on ? 'pk' : ''}" style="cursor:${on ? 'default' : 'pointer'};margin-right:6px"
+          data-key="${esc(c.key || c.repo)}" ${on ? '' : `onclick="fpAddKey(this)"`}>${on ? '✓ ' : '＋ '}${esc(c.repo)}</span>`;
+      }).join('')}</div>`
+    : '';
+  const link = r.linked ? ' <span class="summary" style="margin:0 0 0 6px">已接进本环境</span>' : '';
+  return `<div class="pf-row ${r.action === 'skip' ? 'warn' : 'ok'}">
+    <span class="mk">${r.action === 'skip' ? '?' : (okState ? '✓' : '·')}</span>
+    <span class="dt"><span class="mono">${esc(r.key)}</span>${extra}${link}
+      <div class="mono" style="font-size:11px;color:var(--dy-text-dim);word-break:break-all">${esc(r.repo_url || r.note || '')}</div>${lack}${cands}</span>
+    <span class="it" style="text-align:right;flex:0 0 160px">${act}</span></div>`;
+}
+
+// 点候选包 = 我认这个来源，把它排进待装清单（不点就不装）
+window.fpAddKey = function (el) {
+  const key = el.dataset.key;
+  if (!key || fpKeys.includes(key)) return;
+  fpKeys.push(key);
+  const btn = document.getElementById('btnFpGo');
+  btn.disabled = false;
+  btn.textContent = `开始装（${fpKeys.length} 个）`;
+  document.getElementById('fpBody').innerHTML = fpRows.map(r => fpRowHtml(r, false)).join('');
+};
+
+async function wfPlan() {
+  if (!selected || !wfLast) return;
+  fpDlg.style.display = 'block';
+  document.getElementById('fpTitle').textContent = '装缺失包 · 预演';
+  document.getElementById('fpSub').textContent = `环境 ${selected} · 只是预告，点「开始装」才动手`;
+  document.getElementById('fpBody').innerHTML = '<div class="summary" style="margin:0">正在问来源（Registry 查询 + 池内比对）…</div>';
+  document.getElementById('fpMsg').textContent = '';
+  document.getElementById('fpRows').innerHTML = '';
+  document.getElementById('btnFpGo').disabled = true;
+  try {
+    const d = await (await fetch('/api/wfplan?name=' + encodeURIComponent(selected), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(wfLast),
+    })).json();
+    if (!d.ok) { document.getElementById('fpBody').innerHTML = `<div class="summary" style="margin:0">${esc(d.msg || '预演失败')}</div>`; return; }
+    if (!d.rows.length) {
+      document.getElementById('fpBody').innerHTML = '<div class="summary" style="margin:0">缺失项都没有包线索，没法自动装：到 ComfyUI-Manager 或 Registry 里按节点名找来源。</div>';
+      return;
+    }
+    fpKeys = d.rows.filter(r => r.action !== 'skip' && r.action !== 'guess').map(r => r.key);
+    fpNeed = d.need || {};
+    fpRows = d.rows;
+    document.getElementById('fpSub').textContent =
+      `环境 ${selected} · 复用 ${d.reuse} 个 · 池内版本不够 ${d.stale || 0} 个 · 要 clone ${d.clone} 个`
+      + (d.guess ? ` · ${d.guess} 个只有候选来源（点一下才算数）` : '')
+      + (d.skip ? ` · ${d.skip} 个完全没线索` : '');
+    document.getElementById('fpBody').innerHTML = d.rows.map(r => fpRowHtml(r, false)).join('');
+    document.getElementById('btnFpGo').disabled = !fpKeys.length;
+    document.getElementById('btnFpGo').textContent = `开始装（${fpKeys.length} 个）`;
+  } catch (e) {
+    document.getElementById('fpBody').innerHTML = `<div class="summary" style="margin:0">预演失败：${esc(e.message)}</div>`;
+  }
+}
+
+document.getElementById('btnFpGo').onclick = async () => {
+  if (!selected || !fpKeys.length) return;
+  document.getElementById('btnFpGo').disabled = true;
+  document.getElementById('fpMsg').textContent = '已提交：clone 大包要几分钟，逐包落账 …';
+  const r = await fetch(`/api/wfinstall?name=${encodeURIComponent(selected)}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ keys: fpKeys, deps: true, need: fpNeed }),
+  });
+  const j = await r.json();
+  if (!j.ok) { document.getElementById('fpMsg').textContent = j.msg || '提交失败'; document.getElementById('btnFpGo').disabled = false; return; }
+  clearInterval(fpTimer);
+  fpTimer = setInterval(async () => {
+    const s = await (await fetch(`/api/job?name=${encodeURIComponent(selected)}`, { cache: 'no-store' })).json();
+    if (s.status === 'running') {
+      document.getElementById('fpMsg').textContent = `正在装 ${s.step || ''} ${s.current || ''} …（日志 profiles\\${selected}\\state\\wfpacks.log）`;
+      return;
+    }
+    clearInterval(fpTimer);
+    fpTimer = null;
+    if (s.status === 'error') {
+      document.getElementById('fpMsg').textContent = '装失败了';
+      document.getElementById('fpRows').innerHTML = `<div class="pf-row block"><span class="mk">✕</span><span class="dt">${esc(s.msg || '')}</span></div>`;
+      document.getElementById('btnFpGo').disabled = false;
+      return;
+    }
+    document.getElementById('fpMsg').textContent = `装完：成功 ${s.ok} 个（复用 ${s.reused}${s.refreshed ? ` · 换新版 ${s.refreshed}` : ''}）` + (s.failed ? `，失败 ${s.failed} 个` : '');
+    document.getElementById('fpRows').innerHTML = (s.rows || []).map(x => {
+      const dep = x.deps && x.deps.installed !== undefined ? ` · 依赖 ${x.deps.installed} 个` : '';
+      const depErr = x.deps && x.deps.error ? ` · 依赖：${esc(x.deps.error)}` : '';
+      const shadow = x.deps && (x.deps.shadow || []).length ? ` · <span style="color:#e0b25a">${x.deps.shadow.length} 个覆盖引擎版本</span>` : '';
+      const fails = x.deps && (x.deps.failed || []).length ? ` · <span style="color:#e0b25a">装不上 ${x.deps.failed.length}</span>` : '';
+      return `<div class="pf-row ${x.status === 'ok' ? 'ok' : 'block'}">
+        <span class="mk">${x.status === 'ok' ? '✓' : '✕'}</span>
+        <span class="dt"><span class="mono">${esc(x.repo || x.key)}</span>${x.commit ? ` <span class="summary" style="margin:0">${esc(x.commit)}</span>` : ''}${dep}${shadow}${fails}${depErr}
+          <div class="mono" style="font-size:11px;color:var(--dy-text-dim);word-break:break-all">${esc(x.msg || '')}</div></span>
+        <span class="it" style="text-align:right;flex:0 0 120px">${x.size_mb ? x.size_mb + ' MB' : ''}</span></div>`;
+    }).join('');
+    document.getElementById('btnFpGo').disabled = false;
+    wfAnalyze(wfLast); // 装完重跑一遍体检，缺的应该少了几条
+  }, 2000);
+};
+document.getElementById('btnFpClose').onclick = fpClose;
+
+document.getElementById('btnWfFile').onclick = () => {
+  const p = document.getElementById('wfPath').value.trim();
+  if (!p) { document.getElementById('wfSum').textContent = '给个工作流 JSON 的路径'; return; }
+  wfAnalyze({ path: p });
+};
+document.getElementById('btnWfPaste').onclick = () => {
+  const box = document.getElementById('wfPasteBox');
+  box.style.display = box.style.display === 'none' ? 'block' : 'none';
+};
+document.getElementById('btnWfGo').onclick = () => {
+  const raw = document.getElementById('wfJson').value.trim();
+  const msg = document.getElementById('wfPasteMsg');
+  if (!raw) { msg.textContent = '还没粘内容'; return; }
+  let doc = null;
+  try { doc = JSON.parse(raw); } catch (e) { msg.textContent = 'JSON 不合法：' + e.message; return; }
+  msg.textContent = '';
+  wfAnalyze({ doc });
+};
+
+// ---- 共享池两页：引擎 / 节点包（只拉一次，不进 5 秒轮询） ----
+let poolsLoaded = false;
+
+async function loadPools(force) {
+  if (poolsLoaded && !force) return;
+  poolsLoaded = true;
+  const eng = document.getElementById('engList');
+  const np = document.getElementById('npList');
+  try {
+    const e = await (await fetch('/api/enginepool', { cache: 'no-store' })).json();
+    const rows = e.items || [];
+    eng.className = '';
+    eng.innerHTML = rows.length ? `<table class="pt"><thead><tr>
+        <th>引擎</th><th>python</th><th>torch</th><th>cuda</th><th>类型</th><th>被环境使用</th></tr></thead><tbody>
+        ${rows.map(x => `<tr>
+          <td class="mono">${esc(x.id)}${x.exe_ok ? '' : ' <span class="bdg src">无 python</span>'}</td>
+          <td class="mono">${esc(x.python || '—')}</td>
+          <td class="mono">${esc(x.torch || '—')}</td>
+          <td class="mono">${esc(x.cuda || '—')}</td>
+          <td>${x.borrowed ? '<span class="bdg src">借用</span>' : '<span class="bdg pk">自建</span>'}</td>
+          <td>${x.used_by.length ? esc(x.used_by.join('、')) : '<span style="color:var(--dy-text-dim)">空闲</span>'}</td>
+        </tr>`).join('')}</tbody></table>` : '<div class="summary" style="margin:0">引擎池是空的</div>';
+  } catch (err) {
+    eng.className = 'empty';
+    eng.innerHTML = `<div class="summary" style="margin:0">读引擎池失败：${esc(err.message)}</div>`;
+  }
+  try {
+    const p = await (await fetch('/api/nodepacks', { cache: 'no-store' })).json();
+    const rows = p.items || [];
+    np.className = '';
+    np.innerHTML = rows.length ? `<table class="pt"><thead><tr>
+        <th>节点包</th><th>版本（commit）</th><th>体积</th><th>被环境使用</th></tr></thead><tbody>
+        ${rows.map(x => `<tr>
+          <td>${esc(x.name)}</td>
+          <td class="mono">${x.versions.map(v => esc(v.ver) + ' · ' + v.size_mb + ' MB').join('<br>') || '—'}</td>
+          <td class="mono">${x.size_mb} MB</td>
+          <td>${x.used_by.length ? esc(x.used_by.join('、')) : '<span style="color:var(--dy-text-dim)">未被引用</span>'}</td>
+        </tr>`).join('')}</tbody></table>` : '<div class="summary" style="margin:0">节点包池是空的</div>';
+  } catch (err) {
+    np.className = 'empty';
+    np.innerHTML = `<div class="summary" style="margin:0">读节点包池失败：${esc(err.message)}</div>`;
+  }
+}
+
+// ---- 换 ComfyUI 版本：本地快照优先（秒切），远端 tag 按需拉 ----
+const cvDlg = document.getElementById('cvDlg');
+let cvDoc = null;
+
+function cvClose() { cvDlg.style.display = 'none'; }
+
+async function cvOpen(refresh) {
+  if (!selected) return;
+  cvDlg.style.display = 'block';
+  document.getElementById('cvTitle').textContent = '换 ComfyUI 版本 · ' + selected;
+  document.getElementById('cvBody').innerHTML = '<div class="empty">正在取版本清单 …</div>';
+  document.getElementById('cvMsg').textContent = '';
+  try {
+    const r = await fetch('/api/comfyver' + (refresh ? '?refresh=1' : ''), { cache: 'no-store' });
+    cvDoc = await r.json();
+  } catch (e) {
+    document.getElementById('cvBody').innerHTML = `<div class="empty">取清单失败：${esc(e.message)}</div>`;
+    return;
+  }
+  cvRender();
+}
+
+function cvRow(title, sub, badge, ref, dim) {
+  return `<div class="td">
+      <div class="tx"><b>${esc(title)}</b>${sub ? `<div class="dt">${esc(sub)}</div>` : ''}</div>
+      ${badge || ''}
+      <button class="btn xs go" data-ref="${esc(ref)}" ${dim ? 'disabled' : ''}>换到这个</button>
+    </div>`;
+}
+
+function cvRender() {
+  if (!cvDoc) return;
+  const env = (state.envs || []).find(e => e.name === selected) || {};
+  const cur = (env.comfyui || '');
+  const loc = cvDoc.local || [], tags = cvDoc.tags || [];
+  const lset = new Set(loc.map(x => x.commit));
+  let html = '<div class="summary" style="margin:0 0 4px">本地已有快照 —— 换到这些是秒切，不下载</div>';
+  html += loc.map(x => {
+    const mine = cur && x.commit.startsWith(cur);
+    const users = (x.envs || []).filter(n => n !== selected);
+    const badge = mine ? '<span class="bdg pk">当前</span>'
+      : users.length ? `<span class="bdg use">${esc(users.join(' / '))} 也在用</span>` : '';
+    return cvRow(`${x.version ? 'v' + x.version : '未标版本'} · ${x.commit}`,
+      `${x.mb} MB · ${x.path}`, badge, x.commit, mine);
+  }).join('');
+  const fresh = tags.filter(t => !lset.has(t.sha.slice(0, 12))).slice(0, 12);
+  html += `<div class="summary" style="margin:14px 0 4px">远端 tag ${tags.length ? `（共 ${tags.length} 个，列最新 12 个）` : ''}${
+    cvDoc.tags_ok === false ? ' —— 远端没取到，下面是缓存：' + esc(cvDoc.tags_msg || '') : ''}</div>`;
+  html += fresh.length ? fresh.map(t =>
+    cvRow(t.tag, t.sha.slice(0, 12) + ' · 要下载源码（首次会建本地镜像）', '', t.tag, false)
+  ).join('') : '<div class="empty">远端没有比本地更新的版本了</div>';
+  document.getElementById('cvBody').innerHTML = html;
+  document.getElementById('cvBody').querySelectorAll('button.go').forEach(b => {
+    b.onclick = () => cvApply(b.dataset.ref);
+  });
+}
+
+async function cvApply(ref) {
+  const msg = document.getElementById('cvMsg');
+  if (!ref) { msg.textContent = '先给个版本'; return; }
+  msg.textContent = `正在换到 ${ref} … 本地没有这个快照时首次会建镜像，几秒钟到几分钟，别关页面`;
+  document.querySelectorAll('#cvBody button.go').forEach(b => { b.disabled = true; });
+  try {
+    const r = await fetch('/api/comfyver?name=' + encodeURIComponent(selected), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ref }),
+    });
+    const d = await r.json();
+    if (!d.ok) { msg.textContent = '换失败：' + (d.msg || '未知原因'); cvOpen(); return; }
+    msg.textContent = `已换到 ${d.tag || d.version || d.commit12}（${d.commit12}）· ${d.note}`;
+    load();
+  } catch (e) {
+    msg.textContent = '请求失败：' + e.message;
+  }
+  document.querySelectorAll('#cvBody button.go').forEach(b => { b.disabled = false; });
+}
+
+document.getElementById('btnCvClose').onclick = cvClose;
+document.getElementById('btnCvRefresh').onclick = () => cvOpen(true);
+document.getElementById('btnCvGo').onclick = () => cvApply(document.getElementById('cvRef').value.trim());
+
+// 换节点包版本：池里同一仓有几份 commit，就能只给这个环境换指向哪一份
+let pvNode = null;
+function pvClose() { document.getElementById('pvDlg').style.display = 'none'; }
+
+async function pvOpen(node) {
+  pvNode = node;
+  const dlg = document.getElementById('pvDlg');
+  const body = document.getElementById('pvBody');
+  const msg = document.getElementById('pvMsg');
+  document.getElementById('pvTitle').textContent = '换节点包版本 · ' + node;
+  msg.textContent = '';
+  dlg.style.display = 'block';
+  body.innerHTML = '<div class="empty" style="padding:6px 0">正在读池里的版本 …</div>';
+  let d;
+  try {
+    d = await (await fetch('/api/packver?repo=' + encodeURIComponent(node), { cache: 'no-store' })).json();
+  } catch (e) {
+    body.innerHTML = `<div class="empty" style="padding:6px 0">读取失败：${esc(e.message)}</div>`;
+    return;
+  }
+  if (!d.ok) { body.innerHTML = `<div class="empty" style="padding:6px 0">${esc(d.msg || '读取失败')}</div>`; return; }
+  const rows = d.versions || [];
+  if (!rows.length) { body.innerHTML = '<div class="empty" style="padding:6px 0">池里没有这个包的源码</div>'; return; }
+  const cur = rows.find(x => (x.envs || []).includes(selected));
+  body.innerHTML = `<table class="pt"><thead><tr>
+      <th>版本（commit）</th><th>提交时间</th><th>主题</th><th>体积</th><th>别处也在用</th><th>上游</th><th></th></tr></thead><tbody>
+    ${rows.map(x => `<tr>
+      <td class="mono">${esc(x.ver)}${x.has_git ? '' : ' <span class="bdg src">无 .git</span>'}</td>
+      <td class="mono">${esc(String(x.at || '').slice(0, 10))}</td>
+      <td style="max-width:330px">${esc(x.subject || '—')}</td>
+      <td class="mono">${x.size_mb} MB</td>
+      <td>${(() => {
+        const others = (x.envs || []).filter(n => n !== selected);
+        if (others.length) return esc(others.join('、'));
+        if ((x.envs || []).includes(selected)) return '<span style="color:var(--dy-text-dim)">只有这里</span>';
+        return '<span style="color:var(--dy-text-dim)">没人用</span>';
+      })()}</td>
+      <td>${x.has_git ? `<button class="btn xs pvu" data-ver="${esc(x.ver)}">查上游</button>` : '<span style="color:var(--dy-text-dim)">—</span>'}</td>
+      <td style="text-align:right">${cur && cur.ver === x.ver
+          ? '<span class="bdg pk">当前</span>'
+          : `<button class="btn xs pvg" data-ver="${esc(x.ver)}">换到这个</button>`}</td>
+    </tr>`).join('')}</tbody></table>`;
+  body.querySelectorAll('.pvu').forEach(b => { b.onclick = () => pvUpd(b); });
+  body.querySelectorAll('.pvg').forEach(b => { b.onclick = () => pvApply(b); });
+}
+
+// 查上游：只 git fetch 比数量，不自动拉、不改工作区
+async function pvUpd(btn) {
+  const msg = document.getElementById('pvMsg');
+  const ver = btn.dataset.ver;
+  btn.disabled = true;
+  btn.textContent = '查 …';
+  try {
+    const r = await (await fetch(`/api/packupd?repo=${encodeURIComponent(pvNode)}&ver=${encodeURIComponent(ver)}`, { cache: 'no-store' })).json();
+    if (!r.ok) { btn.textContent = '查不了'; msg.textContent = r.msg || '这份源码查不了上游'; return; }
+    btn.textContent = r.behind === 0 ? '已是最新' : `落后 ${r.behind} 个提交`;
+    msg.textContent = `上游 ${r.branch}：本地 ${ver}，远端 ${String(r.latest || '').slice(0, 10)}`;
+  } catch (e) {
+    btn.textContent = '查不了';
+    msg.textContent = '请求失败：' + e.message;
+  }
+}
+
+async function pvApply(btn) {
+  const msg = document.getElementById('pvMsg');
+  const ver = btn.dataset.ver;
+  btn.disabled = true;
+  msg.textContent = '正在换 …';
+  try {
+    const r = await (await fetch('/api/packpin?name=' + encodeURIComponent(selected), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ node: pvNode, ver })
+    })).json();
+    if (!r.ok) { msg.textContent = r.msg || '换失败'; btn.disabled = false; return; }
+    msg.textContent = `已换到 ${String(r.now || '').replace(/^.*[\\/]/, '')}${r.note ? ' · ' + r.note : ''}`;
+    loadNodes(true);
+    pvOpen(pvNode);
+  } catch (e) {
+    msg.textContent = '请求失败：' + e.message;
+    btn.disabled = false;
+  }
+}
+
+document.getElementById('btnPvClose').onclick = pvClose;
+
+
+// 回收空间：先列清单（只读），点「确认清理」才真删——都送回收站，不强删
+async function cvGcPlan() {
+  const box = document.getElementById('cvGcBox');
+  box.style.display = 'block';
+  box.innerHTML = '<div class="empty" style="padding:6px 0">正在算 …</div>';
+  let g;
+  try {
+    g = await (await fetch('/api/comfyver/gc', { cache: 'no-store' })).json();
+  } catch (e) {
+    box.innerHTML = `<div class="empty">算不出来：${esc(e.message)}</div>`;
+    return;
+  }
+  const total = (g.orphan_mb || 0) + (g.gitdir_mb || 0);
+  if (!total) {
+    box.innerHTML = '<div class="empty" style="padding:6px 0">没有可回收的：快照都在用，也都不带 .git。</div>';
+    return;
+  }
+  let html = `<div class="summary" style="margin:0 0 6px">共可回收 <b>${total.toFixed(0)} MB</b>，删的东西都会进回收站（清空回收站你自己决定）</div>`;
+  html += (g.orphan || []).map(x => `<div class="td"><span class="bdg warn">整份删</span>
+      <div class="tx"><b>${esc('v' + (x.version || '?') + ' · ' + x.commit)}</b>
+      <div class="dt">没有环境在用，${x.mb} MB · 以后要再摊回来，镜像里还有</div></div></div>`).join('');
+  html += (g.gitdir || []).map(x => `<div class="td"><span class="bdg">只删 .git</span>
+      <div class="tx"><b>${esc('v' + (x.version || '?') + ' · ' + x.commit)}</b>
+      <div class="dt">${x.mb} MB 的 .git 历史文件，删掉不影响启动（源码另有镜像）</div></div></div>`).join('');
+  html += `<div class="toolbar" style="padding:10px 0 0">
+      <button class="btn primary" id="btnCvGcGo">确认清理（${total.toFixed(0)} MB）</button>
+      <button class="btn" id="btnCvGcNo">算了</button></div>`;
+  box.innerHTML = html;
+  document.getElementById('btnCvGcNo').onclick = () => { box.style.display = 'none'; };
+  document.getElementById('btnCvGcGo').onclick = () => cvGcApply(box);
+}
+
+async function cvGcApply(box) {
+  box.innerHTML = '<div class="empty" style="padding:6px 0">正在清理（送回收站，大目录要十几秒）…</div>';
+  try {
+    const r = await fetch('/api/comfyver/gc', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ what: 'all' }),
+    });
+    const d = await r.json();
+    if (!d.ok && d.msg) { box.innerHTML = `<div class="empty">清理失败：${esc(d.msg)}</div>`; return; }
+    const bad = (d.failed || []).length;
+    box.innerHTML = `<div class="summary" style="margin:0">释放 <b>${d.freed_mb} MB</b>${bad ? `，${bad} 项没删成` : ''} · ${esc(d.note || '')}</div>`;
+    load();
+  } catch (e) {
+    box.innerHTML = `<div class="empty">请求失败：${esc(e.message)}</div>`;
+  }
+}
+document.getElementById('btnCvGc').onclick = cvGcPlan;
+
+// ---- 总览：只报盘上算得出来的事，每条待办带一个动作（不做二级页面） ----
+let ovw = null;
+
+const OVW_ACT = { check: '体检', packs: '看池子', assets: '看资产', deps: '依赖预览', comfyver: '看版本' };
+const OVW_TAG = { check_bad: '缺节点', check_old: '过期', never_check: '没体检',
+  pool_multi: '多版本', deps_gap: '依赖缺口', assets_gc: '可回收',
+  src_orphan: '空快照', src_git: '冗余 .git' };
+
+async function loadOverview() {
+  try {
+    const r = await fetch('/api/overview', { cache: 'no-store' });
+    ovw = await r.json();
+  } catch (e) {
+    document.getElementById('ovwSub').textContent = '收集失败：' + e.message;
+    return;
+  }
+  ovwRender();
+}
+
+function ovwGo(id) {
+  const t = document.getElementById(id);
+  if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function ovwRender() {
+  if (!ovw || !ovw.ok) return;
+  const c = ovw.counts || {}, sh = ovw.shared || {}, a = ovw.assets || {};
+  document.getElementById('ovwSub').textContent = c.warn
+    ? `${c.todo} 件待办，其中 ${c.warn} 件要动手`
+    : (c.todo ? `${c.todo} 件待办，都是能顺手处理的` : '没查出问题');
+  const kpi = [
+    ['环境', c.envs, c.running ? `${c.running} 个在跑` : '全部停着'],
+    ['引擎池', sh.engines, '只读共用，不复制'],
+    ['节点包池', sh.nodepacks, `源码快照 ${sh.sources}`],
+    ['资产实占', a.actual_gb ? a.actual_gb + ' GB' : '—',
+      a.reclaim_gb >= 1 ? `可回收 ${a.reclaim_gb} GB` : (a.logical_gb ? `逻辑 ${a.logical_gb} GB` : '未清点')],
+  ];
+  document.getElementById('ovwKpi').innerHTML = kpi.map(([k, v, s]) =>
+    `<div><div class="k">${k}</div><div class="v">${v ?? '—'}${s ? `<s>${esc(s)}</s>` : ''}</div></div>`
+  ).join('');
+
+  const box = document.getElementById('ovwTodo');
+  if (!(ovw.todo || []).length) {
+    box.innerHTML = '<div class="empty" style="padding:6px 0">环境都能正常跑，也没有可回收的重复字节。</div>';
+    return;
+  }
+  box.innerHTML = ovw.todo.map((t, i) => `
+    <div class="td">
+      <span class="bdg ${t.level === 'warn' ? 'warn' : ''}">${OVW_TAG[t.kind] || '待办'}</span>
+      <div class="tx"><b>${esc(t.text)}</b>${t.detail ? `<div class="dt">${esc(t.detail)}</div>` : ''}</div>
+      <button class="btn xs go" data-i="${i}">${OVW_ACT[(t.action || {}).type] || '去处理'}</button>
+    </div>`).join('');
+  box.querySelectorAll('button.go').forEach(b => {
+    b.onclick = () => {
+      const t = ovw.todo[+b.dataset.i], act = t.action || {};
+      if (act.env) { selected = act.env; render(); }
+      if (act.type === 'check') {
+        ovwGo('cardWf');
+        if (act.path) {
+          const inp = document.getElementById('wfPath');
+          if (inp) inp.value = act.path;
+          wfAnalyze({ path: act.path }).then(() => setTimeout(loadOverview, 800));
+        }
+      } else if (act.type === 'packs') ovwGo('cardPacks');
+      else if (act.type === 'assets') { ovwGo('cardAssets'); loadAssets(true); }
+      else if (act.type === 'deps') { ovwGo('cardOverview'); overlayRun('plan'); }
+      else if (act.type === 'comfyver') cvOpen();
+    };
+  });
+}
+
+async function load() {
+  try {
+    const r = await fetch('/api/state', { cache: 'no-store' });
+    state = await r.json();
+    document.getElementById('log').textContent = (state.farm_log || []).join('\n') || '暂无日志';
+    render();
+    loadOverview();
+  } catch (e) {
+    document.getElementById('log').textContent = '连不上 Farm 服务（8819）：' + e.message;
+  }
+}
+document.getElementById('btnOvRefresh').onclick = loadOverview;
+
+function act(kind) {
+  if (!selected) return;
+  const btn = document.getElementById(kind === 'start' ? 'btnStart' : 'btnStop');
+  btn.disabled = true;
+  document.getElementById('envHint').textContent =
+    kind === 'start' ? '已提交启动，就绪约 100–160 秒，页面每 5 秒刷新 …' : '正在停止 …';
+  fetch(`/api/${kind}?name=${encodeURIComponent(selected)}`, { method: 'POST' })
+    .then(r => r.json())
+    .then(d => { document.getElementById('envHint').textContent = d.msg || ''; })
+    .catch(e => { document.getElementById('envHint').textContent = '请求失败：' + e.message; })
+    .finally(() => setTimeout(load, 1200));
+}
+
+document.getElementById('btnStart').onclick = () => act('start');
+document.getElementById('btnStop').onclick = () => act('stop');
+document.getElementById('btnRefresh').onclick = load;
+
+// 依赖层：plan 只读算差异，build 真装（长任务，走 /api/job 轮询）
+async function overlayRun(mode) {
+  if (!selected) return;
+  const box = document.getElementById('ovl');
+  box.style.display = 'block';
+  box.dataset.for = selected;
+  box.textContent = (mode === 'plan' ? '正在算差异 …' : '正在装依赖，几百 MB 要几分钟，别关页面 …');
+  try {
+    const r = await fetch(`/api/overlay?name=${encodeURIComponent(selected)}&mode=${mode}`, { method: 'POST' });
+    const d = await r.json();
+    if (!d.ok) { box.textContent = d.msg || '提交失败'; return; }
+  } catch (e) { box.textContent = '请求失败：' + e.message; return; }
+  const t0 = Date.now();
+  while (Date.now() - t0 < 20 * 60 * 1000) {
+    await new Promise(s => setTimeout(s, 3000));
+    let job = {};
+    try { job = await (await fetch(`/api/job?name=${encodeURIComponent(selected)}`, { cache: 'no-store' })).json(); } catch (e) { continue; }
+    if (job.status === 'running') continue;
+    if (job.status === 'error') { box.textContent = '失败：' + (job.msg || ''); load(); return; }
+    if (job.kind && job.kind.startsWith('overlay')) {
+      const head = `来源包 ${job.source_count} 包 · 引擎 ${job.engine_count} 包 · 缺 ${job.missing} · 版本漂移 ${job.drift}`;
+      if (job.kind === 'overlay-plan') {
+        box.innerHTML = `<div class="summary">${head}</div>`
+          + (job.sample && job.sample.length ? '<div class="mono" style="font-size:12px;line-height:1.7">' + job.sample.join('<br>') + '</div>' : '');
+      } else {
+        box.innerHTML = `<div class="summary">${head}</div>`
+          + `<div>已装 ${job.installed} 个 · 从源包复制 ${job.copied} 个 · 未解决 ${(job.unresolved || []).length} 个 · 体积 ${job.size_gb} GB</div>`
+          + (job.unresolved && job.unresolved.length ? `<div class="mono" style="font-size:12px">${job.unresolved.join('<br>')}</div>` : '');
+      }
+      load();
+      return;
+    }
+    return;  // 别的任务占了 job 槽位就停手，不抢
+  }
+  box.textContent = '等太久了，去环境目录的 state\\overlay.log 看进度';
+}
+document.getElementById('btnOvPlan').onclick = () => overlayRun('plan');
+document.getElementById('btnOvBuild').onclick = () => overlayRun('build');
+
+document.getElementById('btnPre').onclick = async () => {
+  if (!selected) return;
+  const box = document.getElementById('preflight');
+  box.style.display = 'block';
+  box.innerHTML = '<div class="summary">正在预检 ' + selected + ' …</div>';
+  try {
+    const r = await fetch('/api/preflight?name=' + encodeURIComponent(selected), { cache: 'no-store' });
+    const d = await r.json();
+    if (!d.rows) { box.innerHTML = '<div class="summary">' + (d.msg || '预检失败') + '</div>'; return; }
+    const mark = l => l === 'block' ? 'x' : (l === 'warn' ? '!' : '·');
+    box.dataset.for = selected;
+    box.innerHTML = `<div class="summary">${selected}：${d.ok} 项通过 · ${d.warn} 项提醒 · ${d.block} 项阻断</div>`
+      + d.rows.map(r =>
+        `<div class="pf-row ${r.level}"><span class="mk">${mark(r.level)}</span>`
+        + `<span class="it">${r.item}</span><span class="dt">${r.detail}</span></div>`).join('');
+  } catch (e) {
+    box.innerHTML = '<div class="summary">预检请求失败：' + e.message + '</div>';
+  }
+};
+
+// ---- 新建环境向导 ----
+const dlg = document.getElementById('dlg');
+const jobMsg = document.getElementById('jobMsg');
+const jobRows = document.getElementById('jobRows');
+const pickList = document.getElementById('pickList');
+const discMsg = document.getElementById('discMsg');
+let jobTimer = null;
+let picks = [];
+let pickIdx = -1;
+
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g,
+  c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function rowsHtml(rows) {
+  const mark = l => l === 'block' ? 'x' : (l === 'warn' ? '!' : '·');
+  return rows.map(r =>
+    `<div class="pf-row ${r.level}"><span class="mk">${mark(r.level)}</span>`
+    + `<span class="it">${esc(r.item)}</span><span class="dt">${esc(r.detail)}</span></div>`).join('');
+}
+
+// 目录名 -> 环境名建议：去掉整合包常见前缀，别让用户每次手打
+function suggestName(n) {
+  // 源码快照目录名是 commit 哈希，直接当环境名没意义
+  if (/^[0-9a-f]{7,12}$/i.test(n)) return '源码-' + n.slice(0, 7);
+  return n.replace(/^ComfyUI[-_ ]*/i, '').replace(/^Comfy工作流[-_ ]*/i, '').trim() || n;
+}
+
+function pickHtml(it, i) {
+  const isSrc = it.kind === 'source';
+  const badge = isSrc
+    ? '<span class="bdg src">只有源码 · 空白新建</span>'
+    : '<span class="bdg pk">可整包导入</span>';
+  const used = (it.used_by || []).length
+    ? `<span class="bdg use">已被 ${esc(it.used_by.join('、'))} 使用</span>` : '';
+  const meta = [
+    it.comfy_version ? `ComfyUI ${esc(it.comfy_version)}` : '',
+    it.commit ? esc(it.commit) : '',
+    it.python ? `py${esc(it.python)}` : '无内置 python',
+    `${it.nodes} 节点`,
+    `模型 ${it.models_gb} GB${it.models_partial ? '（估算）' : ''}`,
+    it.launcher ? esc(it.launcher) : '',
+    it.mtime ? `改于 ${esc(it.mtime)}` : '',
+  ].filter(Boolean).map(t => `<span>${t}</span>`).join('');
+  return `<div class="pick${i === pickIdx ? ' on' : ''}" data-i="${i}" title="${esc(it.root)}">`
+    + `<div class="r1"><span class="nm">${esc(it.name)}</span>${badge}${used}</div>`
+    + `<div class="pth">${esc(it.root)}</div>`
+    + `<div class="mt">${meta}</div></div>`;
+}
+
+let enginesLoaded = false;
+async function loadEngines() {
+  if (enginesLoaded) return;
+  try {
+    const d = await (await fetch('/api/engines', { cache: 'no-store' })).json();
+    const sel = document.getElementById('engSel');
+    sel.innerHTML = (d.items || []).map(e =>
+      `<option value="${esc(e.id)}">${esc(e.id)} · py${esc(e.python || '?')} · ${esc(e.torch || '?')}${e.borrowed ? '（借用）' : '（自建）'}${e.exe_ok ? '' : ' ⚠ 无 python'}</option>`
+    ).join('') || '<option value="">引擎池是空的，先去建一台</option>';
+    // 默认选「自建」引擎：借用型引擎是别的整合包的 python，环境寿命被那个包绑住
+    const own = (d.items || []).find(e => !e.borrowed && e.exe_ok);
+    if (own) sel.value = own.id;
+    enginesLoaded = true;
+  } catch (e) { /* 留空，选中源码时用户会看到空下拉 */ }
+}
+
+function showEngine(on) {
+  document.getElementById('dtEngine').style.display = on ? '' : 'none';
+  document.getElementById('ddEngine').style.display = on ? '' : 'none';
+  if (on) loadEngines();
+}
+
+function renderPicks() {
+  if (!picks.length) { pickList.innerHTML = '<div class="summary" style="margin:0">没扫到 ComfyUI 包。换个更靠上的目录，或确认包里有 ComfyUI\\main.py。</div>'; return; }
+  pickList.innerHTML = picks.map(pickHtml).join('');
+  pickList.querySelectorAll('.pick').forEach(el => {
+    el.onclick = () => {
+      pickIdx = Number(el.dataset.i);
+      const it = picks[pickIdx];
+      document.getElementById('pkg').value = it.root;
+      const nm = document.getElementById('envName');
+      if (!nm.value.trim()) nm.value = suggestName(it.name);
+      showEngine(it.kind === 'source');
+      renderPicks();
+    };
+  });
+}
+
+async function discover() {
+  const root = (document.getElementById('scanRoot').value || '').trim();
+  discMsg.textContent = '扫描中 …';
+  pickList.innerHTML = '';
+  try {
+    const q = root ? ('?root=' + encodeURIComponent(root)) : '';
+    const d = await (await fetch('/api/discover' + q, { cache: 'no-store' })).json();
+    if (!d.ok) { discMsg.textContent = d.msg || '扫描失败'; return; }
+    picks = d.items || [];
+    pickIdx = -1;
+    document.getElementById('scanRoot').value = d.root;
+    discMsg.textContent = `${picks.length} 个包 · ${d.took}s · 根 ${d.root}${d.truncated ? '（超上限截断）' : ''}`;
+    renderPicks();
+  } catch (e) {
+    discMsg.textContent = '扫描失败：' + e.message;
+  }
+}
+
+function pollJob(name, onDone) {
+  clearInterval(jobTimer);
+  const t0 = Date.now();
+  jobTimer = setInterval(async () => {
+    const sec = Math.round((Date.now() - t0) / 1000);
+    try {
+      const d = await (await fetch('/api/job?name=' + encodeURIComponent(name), { cache: 'no-store' })).json();
+      if (d.status === 'running') {
+        // 扫描大包要一两分钟（要逐个数模型文件），只说「正在扫描」会让人以为卡死
+        jobMsg.textContent = (d.kind === 'propose' ? '正在扫描' : '正在物化') + ` … 已 ${sec}s`;
+        return;
+      }
+      clearInterval(jobTimer);
+      if (d.status === 'error') { jobMsg.textContent = '失败：' + (d.msg || '未知错误'); return; }
+      if (d.status === 'done') {
+        if (d.kind === 'propose' || d.kind === 'create') {
+          jobMsg.textContent = `清单已生成：引擎 ${d.engine} · 端口 ${d.port} · ${d.rows.filter(r => r.level === 'block').length} 项阻断`;
+          jobRows.innerHTML = rowsHtml(d.rows || []);
+          document.getElementById('btnMat').disabled = false;
+        } else {
+          jobMsg.textContent = '物化完成，已刷新环境列表';
+          jobRows.innerHTML = (d.report || []).slice(-12).map(x => `<div class="pf-row ok"><span class="mk">·</span><span class="dt">${esc(x)}</span></div>`).join('');
+          selected = name;
+          load();
+          setTimeout(() => { dlg.style.display = 'none'; }, 1200);
+        }
+        onDone && onDone(d);
+      }
+    } catch (e) { clearInterval(jobTimer); jobMsg.textContent = '状态查询失败：' + e.message; }
+  }, 1500);
+}
+
+document.getElementById('btnNew').onclick = () => {
+  dlg.style.display = 'block';
+  jobMsg.textContent = '';
+  jobRows.innerHTML = '';
+  document.getElementById('btnMat').disabled = true;
+  if (!picks.length) discover();   // 进来先把包列出来，别让人对着空路径框发呆
+};
+document.getElementById('btnDlgClose').onclick = () => { dlg.style.display = 'none'; clearInterval(jobTimer); };
+document.getElementById('btnDiscover').onclick = discover;
+document.getElementById('scanRoot').addEventListener('keydown', e => { if (e.key === 'Enter') discover(); });
+
+document.getElementById('btnScan').onclick = async () => {
+  const pkg = document.getElementById('pkg').value.trim();
+  const name = document.getElementById('envName').value.trim();
+  if (!pkg || !name) { jobMsg.textContent = '来源包和环境名都要填'; return; }
+  // 只有源码的包走「空白新建」：引擎由用户点名，不从源码里猜运行时
+  const isSrc = pickIdx >= 0 && picks[pickIdx] && picks[pickIdx].kind === 'source';
+  if (isSrc) {
+    const engine = document.getElementById('engSel').value;
+    if (!engine) { jobMsg.textContent = '引擎池是空的：先建一台引擎，或改选一个自带 python 的整合包'; return; }
+    const r = await fetch(`/api/create?name=${encodeURIComponent(name)}&source=${encodeURIComponent(pkg)}&engine=${encodeURIComponent(engine)}`, { method: 'POST' });
+    const d = await r.json();
+    jobMsg.textContent = d.msg || '';
+    if (d.ok) pollJob(name);
+    return;
+  }
+  const r = await fetch(`/api/propose?name=${encodeURIComponent(name)}&package=${encodeURIComponent(pkg)}`, { method: 'POST' });
+  const d = await r.json();
+  jobMsg.textContent = d.msg || '';
+  if (d.ok) pollJob(name);
+};
+
+document.getElementById('btnMat').onclick = async () => {
+  const pkg = document.getElementById('pkg').value.trim();
+  const name = document.getElementById('envName').value.trim();
+  const r = await fetch(`/api/materialize?name=${encodeURIComponent(name)}&package=${encodeURIComponent(pkg)}`, { method: 'POST' });
+  const d = await r.json();
+  jobMsg.textContent = d.msg || '';
+  if (d.ok) pollJob(name);
+};
+
+// ---- 启动参数面板 ----
+// 真源是 laTokens（参数 token 列表）。表单控件读写它，原始参数框也读写它。
+let la = null;        // /api/launchargs 的结果（该版本的开关清单）
+let laTokens = [];    // 当前参数
+let laFor = null;     // la 属于哪个环境，防止把 A 的开关看成 B 的
+
+const laEl = id => document.getElementById(id);
+
+function tokenState(flag) {
+  const i = laTokens.indexOf(flag);
+  if (i < 0) return { on: false, value: '' };
+  const next = laTokens[i + 1];
+  const value = next !== undefined && !next.startsWith('-') ? next : '';
+  return { on: true, value };
+}
+
+function setSwitch(flag, on) {
+  const i = laTokens.indexOf(flag);
+  if (on && i < 0) laTokens.push(flag);
+  if (!on && i >= 0) laTokens.splice(i, 1);
+}
+
+function setValue(flag, value) {
+  const i = laTokens.indexOf(flag);
+  if (i >= 0) {
+    const hasVal = laTokens[i + 1] !== undefined && !laTokens[i + 1].startsWith('-');
+    if (hasVal) laTokens.splice(i, 2); else laTokens.splice(i, 1);
+  }
+  if (value !== '') { laTokens.push(flag); laTokens.push(value); }
+}
+
+function syncRaw() {
+  laEl('launchRaw').value = laTokens.join(' ');
+}
+
+function renderArg(f) {
+  if (f.reserved) {
+    return `<div class="la-row resv"><span class="fl">${f.flag}</span>`
+      + `<span class="bd">由 Farm 接管（路径/端口/数据库），不在界面里改<span class="hint">${f.help || ''}</span></span></div>`;
+  }
+  const st = tokenState(f.flag);
+  const title = f.label || f.flag;
+  const help = f.label ? `${f.flag} · ${f.help || ''}` : (f.help || '');
+  let ctrl = '';
+  if (f.kind === 'switch') {
+    ctrl = `<label><input type="checkbox" data-flag="${f.flag}" ${st.on ? 'checked' : ''}> ${title}</label>`;
+  } else if (f.choices && f.choices.length) {
+    ctrl = `<span>${title} </span><select data-flag="${f.flag}">`
+      + `<option value=""${st.value === '' ? ' selected' : ''}>（用默认）</option>`
+      + f.choices.map(c => `<option value="${c}"${st.value === c ? ' selected' : ''}>${c}</option>`).join('')
+      + `</select>`;
+  } else {
+    const t = (f.type === 'int' || f.type === 'float') ? 'number' : 'text';
+    const step = f.type === 'float' ? ' step="0.1"' : '';
+    ctrl = `<span>${title} </span><input type="${t}"${step} data-flag="${f.flag}" value="${st.value}" placeholder="${f.default ?? ''}">`;
+  }
+  return `<div class="la-row"><span class="fl">${f.flag}</span><span class="bd">${ctrl}`
+    + (help ? `<span class="hint">${help}</span>` : '') + `</span></div>`;
+}
+
+function buildLaunchForm() {
+  const box = laEl('launchForm');
+  const pre = laEl('launchPresets');
+  laEl('btnLaunchSave').disabled = !la;
+  laEl('btnLaunchReload').disabled = !la;
+  if (!la) { box.textContent = '—'; pre.style.display = 'none'; return; }
+  if (!la.has_cli_args) {
+    box.textContent = '这个环境还没物化，或该版本 ComfyUI 里没有 comfy\\cli_args.py —— 列不出开关。可以直接在下面「原始参数」里手写。';
+    laEl('launchRaw').value = (la.current.args || []).join(' ');
+    laEl('launchEnv').value = Object.entries(la.current.env || {}).map(([k, v]) => `${k}=${v}`).join('\n');
+    pre.style.display = 'none';
+    return;
+  }
+  laEl('launchSrc').textContent = `开关来自 ${la.source}\\comfy\\cli_args.py（该 commit 真正认的参数），灰色项由 Farm 接管。`;
+  const groups = {};
+  la.flags.forEach(f => { (groups[f.group] || (groups[f.group] = [])).push(f); });
+  box.innerHTML = la.groups.filter(g => groups[g]).map((g, idx) =>
+    `<details class="la-group" ${idx === 0 ? 'open' : ''}><summary>${g} · ${groups[g].length} 项</summary>`
+    + groups[g].map(renderArg).join('') + '</details>').join('');
+  pre.style.display = '';
+  pre.innerHTML = '<span class="summary" style="margin:0 8px 0 0;align-self:center">预设</span>'
+    + la.presets.map(p => `<button class="btn la-preset" data-preset="${p.id}">${p.name}</button>`).join('');
+  pre.querySelectorAll('[data-preset]').forEach(b => {
+    b.onclick = () => applyPreset(la.presets.find(x => x.id === b.dataset.preset));
+  });
+  syncRaw();
+  laEl('launchEnv').value = Object.entries(la.current.env || {}).map(([k, v]) => `${k}=${v}`).join('\n');
+}
+
+function applyPreset(p) {
+  const known = new Set(la.flags.filter(f => !f.reserved).map(f => f.flag));
+  laTokens = [];
+  for (let i = 0; i < p.args.length; i++) {
+    const a = p.args[i];
+    if (!known.has(a)) continue;                 // 这个版本没这个开关就跳过，不硬塞
+    const f = la.flags.find(x => x.flag === a);
+    laTokens.push(a);
+    const nxt = p.args[i + 1];
+    if (f.kind === 'value' && nxt !== undefined && !nxt.startsWith('-')) { laTokens.push(nxt); i++; }
+  }
+  buildLaunchForm();
+  laEl('launchMsg').textContent = `已套用「${p.name}」，记得点保存`;
+}
+
+async function loadLaunch(force) {
+  if (!selected) return;
+  if (!force && laFor === selected) return;
+  laFor = selected;
+  laEl('launchForm').textContent = '读取中 …';
+  try {
+    const d = await (await fetch('/api/launchargs?name=' + encodeURIComponent(selected), { cache: 'no-store' })).json();
+    la = d.ok === false ? null : d;
+    laTokens = ((d.current && d.current.args) || []).slice();
+  } catch (e) {
+    la = null;
+    laEl('launchForm').textContent = '读取失败：' + e.message;
+    return;
+  }
+  buildLaunchForm();
+}
+
+// 表单改了就改 token；原始参数框改了（失焦）就以文本为准重建
+laEl('launchForm').addEventListener('change', ev => {
+  const el = ev.target;
+  const flag = el.dataset.flag;
+  if (!flag || !la) return;
+  const f = la.flags.find(x => x.flag === flag);
+  if (!f) return;
+  if (f.kind === 'switch') setSwitch(flag, el.checked);
+  else setValue(flag, el.value.trim());
+  syncRaw();
+});
+
+laEl('launchRaw').addEventListener('change', () => {
+  laTokens = parseTokens(laEl('launchRaw').value);
+  if (la) buildLaunchForm();
+});
+
+function parseTokens(s) {
+  const out = [];
+  let cur = '';
+  let q = null;
+  for (const ch of s.trim()) {
+    if (q) { if (ch === q) q = null; else cur += ch; }
+    else if (ch === '"' || ch === "'") q = ch;
+    else if (/\s/.test(ch)) { if (cur) { out.push(cur); cur = ''; } }
+    else cur += ch;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+laEl('btnLaunchSave').onclick = async () => {
+  if (!selected) return;
+  const args = parseTokens(laEl('launchRaw').value);
+  const env = {};
+  laEl('launchEnv').value.split(/\r?\n/).forEach(line => {
+    const i = line.indexOf('=');
+    if (i > 0) env[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+  });
+  laEl('launchMsg').textContent = '保存中 …';
+  try {
+    const r = await fetch('/api/launchargs?name=' + encodeURIComponent(selected), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ args, env }),
+    });
+    const d = await r.json();
+    laEl('launchMsg').textContent = d.msg || (d.ok ? '已保存' : '保存失败');
+    if (d.ok) { laTokens = args.slice(); if (la) { la.current = { args, env }; buildLaunchForm(); } }
+  } catch (e) {
+    laEl('launchMsg').textContent = '保存失败：' + e.message;
+  }
+};
+
+laEl('btnLaunchReload').onclick = () => loadLaunch(true);
+
+load();
+setInterval(load, 5000);
+
+// 深链接：?pre=1 打开即预检（也给无头截图用）
+if (new URLSearchParams(location.search).get('pre') === '1') {
+  setTimeout(() => document.getElementById('btnPre').click(), 900);
+}
+
+// 深链接：?env=<环境名> 直接选中某个环境（截图/排障时省得手点）
+const wantEnv = new URLSearchParams(location.search).get('env');
+if (wantEnv) {
+  setTimeout(() => {
+    if (state.envs.some(e => e.name === wantEnv)) { selected = wantEnv; render(); }
+  }, 1200);
+}
+
+// 深链接：?nolog=1 藏掉底部日志条（截图/排障时它常挡住卡片下沿）
+if (new URLSearchParams(location.search).get('nolog') === '1') {
+  const lg = document.getElementById('log');
+  if (lg) lg.style.display = 'none';
+}
+
+// 深链接：?cv=1 打开「换 ComfyUI 版本」弹层（截图/排障用）；&gc=1 顺带摊开回收清单
+if (new URLSearchParams(location.search).get('cv') === '1') {
+  setTimeout(() => {
+    cvOpen().then(() => {
+      if (new URLSearchParams(location.search).get('gc') === '1') cvGcPlan();
+    });
+  }, 1600);
+}
+
+// 深链接：?wf=<工作流文件路径> 直接分析（截图/排障用）；&plan=1 顺带弹「装缺失包」预演
+const wfWant = new URLSearchParams(location.search).get('wf');
+const wfPlanWant = new URLSearchParams(location.search).get('plan') === '1';
+if (wfWant) {
+  setTimeout(() => {
+    if (!selected) return;
+    document.getElementById('wfPath').value = wfWant;
+    wfAnalyze({ path: wfWant }).then(() => {
+      if (wfPlanWant) setTimeout(() => wfPlan(), 400);
+    });
+  }, 2600);
+}
+
+// 深链接：?nd=<节点名> 直接弹「装依赖」（配合 &env=，也给无头截图用）
+const ndWant = new URLSearchParams(location.search).get('nd');
+if (ndWant) {
+  setTimeout(() => {
+    if (selected) openNd(ndWant);
+  }, 2200);
+}
+
+// 深链接：?pv=<节点包名> 直接弹「换节点包版本」（配合 &env=，也给无头截图用）
+const pvWant = new URLSearchParams(location.search).get('pv');
+if (pvWant) {
+  setTimeout(() => {
+    if (selected) pvOpen(pvWant);
+  }, 2200);
+}
+
+// 深链接：?new=1 打开即弹「新建环境」向导（无头截图也靠它）；&root= 预填扫描根，&pick=N 自动选中第 N 个
+const newParams = new URLSearchParams(location.search);
+if (newParams.get('new') === '1') {
+  setTimeout(() => {
+    const r = newParams.get('root');
+    if (r) document.getElementById('scanRoot').value = r;
+    document.getElementById('btnNew').click();
+    const pick = newParams.get('pick');
+    if (pick !== null) {
+      setTimeout(() => {
+        const el = document.querySelector(`.pick[data-i="${pick}"]`);
+        if (el) el.click();
+      }, 2600);
+    }
+  }, 600);
+}
+</script>
+</body>
+</html>

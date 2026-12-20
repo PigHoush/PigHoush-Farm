@@ -1,0 +1,39 @@
+# PigHoush Farm / 农场 · 单目录形态：仓库根 = 工具根，数据目录都在根下
+# 体积与密钥闸门：先于 git add 生效
+# —— 运行数据（整包拷走时随目录走，但不进 git）——
+engines/
+sources/
+nodepacks/
+profiles/
+assets/
+services/
+cache/
+logs/
+_download/
+_upgrade_*
+tools/bin/
+# —— 二进制与产物 ——
+*.safetensors
+*.gguf
+*.onnx
+*.pt
+*.pth
+*.ckpt
+*.bin
+*.mp4
+*.mkv
+*.mov
+*.wav
+*.mp3
+*.flac
+*.zip
+*.7z
+*.log
+*.bak*
+_backup_*/
+__pycache__/
+*.pyc
+.venv/
+node_modules/
+.DS_Store
+Thumbs.db

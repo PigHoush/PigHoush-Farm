@@ -1,0 +1,100 @@
+# PigHoush Farm · 农场
+
+> ComfyUI 多环境管理器 + 启动器。一个环境＝一张清单（profile.toml），目录由本工具按清单物化。
+> 产品名读作 `PigHoush Farm`，副标题固定为「ComfyUI 多环境农场」——「farm」在同行里另有 render farm（分布式渲染集群）的含义，副标题要把这个歧义当场掐掉。
+> **单目录形态**：`D:\PigHoushFarm\` 这一个文件夹就是全部——`app\ web\ tools\` 是程序，`engines\ sources\ nodepacks\ profiles\ assets\` 是运行数据，整包拷到别的盘/别的机器，跑一次 `relink` 就能用（见「可搬运」）。目录名不带空格，显示名带空格，避免 bat 与子进程的引号坑。
+
+## 现状 v0.11.7
+
+一条链已经闭合：**扫盘发现 → 建环境（物化）→ 起停与启动参数 → 节点开关 → 单节点装依赖 → 资产账 → 工作流体检 → 装缺失节点包 → 整包搬走再重挂**。ComfyUI 版本不再是「包里有什么就用什么」：本地养一份 bare 镜像（25 MB），要哪个 tag 就从镜像摊一份源码快照（51 MB，不带 .git），换版本＝改指针，0.1 秒；空快照与老 `.git` 一键送回收站（实测 620 MB → 209 MB）。节点包也一样：同一个仓在池里可能躺着几个 commit，环境节点列表里点「换版本」就换指向（同步改账本），旁边「查上游」只 `git fetch` 数差几次提交，不自动拉。主页最上方是「总览」：一行 KPI（环境 / 引擎池 / 节点包池 / 资产实占）+ 待办列表，每条带一个能直接办掉的按钮。
+
+- 环境：每环境一张 `profile.toml`；源码按 `sources\wt\<commit12>` 共享、节点包按 `nodepacks\<仓>\<commit12>` 共享、模型只在 `extra_model_paths.yaml` 里指过去。环境之间的差异只剩「链接组合 + 自己的 user/deps 状态」。
+- 引擎池：uv 自建 `py312/py313 + torch`，可借用既有整合包的 python（junction）。启动参数不硬编码——从该版本 ComfyUI 的 `comfy\cli_args.py` 用 AST 读出来生成表单。
+- 节点包：体检报缺 → 按工作流里的 `cnr_id`/`aux_id` 认来源 → 池子里有就复用、没有就 `git clone --depth 1` → junction 进环境并登记 → 调 nodedeps 装它自己的依赖（带引擎 constraints，torch 一律挡）。
+- 资产：模型按路径记引用、按首尾块指纹去重；`hardlink` 摊平后可回收多少一目了然。
+
+已做但还没接界面：库内摊平只接了只读预览（本机库已成全硬链，可省 0）、跨卷入库与库迁移改 yaml。**未做**：没 `.git` 的节点包版本（池里 11/68）无法对上游——只能重新 clone 一份入池；clone 队列重试；H3 真启动端到端验收。
+
+## 版本变更
+
+- v0.1.2 定名 `PigHoush Farm`，根目录 `PigHoushDockyard` → `PigHoushFarm`，补 `subtitle` 字段。
+- v0.1.1 归入家族命名，换用家族图标（`web\static\brand\`，深浅两版），状态点补 `inline-block`。
+- v0.1.0 骨架：config / 概念表 / 品牌壳 / 日志。
+
+## 铁律
+
+1. 改前备份（`.bak-<日期>`），只在副本上试。
+2. 端口只写 `config.json`；bat 不硬编码。
+3. 动手前先查进程与端口（`nvidia-smi`、监听端口、渲染子进程），有活在跑先报告。
+4. 清理走回收站，不强删。
+5. 路径只存 token，读时展开；失效路径回退并明确提示。
+6. `.gitignore` 先于 `git add`；推送前先问。
+
+## 目录
+
+```
+D:\PigHoushFarm\            ← 整个文件夹拷走即用
+├─ app\ web\ tools\ docs\   程序（进 git）
+├─ tools\bin\uv.exe         自带的 uv（不进 git，拷目录时跟着走）
+├─ config.json              端口与路径，路径一律 token
+├─ 启动Farm.bat / Farm控制台.bat
+└─ engines\ sources\ nodepacks\ profiles\ assets\ services\ cache\ logs\   运行数据（不进 git）
+```
+
+`config.json` 的 `data_root` 写 `"<ROOT>"` 就是单目录形态；想把这堆大体积数据放别的盘，改成 `"D:/PigHoushFarmData"` 即成分离形态——两种形态代码完全一样，只是 token 展开到哪儿。
+
+## 预览
+
+`web\index.html` 可直接双击打开（纯静态壳，数据要服务在跑才有）；无头截图按版本存在 `docs\_preview_<版本>.png`，最新一张是 `_preview_0.11.7.png`（换节点包版本弹层：同仓各 commit 的时间/主题/体积/别处也在用/查上游）。
+
+## 两个入口（双击即可）
+
+| 文件 | 干什么 |
+|---|---|
+| `启动Farm.bat` | 一键：后台起服务 → 打开界面 → 打印状态，然后关掉窗口 |
+| `Farm控制台.bat` | 菜单：启动并开界面 / 只启动 / 打开界面 / 看状态 / 停止 / 翻日志尾部 / 重挂链接（搬目录后） / 退出 |
+
+两个都用 `pwsh` 跑 `tools\` 里的脚本，端口从 `config.json` 读，bat 不写死任何端口。控制台只做启停与查看，**不改配置、不删文件**；要改端口请改 `config.json`。
+
+## 管理界面（8819）
+
+也可以用任意 3.12+ 解释器直接跑 `python app\serve.py`。解释器优先取 `config.json` 的 `runtime.python`，没配就探 `engines\*\python\python.exe`。
+
+界面做四件事：看环境（引擎 / ComfyUI / 端口 / 节点分布 / 模型引用量）、看日志尾、起停（启动前先查显存，忙就拒绝并说明原因）、以及工作流相关的一组操作（体检 / 装缺失包 / 节点开关 / 单节点装依赖 / 启动参数）。
+
+**装缺失包认的是「这一版注册得出这个节点」，不是「仓名对得上」**：预演会分三种——复用池内、池内版本不够、要 clone；池内版本不够时真装会去上游取最新、扫过再决定换不换，换完把 junction 摘了重挂并同步 `state\materialize.json`。环境里若是自己的私有副本（真实目录），一律不覆盖。
+
+## 可搬运（v0.11.0）
+
+**能带走的**：程序、引擎（uv 自建的那几台）、源码快照、节点包池、环境清单与状态、`tools\bin\uv.exe`、`config.json`。
+
+**不能带走的**：NTFS junction 里存的绝对路径（迁完要重挂）、以及本来就指在别处的字节（G 盘整合包里的模型、`D:\ComfyModels` 资产库）——这些要一起拷，或者在新位置改 `extra_model_paths.yaml` / `assets.library`。
+
+搬迁三步：
+
+1. 停 Farm，整个 `PigHoushFarm` 文件夹拷到新位置（同盘可剪切）。**`cache\` 可以不拷**（本机 43.3 GB / 36.8 万文件，全是 uv 下载缓存与 torch 轮子，新机重下即可）：不拷就是 33 GB，拷全 76 GB。
+2. 双击 `Farm控制台.bat` → 选 `7 重挂链接`（等价于 `python app\cli.py relink`）。
+3. 起服务看状态。断链没重挂上的会在输出里点名：`external python 不在盘上` / `节点池里找不到同名包`。
+
+`relink` 判的是盘上事实：链接能不能真的解析到 `python.exe` / `__init__.py`，不看记录里写了什么；重挂成功后顺手把 `materialize.json` 里的老绝对路径改成新路径。
+
+## 命令
+
+用任意一个 3.12+ 解释器跑（本机 PATH 无 python，实验时借的是被扫包的 `python\python.exe`）：
+
+```
+python app\cli.py scan        --package "<来源包>" [--json <输出文件>]
+python app\cli.py propose     --package "<来源包>" --name <环境名>
+python app\cli.py materialize --name <环境名> --package "<来源包>"
+python app\cli.py start       --name <环境名>
+python app\cli.py status      --name <环境名>
+python app\cli.py stop        --name <环境名>
+python app\cli.py dedupe      --name <环境名>          # 或 --package "<来源包>"，只读侦察
+python app\cli.py linkpool    --name <环境名>          # 预览入库；加 --apply 执行，--undo 撤销
+python app\cli.py list
+python app\cli.py relink      # 整包搬到别的盘/机器后，重挂 junction（判盘上事实）
+```
+
+**大包加 `--fast`**：`propose` / `materialize` 默认会统计每个节点与 `python\Lib\site-packages` 的体积，24 万文件的包要多等几分钟；`--fast` 跳过这些 MB 数（判定共享/私有的字段一个不少）。实测同一个 179 GB 的包：默认 3 分钟还没出清单，`--fast` 28.7 秒。
+
+`materialize` 需要 `--package`：源码快照与模型库位置都从来源包取，所以重挂链接的前提是来源包还在。这也是「借引擎」阶段的临时形态——引擎一旦用 uv 自建，模型仍可只读指向任意盘位。
