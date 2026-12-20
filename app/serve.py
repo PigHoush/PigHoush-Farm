@@ -699,7 +699,7 @@ class Handler(BaseHTTPRequestHandler):
                         "lib": dlq.lib_info(cfg)})
         elif u.path == "/api/lib/intake":
             # 只读规划：把各来源包 models 里的模型收进中央库要复制多少、能硬链接多少。
-            # 绝不写盘——真正入库要用户按了才动，这里只是把账摊开。
+            # 真入库走 POST（在同一路径，见 do_POST）——这里一个字节都不写。
             try:
                 self._json(libintake.plan(cfg, dirs))
             except Exception as exc:  # noqa: BLE001
@@ -755,7 +755,8 @@ class Handler(BaseHTTPRequestHandler):
         dirs = paths.ensure_dirs(cfg)
         ENGINE_PATHS = ("/api/engine/build", "/api/engine/remove", "/api/engine/staging")
         GLOBAL_PATHS = ("/api/comfyver/gc", "/api/packqueue/ctl", "/api/download",
-                        "/api/downloads/ctl", "/api/repo/enqueue", "/api/relib")  # 不属于某个环境的全局动作
+                        "/api/downloads/ctl", "/api/repo/enqueue", "/api/relib",
+                        "/api/lib/intake")  # 不属于某个环境的全局动作（入库规划/入库是跨环境的）
         if not name and u.path not in GLOBAL_PATHS and u.path not in ENGINE_PATHS:  # gc/引擎池/队列控制是全局的
             self._json({"ok": False, "msg": "缺 name"}, 400)
             return
@@ -800,6 +801,29 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._json({"ok": True, "done": cleaned,
                         "msg": "清掉了 " + ("、".join(cleaned) if cleaned else "没有半截目录")})
+            return
+
+        if u.path == "/api/lib/intake":
+            # 真入库：把规划里的条目搬进中央库（同一路径的 POST，GET 是只读规划）。
+            # 单次有上限（20 个 / 20 GB）——这是同步请求，不许挂一小时。
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads((self.rfile.read(length) or b"{}").decode("utf-8"))
+            except ValueError:
+                self._json({"ok": False, "msg": "请求体不是合法 JSON"}, 400)
+                return
+            try:
+                res = libintake.apply(cfg, dirs,
+                                      smallest=int(body.get("smallest") or 0),
+                                      max_bytes=int(body.get("max_bytes") or 0),
+                                      picks=body.get("picks") or None)
+            except ValueError as exc:
+                self._json({"ok": False, "msg": str(exc)}, 400)
+                return
+            except Exception as exc:  # noqa: BLE001
+                self._json({"ok": False, "msg": f"入库失败：{type(exc).__name__} {exc}"}, 500)
+                return
+            self._json(res)
             return
 
         if u.path == "/api/envengine":

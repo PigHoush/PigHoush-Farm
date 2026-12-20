@@ -746,6 +746,9 @@ async function intake() {
       + `<div class="summary" style="margin:0 0 8px">库根 <span class="mono">${esc(d.lib)}</span> · 卷 ${esc(d.lib_volume || '?')}`
       + `${d.lib_fallback ? ' · <span style="color:var(--dy-warn)">回落</span>' : ''}`
       + ` · 库里现有 ${d.lib_files} 个 ${fmtGB(d.lib_bytes / 1073741824)}</div>`
+      + `<div class="summary" style="margin:0 0 8px">`
+      + `<button class="btn xs" onclick="intakeGo(3, 104857600)" title="挑体积最小的 3 个、总量不超过 100 MB，真搬进库，用来验一遍「复制 → 库里出现 → ComfyUI 看见」整条链。不动来源文件">入库最小的 3 个（≤100 MB，验流程）</button>`
+      + ` <span id="intake3Out"></span></div>`
       + '<table class="pt"><thead><tr><th>动作</th><th>分类</th><th>入库落点</th><th>体积</th><th>来源</th></tr></thead><tbody>'
       + show.map(x => `<tr>
           <td><span class="bdg">${act[x.action] || esc(x.action)}</span></td>
@@ -763,6 +766,25 @@ async function intake() {
   } catch (e) {
     out.innerHTML = `<div class="summary" style="color:var(--dy-warn)">失败：${esc(e.message)}</div>`;
   } finally { btn.disabled = false; btn.textContent = old; }
+}
+
+// ---- 真入库（小批量）：给「验流程」用，单次后端有上限（20 个 / 20 GB）----
+async function intakeGo(n, maxBytes) {
+  const box = document.getElementById('intake3Out');
+  if (!box) return;
+  box.textContent = '　入库中…';
+  try {
+    const r = await (await fetch('/api/lib/intake', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ smallest: n, max_bytes: maxBytes || 0 })
+    })).json();
+    if (r.done) {
+      box.innerHTML = `<div style="margin:6px 0 0">${esc(r.msg || '')}</div>`
+        + r.done.map(d => `<div class="summary mono" style="margin:2px 0 0">${d.ok ? '✓' : '✗'} ${esc(d.rel)}　${esc(d.did || d.skip || d.msg || '')}</div>`).join('');
+    } else {
+      box.textContent = '　' + (r.msg || '失败');
+    }
+  } catch (e) { box.textContent = '　失败：' + e.message; }
 }
 
 // ---- 重挂库：只重写每个环境的 extra_model_paths.yaml，不碰模型文件 ----

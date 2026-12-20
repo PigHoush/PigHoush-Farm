@@ -81,10 +81,32 @@ def main() -> int:
             bad += 1
 
     if a.file:
-        target = a.file.lower()
-        hits = [n for n in folder_paths.get_filename_list("loras") + folder_paths.get_filename_list("checkpoints")
-                if n.replace("\\", "/").lower().endswith(target)]
-        print(f"\n指定文件可见：{bool(hits)} {hits}")
+        # 以前只查 loras + checkpoints，验 vae / text_encoders / 自定义分类时一律报「不可见」，
+        # 白白误导一轮。现在遍历 yaml 里出现的所有 kind，别名键列出来的同一份文件会重复，去个重。
+        # 传「分类/文件名」时只在该分类里按文件名比——因为列表返回的是相对该分类的路径。
+        target = a.file.replace("\\", "/").lower()
+        kind_hint = target.split("/")[0] if "/" in target else ""
+        base = target.rsplit("/", 1)[-1]
+        hits: list[str] = []
+        for k in kinds:
+            if kind_hint and k.lower() != kind_hint:
+                continue
+            try:
+                names = folder_paths.get_filename_list(k)
+            except KeyError:  # yaml 里有、但 folder_paths 没注册的 key
+                continue
+            for n in names:
+                nn = n.replace("\\", "/").lower()
+                hit = nn.endswith(target) if not kind_hint else (nn.rsplit("/", 1)[-1] == base)
+                if hit:
+                    tag = f"{k}: {n}"
+                    if tag not in hits:
+                        hits.append(tag)
+        if kind_hint and kind_hint not in [k.lower() for k in kinds]:
+            print(f"\n提示：yaml 里没有「{kind_hint}」这个分类，先点「重挂库到环境」")
+        print(f"\n指定文件可见：{bool(hits)}")
+        for h in hits:
+            print("    " + h)
         if not hits:
             return 2
     return 0 if not bad else 1

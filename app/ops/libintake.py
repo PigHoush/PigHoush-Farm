@@ -218,3 +218,107 @@ def plan(cfg: dict, dirs: dict) -> dict:
                  "会归到「已在库」，不会重复占空间）。工具最终形态是整包拷到目标盘、模型"
                  "直接放进库，不靠迁库根来省复制。"),
     }
+
+
+# 单次执行的上限：这是同步 HTTP 请求，几百 GB 不可能在一次请求里跑完。
+# 想搬大批量就得先定好「分几次」，而不是让一个请求挂一小时。
+MAX_BATCH_FILES = 20
+MAX_BATCH_BYTES = 20 * 1024**3
+
+
+def _copy_into(src: str, dest: Path, size: int) -> str:
+    """复制到 `<dest>.part` 再改名。
+
+    为什么不直接写 dest：ComfyUI 扫目录时会把半截 `.safetensors` 当模型列出来，
+    用户点了就报错。`.part` 不在任何分类的扩展名白名单里，扫不到。
+    """
+    tmp = dest.with_name(dest.name + ".part")
+    try:
+        shutil.copy2(src, tmp)
+        got = tmp.stat().st_size
+        if got != size:
+            tmp.unlink(missing_ok=True)
+            raise ValueError(f"体积不符：{got} ≠ {size}")
+        os.replace(tmp, dest)
+        return "复制"
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _one(d: dict, lib: Path) -> dict:
+    dest = lib / Path(d["rel"])
+    if dest.exists():
+        return {"rel": d["rel"], "ok": True, "skip": "库里已有同路径", "did": ""}
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if d["action"] == "relink" and d.get("lib_rel"):
+            src = str(lib / Path(d["lib_rel"]))
+            if _vol(src) == _vol(dest):
+                os.link(src, dest)
+                return {"rel": d["rel"], "ok": True, "did": f"库内硬链接 ← {d['lib_rel']}"}
+            did = _copy_into(src, dest, d["bytes"])
+            return {"rel": d["rel"], "ok": True, "did": f"{did}（库内跨卷）← {d['lib_rel']}"}
+        if d["action"] == "link" and _vol(d["path"]) == _vol(dest):
+            os.link(d["path"], dest)
+            return {"rel": d["rel"], "ok": True, "did": "硬链接"}
+        did = _copy_into(d["path"], dest, d["bytes"])
+        return {"rel": d["rel"], "ok": True, "did": did}
+    except OSError as exc:
+        return {"rel": d["rel"], "ok": False, "msg": f"{type(exc).__name__}: {exc}"}
+    except ValueError as exc:
+        return {"rel": d["rel"], "ok": False, "msg": str(exc)}
+
+
+def apply(cfg: dict, dirs: dict, smallest: int = 0, max_bytes: int = 0,
+          picks: list | None = None) -> dict:
+    """真入库：把规划里的条目搬进库。
+
+    要么给 `picks=[{models,rel}, …]` 精确点，要么给 `smallest=N` 挑体积最小的 N 个
+    （可再加 `max_bytes` 卡总量）——后者是给「先验一遍流程」用的。
+    `已在库` 不会被选；`库内补路径` / `可硬链接` / `要复制` 都会做。
+    """
+    plan_ = plan(cfg, dirs)
+    lib = Path(plan_["lib"])
+    doable = [d for d in plan_["detail"] if d["action"] in ("relink", "link", "copy")]
+
+    if picks:
+        want = {(x.get("models", ""), x["rel"]) for x in picks}
+        todo = [d for d in doable if (d["models"], d["rel"]) in want]
+        miss = len(want) - len(todo)
+    elif smallest:
+        cand = sorted(doable, key=lambda x: x["bytes"])
+        todo, total = [], 0
+        for d in cand:
+            if len(todo) >= smallest:
+                break
+            if max_bytes and total + d["bytes"] > max_bytes:
+                continue  # 跳过放不下的，继续找更小的
+            todo.append(d)
+            total += d["bytes"]
+        miss = 0
+    else:
+        raise ValueError("要么给 picks（精确点），要么给 smallest（挑最小的几个）")
+
+    if not todo:
+        return {"ok": True, "done": [], "msg": "没有可入库的条目（都已 present，或 picks 对不上）"}
+
+    total_bytes = sum(d["bytes"] for d in todo)
+    if len(todo) > MAX_BATCH_FILES:
+        raise ValueError(f"单次最多 {MAX_BATCH_FILES} 个文件，这次要 {len(todo)} 个，请分次")
+    if total_bytes > MAX_BATCH_BYTES:
+        raise ValueError(f"单次最多 {MAX_BATCH_BYTES // 1024**3} GB，这次要 "
+                         f"{total_bytes / 1073741824:.1f} GB，请分次")
+
+    lib.mkdir(parents=True, exist_ok=True)
+    done = [_one(d, lib) for d in todo]
+    okc = sum(1 for r in done if r["ok"])
+    return {
+        "ok": okc == len(done),
+        "lib": str(lib),
+        "done": done,
+        "bytes": total_bytes,
+        "msg": (f"入库 {okc}/{len(done)} 个，共 {total_bytes / 1048576:.1f} MB"
+                + (f"；{miss} 个 picks 没对上" if miss else "")
+                + ("　——　新分类的目录还没进 yaml 的，点「重挂库到环境」再重启 ComfyUI" if okc else "")),
+    }
