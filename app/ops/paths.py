@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -14,6 +15,16 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def load_config() -> dict:
     cfg_path = ROOT / "config.json"
+    if not cfg_path.is_file():
+        # 仓库里只带 config.example.json：本机配置（扫描根、资产库位置、代理）因人而异，
+        # 不进 git。克隆下来第一次跑就从模板生成一份，省掉「先手动复制」这一步。
+        example = ROOT / "config.example.json"
+        if not example.is_file():
+            raise SystemExit(
+                "缺 config.json，也没有 config.example.json 可生成。"
+                "把 config.example.json 放回工具根后重试。"
+            )
+        shutil.copyfile(example, cfg_path)
     with open(cfg_path, "r", encoding="utf-8") as f:
         cfg = json.load(f)
     cfg["_root"] = str(ROOT)

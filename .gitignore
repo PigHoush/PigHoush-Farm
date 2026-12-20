@@ -11,6 +11,8 @@ cache/
 logs/
 _download/
 _upgrade_*
+# —— 本机配置（含扫描根/资产库/代理，因人而异；仓库只带 config.example.json）——
+config.json
 tools/bin/
 # —— 二进制与产物 ——
 *.safetensors

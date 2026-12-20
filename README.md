@@ -2,9 +2,9 @@
 
 > ComfyUI 多环境管理器 + 启动器。一个环境＝一张清单（profile.toml），目录由本工具按清单物化。
 > 产品名读作 `PigHoush Farm`，副标题固定为「ComfyUI 多环境农场」——「farm」在同行里另有 render farm（分布式渲染集群）的含义，副标题要把这个歧义当场掐掉。
-> **单目录形态**：`D:\PigHoushFarm\` 这一个文件夹就是全部——`app\ web\ tools\` 是程序，`engines\ sources\ nodepacks\ profiles\ assets\` 是运行数据，整包拷到别的盘/别的机器，跑一次 `relink` 就能用（见「可搬运」）。目录名不带空格，显示名带空格，避免 bat 与子进程的引号坑。
+> **单目录形态**：一个文件夹就是全部（示例 `D:\PigHoushFarm\`）——`app\ web\ tools\` 是程序，`engines\ sources\ nodepacks\ profiles\ assets\` 是运行数据，整包拷到别的盘/别的机器，跑一次 `relink` 就能用（见「可搬运」）。目录名不带空格，显示名带空格，避免 bat 与子进程的引号坑。
 
-## 现状 v0.11.21
+## 现状 v0.11.22
 
 一条链已经闭合：**扫盘发现 → 建环境（物化）→ 起停与启动参数 → 节点开关 → 单节点装依赖 → 资产账 → 工作流体检 → 装缺失节点包 → 整包搬走再重挂**。ComfyUI 版本不再是「包里有什么就用什么」：本地养一份 bare 镜像（25 MB），要哪个 tag 就从镜像摊一份源码快照（51 MB，不带 .git），换版本＝改指针，0.1 秒；空快照与老 `.git` 一键送回收站（实测 620 MB → 209 MB）。节点包也一样：同一个仓在池里可能躺着几个 commit，环境节点列表里点「换版本」就换指向（同步改账本），旁边「查上游」只 `git fetch` 数差几次提交，不自动拉。装包也不怕断：clone 失败会保留已下载的对象，下次只补缺的（实测 3.1 秒 → 1.9 秒），永久性错误（404/无权限）不重试、直接清掉半截库；没装成的进 `state\packqueue.json`，界面上就地变成「继续装这 N 个」。引擎也不再只读：池里能新建一台（可选组合从**装过的**引擎反推，不维护手抄版本表）也能删（在用的一律拒、借用要 force、删除走回收站），已经存在的环境还能换引擎——清单里 `engine` 那一行换指针，python 主次版本不变就两秒钟搞定，变了就把依赖层清空按新引擎重装（判据是 abi，不是 torch 版本号）。模型也能成批下了：输 `owner/repo`（HF / ModelScope 都认，只写仓库名会自动换站试）列出仓库里的文件，勾一批一起进队列，分类与落盘路径自动排；也可以直接粘单条直链。粘一条 HF / ModelScope 直链，队列串行下进中央库，`.part` 断点续传（停掉服务、点重试都接着下），可暂停 / 取消 / 重试失败；落盘根取 `config.assets.library`，那个目录不存在就回落到 `assets`（**不再有 `models` 中间层**）并在界面上标出来，这个判定只有 `paths.lib_root()` 一处实现。下进库的东西 ComfyUI 立刻能用：每个环境的 `extra_model_paths.yaml` 同时挂「来源包 models（只读、默认存盘）」和「中央库根」，库这边按分类全集挂（10 个 key，缺的目录顺手建空），所以往库里下 checkpoints / loras 这类新分类也不用重新物化——重启 ComfyUI 就扫到；库根换了或要做一次全量对齐，点「资产库」卡片上的「重挂库到环境」，只重写 yaml，不复制不移动任何模型。装包也不再是一个环境一个环境地点：预演完可以「加入队列」，队列里排着几个环境，一个 worker 串行跑（环境在跑就跳过、不堵队列），进度在「装包队列」卡片里，可暂停 / 重试失败 / 清已完成。库与来源包之间的账也摊开了：四个来源包的 `ComfyUI\models` 里散着 495.5 GB / 91 个文件，点「入库规划（只读）」按体积分桶 + 首尾指纹算出四类去处——`已在库` / `库内补路径`（同内容不同路径，补个硬链接，0 字节）/ `同卷可硬链接`（0 字节）/ `跨卷要复制`，各自的个数、体积、粗估耗时与库所在卷剩余空间都在表里。**只算不搬**，真复制要用户点头。算的时候顺手在来源内部去重：同一份字节放了两个路径的（H3 把 vae 塞在 `diffusion_models\vae\` 下、Scal2 把同一个 safetensors 放两个目录、改过名的 lora）只入库一份，落点选「分类与文件名猜得一致、层数最浅」的那条，所以同一份不会被算两次复制——本机这一遍就剥掉 25.7 GB 重复。主页最上方是「总览」：一行 KPI（环境 / 引擎池 / 节点包池 / 资产实占）+ 待办列表，每条带一个能直接办掉的按钮。
 
@@ -17,6 +17,7 @@
 
 ## 版本变更
 
+- v0.11.22 开源清壳：`config.json` 移出仓（改由 `config.example.json` 首启生成）、README 补「要求与首次启动」、加 MIT LICENSE。
 - v0.11.21 节点导入体检改读启动日志（pp\ops\comfylog.py），/api/importcheck + 停服自动体检 + preflight 一行；修掉 hub/kernels 版本断链，H3 启动 IMPORT FAILED 6 → 1。
 - v0.1.2 定名 `PigHoush Farm`，根目录 `PigHoushDockyard` → `PigHoushFarm`，补 `subtitle` 字段。
 - v0.1.1 归入家族命名，换用家族图标（`web\static\brand\`，深浅两版），状态点补 `inline-block`。
@@ -34,13 +35,25 @@
 ## 目录
 
 ```
-D:\PigHoushFarm\            ← 整个文件夹拷走即用
+D:\PigHoushFarm\            ← 整个文件夹拷走即用（示例路径）
 ├─ app\ web\ tools\ docs\   程序（进 git）
 ├─ tools\bin\uv.exe         自带的 uv（不进 git，拷目录时跟着走）
 ├─ config.json              端口与路径，路径一律 token
 ├─ 启动Farm.bat / Farm控制台.bat
 └─ engines\ sources\ nodepacks\ profiles\ assets\ services\ cache\ logs\   运行数据（不进 git）
 ```
+
+## 要求与首次启动
+
+| 项 | 要求 | 说明 |
+|---|---|---|
+| 系统 | Windows 10/11 | 链接用 NTFS junction，路径展开按 `os.sep`；代码本身是跨平台的，但「一目录便携 + junction 挂节点」这套在 Windows 上验过 |
+| PowerShell | `pwsh` 7+ | 两个 bat 入口都走 `pwsh`；系统自带的 5.1 不够 |
+| Python | **3.11+**（推荐 3.12 / 3.13） | 读 `profile.toml` 用 `tomllib`（3.11 才有）。**没有任何第三方依赖**，全部标准库 |
+| uv | 放 `tools\bin\uv.exe`，或装进 PATH | 建引擎、装节点依赖用它。找不到会明确报错，不会静默降级 |
+| 磁盘 | 建环境时才知道要多少 | 一个 ComfyUI 环境通常在 20~300 GB（看模型）；模型默认不复制，只写路径 |
+
+首次启动：把仓库整个拷到一个**没有空格**的路径（如 `D:\PigHoushFarm`），双击 `启动Farm.bat`。仓库里只有 `config.example.json`，第一次跑会自动生成 `config.json`（你的扫描根、资产库位置、代理这些是个人的，不进 git）。没有引擎时先在「引擎池」新建一台，再建环境。
 
 `config.json` 的 `data_root` 写 `"<ROOT>"` 就是单目录形态；想把这堆大体积数据放别的盘，改成 `"D:/PigHoushFarmData"` 即成分离形态——两种形态代码完全一样，只是 token 展开到哪儿。
 
@@ -69,7 +82,7 @@ D:\PigHoushFarm\            ← 整个文件夹拷走即用
 
 **能带走的**：程序、引擎（uv 自建的那几台）、源码快照、节点包池、环境清单与状态、`tools\bin\uv.exe`、`config.json`。
 
-**不能带走的**：NTFS junction 里存的绝对路径（迁完要重挂）、以及本来就指在别处的字节（G 盘整合包里的模型、`D:\ComfyModels` 资产库）——这些要一起拷，或者在新位置改 `extra_model_paths.yaml` / `assets.library`。
+**不能带走的**：NTFS junction 里存的绝对路径（迁完要重挂）、以及本来就指在别处的字节（外部整合包里的模型、`assets.library` 指向的资产库）——这些要一起拷，或者在新位置改 `extra_model_paths.yaml` / `assets.library`。
 
 搬迁三步：
 
@@ -99,3 +112,20 @@ python app\cli.py relink      # 整包搬到别的盘/机器后，重挂 junctio
 **大包加 `--fast`**：`propose` / `materialize` 默认会统计每个节点与 `python\Lib\site-packages` 的体积，24 万文件的包要多等几分钟；`--fast` 跳过这些 MB 数（判定共享/私有的字段一个不少）。实测同一个 179 GB 的包：默认 3 分钟还没出清单，`--fast` 28.7 秒。
 
 `materialize` 需要 `--package`：源码快照与模型库位置都从来源包取，所以重挂链接的前提是来源包还在。这也是「借引擎」阶段的临时形态——引擎一旦用 uv 自建，模型仍可只读指向任意盘位。
+
+## 许可与第三方内容
+
+本仓库（`PigHoush Farm` 管理器本体）以 **MIT** 许可发布，见 `LICENSE`。
+
+**仓库里不包含任何第三方程序或模型**：没有 ComfyUI 源码、没有 custom node 包、没有 `.safetensors` / `.gguf` / `.onnx` 之类的模型权重，也没有 `uv` 二进制。这些都在运行时由使用者自行获取：
+
+| 内容 | 来源 | 许可 |
+|---|---|---|
+| ComfyUI 本体 | 从官方仓库克隆到本地 bare 镜像后摊出快照（`sources\`） | GPL-3.0，按原许可使用 |
+| 节点包 | 从各自 GitHub / Comfy Registry 拉取（`nodepacks\`） | 各自仓库许可，装之前请自行确认 |
+| 模型 | 使用者自己的盘位，或用内置下载器从 Hugging Face / ModelScope 取 | 各模型自带许可，尤其注意非商用/需授权模型 |
+| uv | 自行下载放进 `tools\bin\` | MIT / Apache-2.0 |
+
+管理器只做「摆放与记账」：不修改上游代码，不打包分发上游字节。所以本仓库的 MIT 只覆盖 `app\`、`web\`、`tools\` 这些自研部分，**不构成对上述第三方内容的转授权**。
+
+`更新日志.md` 与 `docs\实测记录.md` 是开发期内部实测记录（含具体盘位、体积、环境名），不属于对外文档。

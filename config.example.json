@@ -1,0 +1,69 @@
+{
+  "_readme": [
+    "PigHoush Farm 配置模板。首次启动时若没有 config.json，会自动复制本文件生成一份 —— 本机的扫描根、资产库位置、代理这类因人而异的设置不进 git。",
+    "本文件所在目录 = 工具根（ROOT）。",
+    "便携形态：data_root 写 \"<ROOT>\" —— 代码、引擎、profile、模型池全在这一个文件夹里，整包拷走即用。",
+    "分离形态：data_root 也可指向别的盘（如 \"D:/PigHoushFarmData\"），引擎/模型体积大时可分区放。",
+    "路径一律写 token：<ROOT> 工具根，<DATA> 数据根；读时展开为本机绝对路径（可搬迁契约）。",
+    "端口只写在这里，bat 与代码不硬编码。",
+    "scan_roots 是「新建环境」向导默认扫描的根目录（只读），可写多个；留空则向导里现填。",
+    "assets.library 留空 = 用 <DATA>/assets 当中央模型库；想放别的盘就写绝对路径。",
+    "runtime.python 留空 = 启动脚本自动探 engines\\*\\python\\python.exe（单目录便携形态的常态）。",
+    "net.proxy 留空 = 不走代理；只影响本工具自己的请求与 git clone，不改系统设置。"
+  ],
+  "app": {
+    "name": "PigHoush Farm",
+    "name_zh": "农场",
+    "subtitle": "ComfyUI 多环境农场",
+    "version": "0.11.22",
+    "port": 8819,
+    "host": "127.0.0.1",
+    "open_browser": true
+  },
+  "data_root": "<ROOT>",
+  "scan_roots": [],
+  "paths": {
+    "engines": "<DATA>/engines",
+    "sources": "<DATA>/sources",
+    "nodepacks": "<DATA>/nodepacks",
+    "profiles": "<DATA>/profiles",
+    "assets": "<DATA>/assets",
+    "services": "<DATA>/services",
+    "cache": "<DATA>/cache",
+    "logs": "<DATA>/logs"
+  },
+  "assets": {
+    "library": "",
+    "extra_roots": [],
+    "readonly": true,
+    "hash_policy": {
+      "mode": "head_tail",
+      "head_bytes": 4194304,
+      "tail_bytes": 4194304,
+      "full_hash_over_gb": 64
+    }
+  },
+  "ports": {
+    "profile_range": [
+      8188,
+      8199
+    ],
+    "probe_before_start": true,
+    "auto_shift_on_conflict": true
+  },
+  "ui": {
+    "theme": "dark",
+    "radius": 3,
+    "topbar_height": 56
+  },
+  "runtime": {
+    "python": "",
+    "uv": "<ROOT>/tools/bin/uv.exe",
+    "torch_wheels": "<ROOT>/cache/torch-wheels"
+  },
+  "net": {
+    "_readme": "装缺失节点包要访问 Comfy Registry 与 GitHub。proxy 留空=不走代理。",
+    "registry": "https://api.comfy.org",
+    "proxy": ""
+  }
+}

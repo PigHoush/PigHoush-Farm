@@ -6,7 +6,13 @@ param([switch]$NoBrowser)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $cfgPath = Join-Path $root 'config.json'
-if (-not (Test-Path $cfgPath)) { throw "缺 config.json：$cfgPath" }
+if (-not (Test-Path $cfgPath)) {
+    # 仓库里只带 config.example.json（本机配置不进 git）；克隆后第一次跑就地生成一份。
+    $example = Join-Path $root 'config.example.json'
+    if (-not (Test-Path $example)) { throw "缺 config.json，也没有 config.example.json：$cfgPath" }
+    Copy-Item -LiteralPath $example -Destination $cfgPath
+    Write-Output "已从 config.example.json 生成 config.json（改扫描根/资产库/代理都在这个文件里）"
+}
 $cfg = Get-Content $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
 
 # 配置里的路径一律是 token（<ROOT>/<DATA>），搬目录不用改配置

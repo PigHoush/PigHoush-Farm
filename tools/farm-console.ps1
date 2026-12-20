@@ -11,7 +11,13 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $cfgPath = Join-Path $root 'config.json'
-if (-not (Test-Path $cfgPath)) { throw "缺 config.json：$cfgPath" }
+if (-not (Test-Path $cfgPath)) {
+    # 同 start-farm.ps1：仓库只带模板，第一次跑就地生成
+    $example = Join-Path $root 'config.example.json'
+    if (-not (Test-Path $example)) { throw "缺 config.json，也没有 config.example.json：$cfgPath" }
+    Copy-Item -LiteralPath $example -Destination $cfgPath
+    Write-Output "已从 config.example.json 生成 config.json"
+}
 
 function Get-Cfg {
     Get-Content $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
