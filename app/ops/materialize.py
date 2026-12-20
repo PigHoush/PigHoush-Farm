@@ -17,6 +17,8 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 
+from . import paths
+
 SRC_SKIP = {
     "models",
     "output",
@@ -154,41 +156,153 @@ def ensure_nodepack(dirs: dict, node: dict, src_root: Path) -> Path:
     return pack
 
 
-def write_extra_model_paths(dirs: dict, profile_dir: Path, scan: dict) -> Path:
-    models_root = Path(scan["comfyui"]["path"]) / "models"
+LIB_CATS = (
+    "checkpoints",
+    "diffusion_models",
+    "loras",
+    "vae",
+    "text_encoders",
+    "clip",
+    "controlnet",
+    "upscale_models",
+    "embeddings",
+    "insightface",
+)  # 库这边固定挂的分类：与 fetch.KINDS 对齐，去掉 ComfyUI 不认的 other
+
+
+def write_extra_model_paths(dirs: dict, profile_dir: Path, scan: dict, cfg: dict | None = None) -> Path:
+    """写出这份环境的 `extra_model_paths.yaml`。
+
+    两条 base 的分工要拎清：
+    - `farm_shared` = **来源包的 models**，只读，`is_default: true`（ComfyUI 的默认存盘路径）
+    - `farm_assets` = **中央库根**，路径按 `paths.lib_root()` 算，跟下载器落盘位置同一个函数
+
+    第二轮踩到的坑写在这里：上一版下载器落 `<DATA>/assets/models/<cat>`，而这里挂的是
+    `<DATA>/assets`，差一层目录，结果「模型下完了，ComfyUI 里看不见」。库根判定只允许
+    有一处实现，就是这个函数和 dlq 都调 `paths.lib_root` 的原因。
+
+    `farm_assets` **无条件写**：库可能是空的，但空库也要挂上——下载器往空库写第一份
+    文件时，已经跑着的 ComfyUI 只要重启就能看见，不用重新物化。
+    """
+    raw_comfy = str((scan.get("comfyui") or {}).get("path") or "")
+    models_root = Path(raw_comfy) / "models" if raw_comfy else None
     cats = [c for c, b in scan["models"]["totals"].items() if b > 0]
     lines = [
-        "# 由 PigHoush Farm 生成，不要手改；改清单重新物化。",
-        "# 模型不复制：所有环境共用这一处字节，来源只读。",
+        "# 由 PigHoush Farm 生成，不要手改；改清单后重新物化，或点界面上的「重挂库」。",
+        "# 模型不复制：所有环境共用同一份字节，来源包只读。",
     ]
-    if not models_root.is_dir():
-        # 空白新建的源码目录常常一个模型都没有：照样写出文件，靠资产库那条补上
-        lines.append(f"# 来源没有 models 目录（{models_root.as_posix()}），只挂资产库")
-    lines += [
-        "farm_shared:",
-        f'    base_path: "{models_root.as_posix()}"',
-        "    is_default: true",
-    ]
-    for cat in cats:
-        lines.append(f"    {cat}: {cat}")
-
-    # 资产库：同内容多路径已摊平成 hardlink（linkpool）。这里同样按类别挂一遍，
-    # 让 ComfyUI 既能从来源包、也能从库根看到同一份字节。
-    lib = Path(dirs["assets"])
-    if lib.is_dir() and any(lib.iterdir()):
+    if models_root and models_root.is_dir():
         lines += [
-            "",
-            "# 资产库根：linkpool 摊平后的同一份物理文件，只增路径不增占用。",
-            "farm_assets:",
-            f'    base_path: "{lib.as_posix()}"',
+            "farm_shared:",
+            f'    base_path: "{models_root.as_posix()}"',
+            "    is_default: true",
         ]
         for cat in cats:
             lines.append(f"    {cat}: {cat}")
+    else:
+        lines.append(f"# 来源没有 models 目录（{models_root.as_posix() if models_root else '未登记'}），只挂资产库")
+
+    lib = paths.lib_root(cfg)[0] if cfg else Path(dirs["assets"])
+    # 库这边挂**全集**，不是「现在有哪些目录」。原因：下载器落盘时会新建分类目录
+    # （`assets\checkpoints\` 这类），而 ComfyUI 只在启动时读一次 yaml。若只挂现存的，
+    # 下完 checkpoints 仍然看不见，得再点一次「重挂库」——那就不算下载器真接上了。
+    # 顺手把缺的分类目录建出来（空目录 0 字节，不产生任何模型文件）。
+    if lib.is_dir():
+        for cat in LIB_CATS:
+            try:
+                (lib / cat).mkdir(exist_ok=True)
+            except OSError:
+                pass
+    lib_cats = sorted({p.name for p in lib.iterdir() if p.is_dir()}) if lib.is_dir() else list(LIB_CATS)
+    lib_keys = list(LIB_CATS) + [c for c in lib_cats if c not in LIB_CATS]
+    has_files = lib.is_dir() and any(True for p in lib.rglob("*") if p.is_file())
+    lines += [
+        "",
+        "# 中央库根（下载器落盘位置）：同内容多路径已由 linkpool 摊平成 hardlink。",
+        "# 与来源包同名类别会同时被扫到，ComfyUI 按 base 顺序择一，不会重复加载。",
+    ]
+    if not has_files:
+        lines.append("# 库现在还空着：往库里下一份模型并重启 ComfyUI 就能看见。")
+    lines += [
+        "farm_assets:",
+        f'    base_path: "{lib.as_posix()}"',
+    ]
+    for cat in lib_keys:
+        lines.append(f"    {cat}: {cat}")
 
     path = profile_dir / "base" / "extra_model_paths.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
+
+
+def regen_model_paths(cfg: dict, dirs: dict, name: str) -> dict:
+    """只重写 `extra_model_paths.yaml`，不碰任何模型、不重新物化。
+
+    用途只有两个：库根变了（`config.assets.library` 改指向，或原来那个目录被搬走/删掉），
+    或者库里出现了 yaml 还没写的分类（库这边挂的是 `LIB_CATS` 全集，一般不会漏，
+    除非用户往库里自建了别的目录名）。
+
+    注意——**已经在 yaml 里的分类不用重挂**：往那些目录里丢新文件，ComfyUI 下次启动
+    自己就扫到了。这句话要说到界面上，否则用户会反复点这个按钮。
+
+    不复用 materialize 的整条流程，是因为物化会重做 junction / 覆盖 custom_nodes，
+    而这里只该动一个 yaml 文件。
+    """
+    from . import assets as assets_mod
+
+    pdir = dirs["profiles"] / name
+    toml = pdir / "profile.toml"
+    if not toml.exists():
+        raise ValueError(f"没有这个环境：{name}")
+
+    comfy: Path | None = None
+    try:
+        comfy = assets_mod.source_package(toml) / "ComfyUI"
+    except SystemExit:
+        comfy = None  # 空白新建的环境没有来源包，只挂库
+
+    totals: dict[str, int] = {}
+    if comfy and (comfy / "models").is_dir():
+        for sub in (comfy / "models").iterdir():
+            if not sub.is_dir():
+                continue
+            n = 0
+            for f in sub.rglob("*"):
+                try:
+                    if f.is_file():
+                        n += f.stat().st_size
+                except OSError:
+                    continue
+            if n:
+                totals[sub.name] = n
+
+    scan = {"comfyui": {"path": str(comfy) if comfy else ""}, "models": {"totals": totals}}
+    yml = write_extra_model_paths(dirs, pdir, scan, cfg)
+    lib, fell = paths.lib_root(cfg)
+    lib_cats = sorted(p.name for p in lib.iterdir() if p.is_dir()) if lib.is_dir() else []
+    return {
+        "name": name,
+        "yaml": str(yml),
+        "lib": str(lib),
+        "lib_fallback": fell,
+        "lib_cats": lib_cats,
+        "shared_cats": sorted(totals),
+        "source": str(comfy.parent) if comfy else "",
+    }
+
+
+def regen_all(cfg: dict, dirs: dict) -> dict:
+    """给所有环境重挂一遍；单个失败不影响其它（记在 errors 里）。"""
+    done, errors = [], []
+    for p in sorted(dirs["profiles"].iterdir()):
+        if not p.is_dir() or not (p / "profile.toml").exists():
+            continue
+        try:
+            done.append(regen_model_paths(cfg, dirs, p.name))
+        except (ValueError, OSError) as exc:
+            errors.append({"name": p.name, "msg": str(exc)})
+    return {"done": done, "errors": errors}
 
 
 def ensure_engine(dirs: dict, scan: dict, cfg: dict, report: list[str]) -> Path:
@@ -301,7 +415,7 @@ def materialize(cfg: dict, dirs: dict, name: str, scan: dict) -> dict:
                 report.append(f"私有节点拷贝：{name_n}（{mb:.0f} MB）")
             copies.append({"node": name_n, "kind": "copy", "target": str(dst)})
 
-    yml = write_extra_model_paths(dirs, profile_dir, scan)
+    yml = write_extra_model_paths(dirs, profile_dir, scan, cfg)
 
     manifest = {
         "profile": name,

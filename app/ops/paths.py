@@ -53,6 +53,25 @@ def ensure_dirs(cfg: dict) -> dict[str, Path]:
     return d
 
 
+def lib_root(cfg: dict) -> tuple[Path, bool]:
+    """中央模型库的**实体根**：返回 (目录, 是否回落)。
+
+    全工程只有这一处判定，原因很实际：库根同时被三处用着——下载器往哪落、
+    物化时 `extra_model_paths.yaml` 挂哪个 base_path、资产账扫哪。三处各算一遍
+    就会出现「下到 A、ComfyUI 挂 B、账扫 C」这种谁也说不清的局面（v0.11.13 之前
+    就是：下载落 assets\\models，yaml 挂 assets，差一层目录，模型下完 ComfyUI 看不见）。
+
+    config.json 的 assets.library 是**用户声明**，盘符会变、目录会被搬；不存在就
+    回落到 <DATA>/assets。回落本身要一路显示到界面上，静默换位置比报错更坑。
+    """
+    raw = str((cfg.get("assets") or {}).get("library") or "")
+    if raw:
+        p = Path(expand(raw, cfg))
+        if p.is_dir():
+            return p, False
+    return data_dirs(cfg)["assets"], bool(raw)
+
+
 def log(cfg: dict, message: str) -> None:
     """管理器自身日志：只写 <DATA>/logs/farm.log，不动 profile 日志。"""
     from datetime import datetime

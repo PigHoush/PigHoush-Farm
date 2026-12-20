@@ -748,7 +748,7 @@ class Handler(BaseHTTPRequestHandler):
         dirs = paths.ensure_dirs(cfg)
         ENGINE_PATHS = ("/api/engine/build", "/api/engine/remove", "/api/engine/staging")
         GLOBAL_PATHS = ("/api/comfyver/gc", "/api/packqueue/ctl", "/api/download",
-                        "/api/downloads/ctl", "/api/repo/enqueue")  # 不属于某个环境的全局动作
+                        "/api/downloads/ctl", "/api/repo/enqueue", "/api/relib")  # 不属于某个环境的全局动作
         if not name and u.path not in GLOBAL_PATHS and u.path not in ENGINE_PATHS:  # gc/引擎池/队列控制是全局的
             self._json({"ok": False, "msg": "缺 name"}, 400)
             return
@@ -1101,6 +1101,29 @@ class Handler(BaseHTTPRequestHandler):
             paths.log(cfg, f"web repo enqueue {spec['repo']} @{spec['rev']}: {res['msg']}")
             self._json({"ok": True, "added": len(res["added"]), "dup": len(res["dup"]),
                         "skipped": len(res["skipped"]), "msg": res["msg"]})
+        elif u.path == "/api/relib":
+            # 只重写 extra_model_paths.yaml：库根换了、或库里多出新分类目录时才需要
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads((self.rfile.read(length) or b"{}").decode("utf-8"))
+            except ValueError:
+                body = {}
+            target = str(body.get("name") or name or "")
+            try:
+                if target:
+                    one = materialize.regen_model_paths(cfg, dirs, target)
+                    paths.log(cfg, f"web relib {target}: {one['lib_cats']}")
+                    self._json({"ok": True, "one": one,
+                                "msg": f"{target} 已重挂：库 {one['lib']}（{len(one['lib_cats'])} 个分类）"})
+                    return
+                res = materialize.regen_all(cfg, dirs)
+            except (ValueError, OSError) as exc:
+                self._json({"ok": False, "msg": str(exc)}, 400)
+                return
+            paths.log(cfg, f"web relib all: {len(res['done'])} 个环境，{len(res['errors'])} 个失败")
+            self._json({"ok": True, **res,
+                        "msg": f"{len(res['done'])} 个环境已重挂"
+                               + (f"，{len(res['errors'])} 个失败" if res["errors"] else "")})
         elif u.path == "/api/envnodedeps":
             node = (qs.get("node") or [""])[0]
             if not node:

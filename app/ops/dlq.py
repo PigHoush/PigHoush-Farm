@@ -29,19 +29,8 @@ def _qpath(dirs: dict) -> Path:
 
 
 def _lib_root(cfg: dict) -> tuple[Path, bool]:
-    """中央库实体目录 + 是否回落。
-
-    config.json 里 assets.library 指向的是「库根」，但盘符会变、目录会被搬。
-    不在代码里改配置，只在读的时候判存在：不存在就回落到 <DATA>/assets/models，
-    并把「回落了」这件事一路显示到界面上——静默换落盘位置比报错更坑。
-    """
-    raw = str((cfg.get("assets") or {}).get("library") or "")
-    if raw:
-        p = Path(paths.expand(raw, cfg))
-        if p.is_dir():
-            return p, False
-    fallback = paths.data_dirs(cfg)["assets"] / "models"
-    return fallback, bool(raw)
+    """库根判定只有一处：paths.lib_root。这里只做转发，别再自己算一遍。"""
+    return paths.lib_root(cfg)
 
 
 def lib_info(cfg: dict) -> dict:
