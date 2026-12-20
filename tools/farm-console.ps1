@@ -50,17 +50,37 @@ function Get-FarmPid {
     return 0
 }
 
+function Resolve-Exe([string]$exe) {
+    # 把名字 / 别名 / 相对 / 绝对路径都解析成真实 exe；解析不出返回空串。
+    # conda / uv / venv 会在 profile 里 Set-Alias python，那时 CommandType=Alias、Source 为空、
+    # 真路径在 Definition 里——直接取 .Source 会得到空串，等于「有 python 却报找不到」。
+    if (-not $exe) { return '' }
+    if (Test-Path -LiteralPath $exe) { return $exe }
+    $cmd = Get-Command -Name $exe -ErrorAction SilentlyContinue
+    if (-not $cmd) { return '' }
+    if ($cmd.CommandType -eq 'Alias') {
+        $d = [string]$cmd.Definition
+        if (Test-Path -LiteralPath $d) { return $d }
+        $cmd = Get-Command -Name $d -ErrorAction SilentlyContinue
+        if (-not $cmd) { return '' }
+    }
+    if ($cmd.Path) { return [string]$cmd.Path }
+    if ($cmd.Source) { return [string]$cmd.Source }
+    if ($cmd.Definition -and (Test-Path -LiteralPath ([string]$cmd.Definition))) { return [string]$cmd.Definition }
+    return ''
+}
+
 function Test-PythonOk([string]$exe, [string[]]$extra) {
     # 能 import tomllib 才算可用（3.11+ 的标志，也是本项目读配置的硬依赖）
-    if (-not $exe) { return $false }
-    $cmd = Get-Command $exe -ErrorAction SilentlyContinue
-    if (-not $cmd -and -not (Test-Path -LiteralPath $exe)) { return $false }
-    $real = if ($cmd) { $cmd.Source } else { $exe }
+    $real = Resolve-Exe $exe
+    if (-not $real) { return $false }
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'   # 解释器往 stderr 打 warning，不该判成「不能用」
     try {
         $a = @($extra) + @('-c', 'import tomllib')
         $null = & $real @a 2>&1
         return ($LASTEXITCODE -eq 0)
-    } catch { return $false }
+    } catch { return $false } finally { $ErrorActionPreference = $prev }
 }
 
 function Resolve-Python {
@@ -80,12 +100,12 @@ function Resolve-Python {
     }
 
     foreach ($name in @('python', 'python3')) {
-        $c = Get-Command $name -ErrorAction SilentlyContinue
-        if ($c -and (Test-PythonOk $c.Source @())) { return @{ Exe = $c.Source; Extra = @() } }
+        $real = Resolve-Exe $name
+        if ($real -and (Test-PythonOk $real @())) { return @{ Exe = $real; Extra = @() } }
     }
 
-    $l = Get-Command 'py' -ErrorAction SilentlyContinue
-    if ($l -and (Test-PythonOk $l.Source @('-3'))) { return @{ Exe = $l.Source; Extra = @('-3') } }
+    $l = Resolve-Exe 'py'
+    if ($l -and (Test-PythonOk $l @('-3'))) { return @{ Exe = $l; Extra = @('-3') } }
 
     throw @"
 找不到可用的 Python（需要 3.11 或更高）。查过：config.json 的 runtime.python、

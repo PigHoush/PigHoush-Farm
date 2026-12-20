@@ -26,17 +26,38 @@ function Expand-Cfg([string]$v) {
     return $v.Replace('<ROOT>', $root).Replace('<DATA>', $dataRoot).Replace('/', '\')
 }
 
+# 把「名字 / 别名 / 相对 / 绝对路径」都解析成真实 exe 路径；解析不出来返回空串。
+# 为什么不能直接用 Get-Command 的 .Source：conda / uv / venv 会在 profile 里 Set-Alias python，
+# 这时 CommandType 是 Alias、Source 是空、真路径在 Definition 里——照 .Source 取会得到一个空串，
+# 等于「机器上明明有 python，脚本却报找不到」。
+function Resolve-Exe([string]$exe) {
+    if (-not $exe) { return '' }
+    if (Test-Path -LiteralPath $exe) { return $exe }
+    $cmd = Get-Command -Name $exe -ErrorAction SilentlyContinue
+    if (-not $cmd) { return '' }
+    if ($cmd.CommandType -eq 'Alias') {
+        $d = [string]$cmd.Definition
+        if (Test-Path -LiteralPath $d) { return $d }
+        $cmd = Get-Command -Name $d -ErrorAction SilentlyContinue
+        if (-not $cmd) { return '' }
+    }
+    if ($cmd.Path) { return [string]$cmd.Path }
+    if ($cmd.Source) { return [string]$cmd.Source }
+    if ($cmd.Definition -and (Test-Path -LiteralPath ([string]$cmd.Definition))) { return [string]$cmd.Definition }
+    return ''
+}
+
 # 判定一个解释器能不能用：能 import tomllib（3.11+ 的标志，也是本项目读配置的硬依赖）
 function Test-PythonOk([string]$exe, [string[]]$extra) {
-    if (-not $exe) { return $false }
-    $cmd = Get-Command $exe -ErrorAction SilentlyContinue
-    if (-not $cmd -and -not (Test-Path -LiteralPath $exe)) { return $false }
-    $real = if ($cmd) { $cmd.Source } else { $exe }
+    $real = Resolve-Exe $exe
+    if (-not $real) { return $false }
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'   # 解释器往 stderr 打 warning，不该被判成「不能用」
     try {
         $a = @($extra) + @('-c', 'import tomllib')
         $null = & $real @a 2>&1
         return ($LASTEXITCODE -eq 0)
-    } catch { return $false }
+    } catch { return $false } finally { $ErrorActionPreference = $prev }
 }
 
 # 返回 @{ Exe = 解释器路径; Extra = 额外参数（py 启动器要 -3） }
@@ -53,12 +74,12 @@ function Resolve-Python {
     }
 
     foreach ($name in @('python', 'python3')) {
-        $c = Get-Command $name -ErrorAction SilentlyContinue
-        if ($c -and (Test-PythonOk $c.Source @())) { return @{ Exe = $c.Source; Extra = @() } }
+        $real = Resolve-Exe $name
+        if ($real -and (Test-PythonOk $real @())) { return @{ Exe = $real; Extra = @() } }
     }
 
-    $l = Get-Command 'py' -ErrorAction SilentlyContinue
-    if ($l -and (Test-PythonOk $l.Source @('-3'))) { return @{ Exe = $l.Source; Extra = @('-3') } }
+    $l = Resolve-Exe 'py'
+    if ($l -and (Test-PythonOk $l @('-3'))) { return @{ Exe = $l; Extra = @('-3') } }
 
     throw @"
 找不到可用的 Python（需要 3.11 或更高）。查过这几处：

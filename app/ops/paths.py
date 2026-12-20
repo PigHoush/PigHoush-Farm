@@ -8,9 +8,26 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def console_safe() -> None:
+    """让「这台机器的控制台打不出中文」不再把进程打死。
+
+    英文版 Windows 的 stdout 是 cp1252，任何一句中文 print 都会抛
+    UnicodeEncodeError（argparse 的 --help 就是死在这里，帮助文本是中文）。
+    这里只把编码器改成 errors='replace'：编码本身不动，所以中文 Windows（cp936）
+    与新终端（UTF-8）的输出一个字都不会变；装不下的字符退化成 ?，命令照样跑完。
+    """
+    for s in (sys.stdout, sys.stderr):
+        try:
+            if s is not None and hasattr(s, "reconfigure"):
+                s.reconfigure(errors="replace")
+        except Exception:  # noqa: BLE001 — 换不了就算了，不能因为控制台配置把自己搞崩
+            pass
 
 
 def load_config() -> dict:

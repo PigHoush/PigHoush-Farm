@@ -814,6 +814,9 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 try:
                     enginemgr.check_spec(dirs, body)
+                    # uv 缺失放在这里拦，而不是等后台线程跑到第一步才在 job 里报错：
+                    # 新机第一次点「开始装」十有八九就是缺 uv，先说自己缺什么。
+                    _uv_ready(cfg)
                 except (ValueError, RuntimeError) as exc:
                     self._json({"ok": False, "msg": str(exc)}, 400)
                     return
@@ -1315,6 +1318,18 @@ def _read_ejob(dirs: dict) -> dict:
         return {}
 
 
+def _uv_ready(cfg: dict) -> None:
+    """装引擎前先确认 uv 在，缺了就抛 ValueError 让接口回 400 并说清缺什么。
+
+    为什么不直接在 do_POST 里写 `engine.uv_missing(...)`：do_POST 的 /api/create 分支里有
+    `engine = qs.get("engine")`，Python 会因此把整个函数里的 `engine` 当成局部变量，
+    写在别处就 UnboundLocalError。放进模块级函数，名字解析到导入的那个模块。
+    """
+    msg = engine.uv_missing(cfg)
+    if msg:
+        raise ValueError(msg)
+
+
 def run_engbuild(cfg: dict, dirs: dict, spec: dict) -> None:
     """后台装一台引擎。步骤串由 engine.build 的 on_step 抛上来，界面按它显示走到哪。"""
     spec = dict(spec)
@@ -1336,6 +1351,7 @@ def run_engbuild(cfg: dict, dirs: dict, spec: dict) -> None:
 
 
 def main() -> int:
+    paths.console_safe()  # 英文 Windows 的 cp1252 控制台打中文会抛 UnicodeEncodeError，服务直接起不来
     cfg = paths.load_config()
     paths.ensure_dirs(cfg)
     port = int(cfg["app"]["port"])

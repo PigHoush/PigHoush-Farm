@@ -341,6 +341,7 @@ def cmd_list(_args: argparse.Namespace) -> int:
 
 
 def main() -> int:
+    paths.console_safe()  # 非中文 locale 的控制台（英文 Windows 是 cp1252）打中文会抛 UnicodeEncodeError
     ap = argparse.ArgumentParser(prog="farm", description="PigHoush Farm ops")
     sub = ap.add_subparsers(dest="cmd", required=True)
 

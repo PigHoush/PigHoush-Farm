@@ -30,8 +30,8 @@ from pathlib import Path
 TORCH_LINE = ("torch", "torchvision", "torchaudio", "torchsde")
 
 
-def uv_bin(cfg: dict) -> Path:
-    """uv 的位置：配置写 token（<ROOT>/tools/bin/uv.exe），便携包里跟着目录走。"""
+def _uv_candidates(cfg: dict) -> list[Path]:
+    """uv 的可能位置，按优先级：配置指定 → 工具根 tools/bin → PATH 上的 uv。"""
     from .paths import expand
 
     raw = (cfg.get("runtime") or {}).get("uv") or ""
@@ -42,10 +42,30 @@ def uv_bin(cfg: dict) -> Path:
     which = shutil.which("uv")
     if which:
         cands.append(Path(which))
+    return cands
+
+
+def uv_missing(cfg: dict) -> str:
+    """uv 不可用时返回一句人话，可用返回空串。
+
+    和 uv_bin 共用同一套候选顺序，但**不抛 SystemExit**：HTTP 接口要在用户点下
+    「开始装」的当下就告诉他缺什么，而 SystemExit 在请求线程里抛出去会直接打断连接，
+    前端拿到的是「网络错误」而不是一句提示。
+    """
+    cands = _uv_candidates(cfg)
+    for p in cands:
+        if p.exists():
+            return ""
+    return f"找不到 uv：{cands[0]}（把 uv.exe 放 tools\\bin\\，或改 config.json 的 runtime.uv）"
+
+
+def uv_bin(cfg: dict) -> Path:
+    """uv 的位置：配置写 token（<ROOT>/tools/bin/uv.exe），便携包里跟着目录走。"""
+    cands = _uv_candidates(cfg)
     for p in cands:
         if p.exists():
             return p
-    raise SystemExit(f"找不到 uv：{cands[0]}（把 uv.exe 放 tools\\bin\\，或改 config.json 的 runtime.uv）")
+    raise SystemExit(uv_missing(cfg))
 
 
 def _base_version(v: str) -> str:
