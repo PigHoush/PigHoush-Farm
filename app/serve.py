@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ops import catalog, comfyver, discover, engine, enginemgr, packpin, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, scan, wfpacks, workflow  # noqa: E402
+from ops import catalog, comfyver, discover, engine, enginemgr, engineswap, packpin, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, scan, wfpacks, workflow  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
@@ -649,6 +649,40 @@ class Handler(BaseHTTPRequestHandler):
                         "staging": staging, "job": _read_ejob(dirs)})
         elif u.path == "/api/engine/job":
             self._json({"ok": True, **_read_ejob(dirs)})
+        elif u.path == "/api/envengine":
+            # 换引擎的只读预判：对池里每台别的引擎各算一遍「要不要重建依赖层」。
+            # 只读 engine.json + 扫 deps 两层，不碰 engine.listing()（那个会遍历全目录算体积）。
+            e_name = (parse_qs(u.query).get("name") or [""])[0]
+            if not e_name:
+                self._json({"ok": False, "msg": "缺 name"}, 400)
+                return
+            pdir = dirs["profiles"] / e_name
+            if not (pdir / "profile.toml").exists():
+                self._json({"ok": False, "msg": f"没有这个环境：{e_name}"}, 400)
+                return
+            cur_eng = str(launch._read_toml_head(pdir / "profile.toml").get("engine") or "")
+            opts = []
+            for mp in sorted(dirs["engines"].glob("*/engine.json")):
+                eid = mp.parent.name
+                if "@" in eid:
+                    continue
+                try:
+                    m = json.loads(mp.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    continue
+                row = {"id": eid, "python": m.get("python"), "torch": m.get("torch"),
+                       "cuda": m.get("cuda"), "borrowed": bool(m.get("borrowed")),
+                       "current": eid == cur_eng, "action": None, "why": None}
+                if eid != cur_eng:
+                    try:
+                        p = engineswap.plan(cfg, dirs, e_name, eid)
+                        row["action"] = p["action"]
+                        row["abi_changed"] = p["abi_changed"]
+                    except ValueError as exc:
+                        row["why"] = str(exc)
+                opts.append(row)
+            self._json({"ok": True, "name": e_name, "current": cur_eng, "options": opts,
+                        "deps": engineswap.deps_of(dirs, e_name)})
         elif u.path == "/api/packqueue":
             qs3 = parse_qs(u.query)
             nm = (qs3.get("name") or [""])[0]
@@ -728,6 +762,35 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._json({"ok": True, "done": cleaned,
                         "msg": "清掉了 " + ("、".join(cleaned) if cleaned else "没有半截目录")})
+            return
+
+        if u.path == "/api/envengine":
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads((self.rfile.read(length) or b"{}").decode("utf-8"))
+            except ValueError:
+                body = {}
+            job = _read_job(dirs, name)
+            if job.get("status") == "running":
+                self._json({"ok": False, "msg": f"这个环境正在跑 {job.get('kind')}，等它完再换"}, 409)
+                return
+            try:
+                res = engineswap.apply(cfg, dirs, name, str(body.get("engine") or ""),
+                                       rebuild=bool(body.get("rebuild")))
+            except ValueError as exc:
+                self._json({"ok": False, "msg": str(exc)}, 400)
+                return
+            rebound = bool(body.get("rebuild"))
+            if rebound:
+                # 依赖层清空了就必须重装，否则环境启动就报「不是有效的 Win32 程序」
+                threading.Thread(target=run_overlay, args=(cfg, dirs, name, "build"), daemon=True).start()
+            paths.log(cfg, f"web envengine {name}: {res['from']} -> {res['to']} rebuild={rebound}")
+            msg = f"已换到 {res['to']}"
+            if rebound:
+                msg += "，依赖层已清空，正在按新引擎重装（看「依赖」那条状态）"
+            elif res["need_rebuild"]:
+                msg += "——python 版本变了，依赖层还没重建，启动前必须重建"
+            self._json({"ok": True, **res, "msg": msg})
             return
 
         if u.path == "/api/start":

@@ -91,6 +91,10 @@
   .eb-grid label{color:var(--dy-text-dim);font-size:12px}
   .eb-grid input{background:transparent;border:1px solid var(--dy-hairline);border-radius:3px;color:var(--dy-text);font-size:12.5px;padding:4px 7px;font-family:ui-monospace,Consolas,monospace}
   .eb-grid input:focus{outline:none;border-color:var(--dy-accent-edge);background:var(--dy-accent-wash)}
+/* 换引擎弹层：可点的行只给 hover/选中态，当前那台不给点 */
+.pt tbody tr[data-eg]:hover td{background:var(--dy-accent-wash)}
+.pt tbody tr.eg-sel td{background:var(--dy-accent-wash);box-shadow:inset 2px 0 0 var(--dy-accent-edge)}
+.pt tbody tr.eg-cur td{color:var(--dy-text-dim)}
   .eb-preset{display:flex;align-items:center;gap:10px;padding:7px 9px;border:1px solid var(--dy-hairline);border-radius:3px;margin-bottom:6px;font-size:12.5px;cursor:pointer}
   .eb-preset:hover{border-color:var(--dy-accent-edge);background:var(--dy-accent-wash)}
   .eb-preset .pm{flex:1;font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--dy-text-mid)}
@@ -229,6 +233,20 @@
       <button class="btn" id="btnEbClose">关闭</button>
     </div>
     <div id="ebMsg" class="summary" style="margin-top:10px"></div>
+  </div>
+</div>
+
+<div id="egDlg" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:46;overflow:auto">
+  <div style="max-width:940px;margin:7vh auto;background:var(--dy-canvas);border:1px solid var(--dy-hairline);border-radius:3px;padding:20px 22px">
+    <h2 style="margin:0 0 4px;font-size:15px;font-weight:700" id="egTitle">换引擎</h2>
+    <div class="summary" id="egSub">换的是这个环境指向的运行时。python 主次版本不变就只改指针；变了，依赖层里带原生扩展的包全部失效，必须清空重装。</div>
+    <div id="egBody" style="margin:10px 0 4px"><div class="empty" style="padding:4px 0">读取中 …</div></div>
+    <div class="toolbar" style="padding:8px 0 0">
+      <button class="btn" id="btnEgGo" disabled>换指针</button>
+      <button class="btn" id="btnEgGoRebuild" disabled>换指针并重建依赖层</button>
+      <button class="btn" id="btnEgClose">关闭</button>
+    </div>
+    <div id="egMsg" class="summary" style="margin-top:10px"></div>
   </div>
 </div>
 
@@ -413,7 +431,8 @@ function render() {
   } else {
     document.getElementById('envTitle').textContent = env.name;
     kv.innerHTML = `
-      <dt>引擎</dt><dd class="mono">${env.engine || '—'}</dd>
+      <dt>引擎</dt><dd class="mono">${env.engine || '—'}
+        <button class="btn xs" id="btnEngSwap" style="margin-left:8px" ${env.running ? 'disabled title="先停再换"' : ''}>换引擎</button></dd>
       <dt>ComfyUI</dt><dd class="mono">${env.comfyui || '—'}
         <button class="btn xs" id="btnComfyVer" style="margin-left:8px" ${env.running ? 'disabled title="先停再换"' : ''}>换版本</button></dd>
       <dt>端口</dt><dd class="mono">${env.port || '—'} · 127.0.0.1</dd>
@@ -424,6 +443,8 @@ function render() {
       <dt>来源包</dt><dd class="mono">${env.source_package || '—'}</dd>`;
     const bcv = document.getElementById('btnComfyVer');
     if (bcv) bcv.onclick = () => cvOpen();
+    const bes = document.getElementById('btnEngSwap');
+    if (bes) bes.onclick = () => egOpen();
     bStart.disabled = env.running || !env.materialized;
     bStop.disabled = !env.running;
     bPre.disabled = false;
@@ -1072,6 +1093,127 @@ engList.addEventListener('click', async ev => {
     engJob.innerHTML = `<span style="color:var(--dy-stop)">删不了：${esc(err.message)}</span>`;
   }
 });
+
+// ---- 环境换引擎：python 主次版本变了，deps 里带原生扩展的包全失效，只能清空重装 ----
+const egDlg = document.getElementById('egDlg');
+const egBody = document.getElementById('egBody');
+const egMsg = document.getElementById('egMsg');
+const btnEgGo = document.getElementById('btnEgGo');
+const btnEgGoRebuild = document.getElementById('btnEgGoRebuild');
+let egData = null;
+let egPick = null;
+
+function egClose() {
+  egDlg.style.display = 'none';
+  btnEgGo.disabled = btnEgGoRebuild.disabled = true;
+  egMsg.textContent = '';
+  egData = null;
+  egPick = null;
+}
+
+function egSyncBtns() {
+  const o = egData && egData.options.find(x => x.id === egPick);
+  // 要重建的那台，「换指针」单独点必炸（deps 里全是旧 abi 的 .pyd），只给合并按钮
+  btnEgGo.disabled = !o || o.action === 'rebuild' || !!o.why;
+  btnEgGoRebuild.disabled = !o || !!o.why;
+  // 主按钮跟着「这一次该干什么」走：同 abi 推「换指针」，跨 abi 推「换指针并重建」
+  btnEgGo.classList.toggle('primary', !!o && o.action === 'pointer' && !o.why);
+  btnEgGoRebuild.classList.toggle('primary', !!o && o.action === 'rebuild' && !o.why);
+  egMsg.textContent = '';
+
+  if (!o) return;
+  if (o.action === 'rebuild') {
+    egMsg.innerHTML = `选的是 python ${esc(o.python || '?')}：主次版本变了，依赖层必须清空重装，只改指针启动会报「不是有效的 Win32 程序」。`;
+  } else if (o.action === 'pointer') {
+    egMsg.innerHTML = `python 主次版本不变（${esc(o.python || '?')}）：依赖层照用，只改指针即可；重建也可以，但没必要。`;
+  }
+}
+
+async function egOpen() {
+  egData = null;
+  egPick = null;
+  btnEgGo.disabled = btnEgGoRebuild.disabled = true;
+  egBody.innerHTML = '<div class="empty" style="padding:4px 0">读取中 …</div>';
+  egMsg.textContent = '';
+  egDlg.style.display = 'block';
+  document.getElementById('egTitle').textContent = `换引擎 · ${selected}`;
+  try {
+    const d = await fetch(`/api/envengine?name=${encodeURIComponent(selected)}`, { cache: 'no-store' }).then(x => x.json());
+    if (!d.ok) throw new Error(d.msg || '读取失败');
+    egData = d;
+    egRender();
+  } catch (err) {
+    egBody.innerHTML = `<div class="summary" style="color:var(--dy-stop)">${esc(err.message)}</div>`;
+  }
+}
+
+function egRender() {
+  const rows = egData.options;
+  if (!rows.length) {
+    egBody.innerHTML = '<div class="summary" style="margin:0">引擎池是空的：先去建一台引擎</div>';
+    return;
+  }
+  egBody.innerHTML = `<table class="pt"><thead><tr>
+      <th>引擎</th><th>python</th><th>torch</th><th>cuda</th><th>类型</th><th>换过去的代价</th>
+    </tr></thead><tbody>${rows.map(o => {
+      const cur = o.current;
+      const cost = cur ? '<span style="color:var(--dy-text-dim)">当前用的就是这台</span>'
+        : (o.why ? `<span class="summary">${esc(o.why)}</span>`
+          : (o.action === 'rebuild' ? '<span style="color:#c98a1a">要重建依赖层</span>' : '只改指针'));
+      return `<tr data-eg="${esc(o.id)}"${cur ? '' : ' style="cursor:pointer"'} class="${cur ? 'eg-cur' : ''}">
+        <td class="mono">${esc(o.id)}</td>
+        <td class="mono">${esc(o.python || '—')}</td>
+        <td class="mono">${esc(o.torch || '—')}</td>
+        <td class="mono">${esc(o.cuda || '—')}</td>
+        <td>${o.borrowed ? '<span class="bdg src">借用</span>' : '<span class="bdg pk">自建</span>'}</td>
+        <td>${cost}</td>
+      </tr>`;
+    }).join('')}</tbody></table>`;
+  egBody.querySelectorAll('tr[data-eg]').forEach(tr => {
+    tr.onclick = () => {
+      if (tr.classList.contains('eg-cur')) return;
+      egPick = tr.dataset.eg;
+      egBody.querySelectorAll('tr[data-eg]').forEach(x => x.classList.remove('eg-sel'));
+      tr.classList.add('eg-sel');
+      egSyncBtns();
+    };
+  });
+}
+
+async function egApply(rebuild) {
+  if (!egPick || !egData) return;
+  const o = egData.options.find(x => x.id === egPick) || {};
+  if (rebuild) {
+    const dep = egData.deps || null;
+    const n = dep && dep.native ? dep.native : 0;
+    if (!confirm(`会把 deps 里${n ? ` ${n} 个带原生扩展的包` : '整个依赖层'}送进回收站，再按新引擎重装（可能十几分钟）。继续？`)) return;
+  }
+  btnEgGo.disabled = btnEgGoRebuild.disabled = true;
+  egMsg.textContent = rebuild ? '换指针 + 重建依赖层，已开始 …' : '换指针 …';
+  try {
+    const r = await fetch(`/api/envengine?name=${encodeURIComponent(selected)}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ engine: egPick, rebuild }),
+    }).then(x => x.json());
+    if (!r.ok) {
+      egMsg.innerHTML = `<span style="color:var(--dy-stop)">换不了：${esc(r.msg || '未知原因')}</span>`;
+      egSyncBtns();
+      btnEgGo.disabled = false;
+      return;
+    }
+    egMsg.innerHTML = `${esc(r.msg || '已换')}${r.recycled ? `<br><span class="summary">旧依赖层：${esc(r.recycled)}</span>` : ''}`;
+    await load();
+    // 重建在后台跑，重新打开一次让列表里的「当前」跟着动
+    setTimeout(() => { if (egDlg.style.display === 'block') egOpen(); }, 800);
+  } catch (err) {
+    egMsg.innerHTML = `<span style="color:var(--dy-stop)">换不了：${esc(err.message)}</span>`;
+    btnEgGo.disabled = false;
+  }
+}
+
+document.getElementById('btnEgClose').onclick = egClose;
+btnEgGo.onclick = () => egApply(false);
+btnEgGoRebuild.onclick = () => egApply(true);
 
 // ---- 换 ComfyUI 版本：本地快照优先（秒切），远端 tag 按需拉 ----
 const cvDlg = document.getElementById('cvDlg');
@@ -1837,6 +1979,17 @@ if (new URLSearchParams(location.search).get('cv') === '1') {
 // 深链接：?eb=1 打开「新建引擎」弹层（截图/排障用）
 if (new URLSearchParams(location.search).get('eb') === '1') {
   setTimeout(() => engNew(), 1600);
+}
+
+// 深链接：?eg=1 打开「换引擎」弹层（要配合 ?env=<环境名>）；&egpick=<引擎 id> 顺带点选一行
+if (new URLSearchParams(location.search).get('eg') === '1') {
+  const egWant = new URLSearchParams(location.search).get('egpick');
+  setTimeout(async () => {
+    await egOpen();
+    if (!egWant) return;
+    const tr = Array.from(egBody.querySelectorAll('tr[data-eg]')).find(x => x.dataset.eg === egWant);
+    if (tr) tr.click();
+  }, 1600);
 }
 
 // 深链接：?wf=<工作流文件路径> 直接分析（截图/排障用）；&plan=1 顺带弹「装缺失包」预演
