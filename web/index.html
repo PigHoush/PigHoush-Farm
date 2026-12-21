@@ -2437,8 +2437,10 @@ function pollJob(name, onDone) {
     try {
       const d = await (await fetch('/api/job?name=' + encodeURIComponent(name), { cache: 'no-store' })).json();
       if (d.status === 'running') {
-        // 扫描大包要一两分钟（要逐个数模型文件），只说「正在扫描」会让人以为卡死
-        jobMsg.textContent = (d.kind === 'propose' ? '正在扫描' : '正在物化') + ` … 已 ${sec}s`;
+        // 后端会在物化后接着装基础依赖，进度写在 msg 里；没有 msg 才退回通用文案。
+        // 扫描大包要一两分钟（要逐个数模型文件），只说「正在扫描」会让人以为卡死。
+        const base = d.msg || (d.kind === 'propose' ? '正在扫描' : '正在物化');
+        jobMsg.textContent = `${base} · 已 ${sec}s`;
         return;
       }
       clearInterval(jobTimer);
@@ -2454,7 +2456,9 @@ function pollJob(name, onDone) {
           const pfRows = pf.rows || [];
           jobMsg.textContent = `物化完成 · 体检 ${pf.ok || 0} 项通过 / ${pf.warn || 0} 项提醒 / ${pf.block || 0} 项阻断`;
           jobRows.innerHTML =
-            (d.report || []).slice(-8).map(x => `<div class="pf-row ok"><span class="mk">·</span><span class="dt">${esc(x)}</span></div>`).join('')
+            // 基础依赖是物化后自动跟上的一段，先说它跳过了还是装好了，快 6 分钟没白等
+            (d.deps ? `<div class="pf-row ok"><span class="mk">·</span><span class="dt">基础依赖：${esc(d.deps)}</span></div>` : '')
+            + (d.report || []).slice(-8).map(x => `<div class="pf-row ok"><span class="mk">·</span><span class="dt">${esc(x)}</span></div>`).join('')
             + (pfRows.length ? '<div class="summary" style="margin-top:8px">物化后体检</div>' + rowsHtml(pfRows) : '');
           selected = name;
           load();

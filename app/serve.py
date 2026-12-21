@@ -265,6 +265,88 @@ def run_propose(cfg: dict, dirs: dict, name: str, package: str) -> None:
         _write_job(dirs, name, {"kind": "propose", "status": "error", "msg": f"{type(exc).__name__}: {exc}"})
 
 
+def _basedeps_needed(dirs: dict, name: str) -> tuple[bool, str]:
+    """物化后要不要顺手装基础依赖。
+
+    判断标准是「现在能不能 import yaml / torchsde / aiohttp」，不是「有没有装过记录」——
+    老环境（这个入口出现前就建好的）本来就能跑，不能每次物化都白跑五六分钟。
+    """
+    st = basedeps.status(dirs, name)
+    state = st.get("status")
+    v = st.get("verify") or {}
+    if v.get("ok") and not (v.get("shadow_torch") or []):
+        return False, ("实测可导入" if st.get("source") == "probe"
+                       else f"已装 {st.get('installed')} 个")
+    if state == "idle":
+        return True, "还没装"
+    return True, f"{state}：{(v.get('msg') or '导入没过')[:60]}"
+
+
+def _follow_basedeps_log(dirs: dict, name: str, stop: threading.Event, log: Path) -> None:
+    """把 basedeps.log 的动静推进 web_job —— 装六分钟，得让人看得见在干什么。
+
+    uv 的同一批里常常只有一行「Resolved」，一小时里都不变，所以带上日志体积：
+    体积在涨就说明还在装，不用猜是不是卡了。
+    """
+    last = ""
+    while not stop.wait(2):
+        try:
+            if not log.exists():
+                continue
+            size = log.stat().st_size
+            with log.open("rb") as f:
+                f.seek(max(0, size - 4000))
+                chunk = f.read().decode("utf-8", "replace")
+        except OSError:
+            continue
+        line = next((ln.strip() for ln in reversed(chunk.splitlines()) if ln.strip()), "")
+        if not line:
+            continue
+        msg = f"正在装基础依赖（约 5–8 分钟）· 日志 {max(1, size // 1024)} KB：{line[:80]}"
+        if msg == last:
+            continue
+        last = msg
+        _write_job(dirs, name, {
+            "kind": "materialize", "status": "running", "stage": "basedeps",
+            "at": datetime.now().isoformat(timespec="seconds"),
+            "msg": msg,
+        })
+
+
+def _auto_basedeps(cfg: dict, dirs: dict, name: str) -> str:
+    """物化完成后紧接着把基础依赖补上，返回一句给人看的结果。
+
+    为什么要连在物化后面：新环境十次有九次缺 yaml / torchsde，留一个「点一下按钮再等
+    六分钟」的断点，等于把零点击流程停在最后一步。失败不抛——物化本身是成功的，
+    依赖没装上就照实体检里报 warn，别把整个任务判成 error。
+    """
+    need, why = _basedeps_needed(dirs, name)
+    if not need:
+        return f"跳过（{why}）"
+    _write_job(dirs, name, {
+        "kind": "materialize", "status": "running", "stage": "basedeps",
+        "at": datetime.now().isoformat(timespec="seconds"),
+        "msg": f"物化完成，正在装 ComfyUI 基础依赖（{why}），约 5–8 分钟",
+    })
+    log = dirs["profiles"] / name / "state" / "basedeps.log"
+    stop = threading.Event()
+    threading.Thread(target=_follow_basedeps_log, args=(dirs, name, stop, log), daemon=True).start()
+    try:
+        doc = basedeps.install(cfg, dirs, name)
+        v = doc.get("verify") or {}
+        bad = doc.get("failed") or []
+        if v.get("ok"):
+            return (f"已装 {doc.get('installed')} 个 · torch {v.get('torch') or '?'} · CUDA "
+                    + ("可用" if v.get("cuda") else "不可用"))
+        return f"装完但体检没过：{(v.get('msg') or '导入失败')[:70]}" + (f"；失败 {len(bad)} 个" if bad else "")
+    except SystemExit as exc:
+        return f"没做成：{exc}"
+    except Exception as exc:  # noqa: BLE001 — 自动环节不能把物化拖成失败
+        return f"异常：{type(exc).__name__}: {exc}"
+    finally:
+        stop.set()
+
+
 def run_materialize(cfg: dict, dirs: dict, name: str, package: str) -> None:
     _write_job(dirs, name, {"kind": "materialize", "status": "running", "at": datetime.now().isoformat(timespec="seconds")})
     try:
@@ -282,18 +364,22 @@ def run_materialize(cfg: dict, dirs: dict, name: str, package: str) -> None:
         cfg["_engine_id"] = declared or profile.engine_id(data)
         cfg["_sharing"] = profile.classify_nodes(data["nodes"])
         result = materialize.materialize(cfg, dirs, name, data)
+        # 物化完先把基础依赖补上，再体检——新环境缺 yaml/torchsde 是常态，留着让人点一下
+        # 再等六分钟，零点击就断在最后一步。装失败只记一句话，不影响物化本身的结论。
+        dep = _auto_basedeps(cfg, dirs, name)
         # 物化只回答「目录抄对了没有」；「现在能不能起」得当场算一遍——
         # 否则用户还要再点一次「预检」，才知道缺基础依赖、端口被占、来源包已不可读。
         pf = _preflight(cfg, dirs, name)
         _write_job(dirs, name, {
             "kind": "materialize", "status": "done", "at": datetime.now().isoformat(timespec="seconds"),
             "report": result["report"],
+            "deps": dep,
             "preflight": {
                 "block": pf.get("block"), "warn": pf.get("warn"), "ok": pf.get("ok"),
                 "rows": pf.get("rows") or [],
             },
         })
-        paths.log(cfg, f"web materialize {name}: worktree={result['worktree']}")
+        paths.log(cfg, f"web materialize {name}: worktree={result['worktree']} deps={dep}")
     except SystemExit as exc:
         _write_job(dirs, name, {"kind": "materialize", "status": "error", "msg": str(exc)})
     except Exception as exc:  # noqa: BLE001

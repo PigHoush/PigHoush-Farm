@@ -80,10 +80,13 @@ def _run(cmd: list[str], log_file: Path, cwd: Path | None = None, env: dict | No
     不覆盖的话 uv 会绕开命令行给的 --index-url 去镜像抓包——torch 就是这么被抓成 CPU 版的。
     """
     log_file.parent.mkdir(parents=True, exist_ok=True)
+    tail: list[str] = []
     with open(log_file, "a", encoding="utf-8", errors="replace") as f:
         f.write(f"\n$ {' '.join(cmd)}\n")
         f.flush()
-        proc = subprocess.run(
+        # 流式而不是 subprocess.run：一个 requirements 要装三五分钟，整段缓冲意味着
+        # 界面上只能看到「正在装」三个字干等；逐行写文件后，跟随线程能报「装到哪一个包」。
+        proc = subprocess.Popen(
             cmd,
             cwd=str(cwd) if cwd else None,
             env=env,
@@ -92,14 +95,22 @@ def _run(cmd: list[str], log_file: Path, cwd: Path | None = None, env: dict | No
             text=True,
             encoding="utf-8",
             errors="replace",
+            bufsize=1,
         )
-        out = proc.stdout or ""
-        f.write(out)
-        f.flush()
-    tail = [ln for ln in out.strip().splitlines() if ln.strip()][-4:]
-    for ln in tail:
+        try:
+            if proc.stdout is not None:
+                for line in proc.stdout:
+                    f.write(line)
+                    f.flush()
+                    tail.append(line)
+                    if len(tail) > 4:
+                        tail.pop(0)
+        finally:
+            proc.wait()
+        rc = proc.returncode
+    for ln in [x for x in tail if x.strip()]:
         print("   " + ln.strip())
-    return proc.returncode
+    return rc
 
 
 def _env_for_uv(cfg: dict, staging: Path, default_index: str) -> dict:
