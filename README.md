@@ -3,7 +3,7 @@
 **ComfyUI 多环境农场** —— 每个环境对应一份清单，目录由管理器依据清单物化。多环境并行互不冲突：引擎、源码、节点包各存一份共用，模型仅记录路径、不做复制。
 
 <p>
-  <img alt="version" src="https://img.shields.io/badge/version-0.11.46-blue">
+  <img alt="version" src="https://img.shields.io/badge/version-0.11.47-blue">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-lightgrey">
   <img alt="python" src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white">
   <img alt="deps" src="https://img.shields.io/badge/dependencies-0-brightgreen">
@@ -60,6 +60,16 @@ Python / Torch / CUDA 的组合集中在一张表中，各引擎的占用环境�
 ![预检](docs/images/preflight.png)
 
 *H3-视频的预检：18 项通过、2 项提醒、0 项阻断。截图里的 `D:` 为示例盘位。*
+
+### 装依赖与撤回
+
+预检指出某几个节点缺依赖时，从那条节点行直接打开装依赖弹层：先列清这次要装什么、哪些包归引擎所有不代装、哪些行只记账不执行，确认后再开装。装完对着 deps 实际列表回读一遍 import 冒烟。
+
+装的过程中失败是常事——包已下架、wheel 与 Python 版本不配。失败项单独列出，同时给一个「回到操作前」：装之前记了 deps 的包清单，这一步按清单把这次新增的包连 dist-info 一起删掉。被顶掉版本的包，旧文件已经被覆盖，撤回后要按原版本重装——所以只有确实顶掉了版本，界面才会说这句话。
+
+![装依赖失败与回到操作前](docs/images/rollback.png)
+
+*一个节点两条依赖：一条装上、一条装不上。失败项与「影子」（deps 里版本盖过引擎）分开标注，底部是「回到操作前」。截图里的节点名与包名为演示用。*
 
 ### 新机缺 uv
 
@@ -184,6 +194,7 @@ python app\cli.py relink      # 整包迁移至其他磁盘/机器后重挂 junc
 
 | 版本 | 要点 |
 |---|---|
+| v0.11.47 | 回滚入口的文案分情况：这次没有包被顶版本时只说「落进 N 个新包」，真顶掉了才补「其中 M 个覆盖了已有版本，撤回后要按原版本重装」。原来这半句无条件输出，等于对着一个干净的现场报损 |
 | v0.11.46 | 回滚接进界面：装依赖失败且这次确实落了新包时，结果区多一行「回到操作前」，`POST /api/nodedeps-rollback` 直接删掉那批新增包并清空记录，界面回读预检；同版更新界面截图（重截总览、新增预检图） |
 | v0.11.45 | 装依赖失败能回到操作前：装前记 deps 包清单，装完落 `state/deps-rollback.json`，`nodedeps-rollback` 按清单删掉这次新增的包（被顶版本还原不了，`bin`/`Scripts` 与共用 namespace 一律保留） |
 | v0.11.44 | 停服先停队列再杀进程（`/queue clear` + `/interrupt`，等 3 秒收尾，实测 4.8 s）；端口被占报出占用者 PID 与进程名；修掉 `port_free` 的 Windows 假绿——`SO_REUSEADDR` 允许绑到已监听端口，旧写法让端口检查从未生效 |

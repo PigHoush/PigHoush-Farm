@@ -116,7 +116,7 @@
     <img class="logo-img" id="brandIcon" src="static/brand/icon-white.png" alt="PigHoush">
     <div class="brand">
       <span>PigHoush</span><span class="sub">Farm</span>
-      <span class="ver-tag" id="verTag">v0.11.46</span>
+      <span class="ver-tag" id="verTag">v0.11.47</span>
     </div>
   </div>
   <div class="brand-block">
@@ -682,8 +682,13 @@ document.getElementById('btnNdGo').onclick = async () => {
     // 全失败 = 还在操作前，给个按钮只会让人以为有东西可撤。
     const rb = s.rollback || {};
     if ((s.failed || []).length && rb.added) {
+      // 「被顶掉版本」这半句必须跟 changed 走：没有包被顶的时候仍然写出来，
+      // 就等于对着一个干净的现场说「旧文件已覆盖」，人会以为自己弄坏了什么。
+      const tail = rb.changed
+        ? `，其中 ${rb.changed} 个覆盖了已有版本（旧文件已被覆盖，撤回后要按原版本重装）`
+        : '';
       box.insertAdjacentHTML('beforeend',
-        `<div class="pf-row warn"><span class="mk">↩</span><span class="dt">这次落进 ${rb.added} 个新包${rb.changed ? `、顶掉 ${rb.changed} 个已有版本` : ''}。被顶掉版本的旧文件已覆盖，撤回后要按原版本重装</span><span class="it" style="text-align:right"><a class="nd-link" data-rb="1">回到操作前</a></span></div>`);
+        `<div class="pf-row warn"><span class="mk">↩</span><span class="dt">这次落进 ${rb.added} 个新包${tail}</span><span class="it" style="text-align:right"><a class="nd-link" data-rb="1">回到操作前</a></span></div>`);
       box.onclick = async (e) => {
         const a = e.target.closest('[data-rb]');
         if (!a) return;
