@@ -51,6 +51,12 @@ python / torch / CUDA 的组合摊在一张表里，谁在被哪个环境用着�
 
 *引擎池与节点包池。节点包按 commit 入池，环境里是 junction，多环境共用同一份字节。*
 
+### 新机缺 uv
+
+`tools/bin/` 在 `.gitignore` 里，`uv.exe` 不进仓——所以「整个目录拷走」能跑，「只 clone 源码」必然缺这一块，而装引擎第一步就要它。同一个弹窗顶上会多一条提示和一个按钮，点一下从官方 release 取、按 `.sha256` 校验、落盘后再跑一次 `uv --version` 确认真能执行（文件存在 ≠ 能用）。
+
+![缺 uv 时的提示](docs/images/uvboot.png)
+
 ---
 
 ## 快速开始
