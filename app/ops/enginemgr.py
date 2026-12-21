@@ -7,6 +7,8 @@
 三条不肯让步的规矩：
   - **组合不猜**：可选组合只从池里已经在跑的引擎反推（它们记着 python/torch/vision/audio
     与索引地址），不维护一张「我记得 torch 2.x 配哪个 vision」的手抄表。
+    唯一的例外是「池是空的」那一刻：给一条照抄实测装机事实的引导项（见 BUILTIN_PRESETS），
+    它带日期与出处，池里一有引擎就不再出现。
   - **在用的引擎不删**：任何 profile 的 `engine` 指着它就拒，先改环境再删。
   - **删就送回收站**：和 comfyver 的清理同一套（Microsoft.VisualBasic SendToRecycleBin），
     3 GB 的 torch 装错一次不至于要重下一天。
@@ -24,6 +26,20 @@ from . import launch as _launch
 from . import paths as _paths
 
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9._\-]{2,40}$")
+
+# 空池引导：新机第一次打开「新建引擎」，池里没有任何引擎可反推，界面只能让人手填
+# python / torch / vision / audio / index 五格 —— 而建引擎正是整条链路的第一块砖。
+# 这几条**不是**版本表，是「本机真装成过的那一台」的装机事实（照抄 engine.json），
+# 带日期与出处；只在池空时露脸，池里一有引擎就完全不参与，免得和真实装机事实抢位置。
+# 过期怎么办：拿一台真装成引擎的 engine.json 覆盖这里，别凭记忆改版本号。
+BUILTIN_PRESETS: list[dict] = [
+    {
+        "python": "3.13.18", "torch": "2.13.0", "torchvision": "0.28.0", "torchaudio": "2.11.0",
+        "index": "https://download.pytorch.org/whl/cu130", "cuda": "13.0",
+        "engines": [], "used_by": [], "builtin": True,
+        "note": "内置推荐 · 2026-12-21 实测可用：uv 0.14.0 装成，torch 2.13.0 / vision 0.28.0 / audio 2.11.0（cu130）",
+    },
+]
 
 
 def presets(dirs: dict) -> list[dict]:
@@ -64,7 +80,9 @@ def presets(dirs: dict) -> list[dict]:
         for u in users.get(name, []):
             if u not in row["used_by"]:
                 row["used_by"].append(u)
-    return sorted(seen.values(), key=lambda r: str(r.get("torch") or ""), reverse=True)
+    rows = sorted(seen.values(), key=lambda r: str(r.get("torch") or ""), reverse=True)
+    # 池是空的（新机第一屏）才给引导项；有引擎就只认实测事实，别让引导项混进去。
+    return rows or [dict(p) for p in BUILTIN_PRESETS]
 
 
 def who_uses(dirs: dict, eng_id: str) -> list[str]:

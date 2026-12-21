@@ -219,7 +219,7 @@
     <h2 style="margin:0 0 4px;font-size:15px;font-weight:700">新建引擎</h2>
     <div class="summary">引擎是一份独立的 python + torch 运行时，落在 <code>engines\&lt;id&gt;</code>；建好之后所有环境都能引用它，不复制第二份。下载约 2–3 GB，全程不占显卡。</div>
 
-    <div class="side-title" style="margin:12px 0 6px">一、用现成组合（从池里已有的引擎反推，版本搭配是装过的那台说了算）</div>
+    <div class="side-title" style="margin:12px 0 6px">一、用现成组合（点一下填好参数；池里有引擎就按装过的那台反推，池空时给一条实测推荐）</div>
     <div id="ebPresets"><div class="empty" style="padding:4px 0">读取中 …</div></div>
 
     <div class="side-title" style="margin:16px 0 6px">二、参数（点上面的组合会填好，也可以手改）</div>
@@ -1645,7 +1645,7 @@ function ebRenderPresets(list) {
       <div class="pm">python ${esc(p.python)} · torch ${esc(p.torch)}
         ${p.torchvision ? ' · vision ' + esc(p.torchvision) : ''}
         ${p.cuda ? ' · cuda ' + esc(p.cuda) : ''}</div>
-      <div class="pb">${p.used_by.length ? '被 ' + esc(p.used_by.join('、')) + ' 用着' : '暂无人用'}</div>
+      <div class="pb">${esc(p.note || (p.used_by.length ? '被 ' + p.used_by.join('、') + ' 用着' : '暂无人用'))}</div>
       <button class="btn xs">用这个</button>
     </div>`).join('');
   box.querySelectorAll('[data-ebpi]').forEach(el => {

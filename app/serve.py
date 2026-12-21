@@ -1532,8 +1532,12 @@ def run_engbuild(cfg: dict, dirs: dict, spec: dict) -> None:
                            "meta": meta, "stage": "装完并已切换"})
         paths.log(cfg, f"engine build ok {eng_id}: torch={meta.get('torch')} cuda={meta.get('cuda')}")
     except BaseException as exc:  # noqa: BLE001 — engine.build 失败抛的是 SystemExit
+        # 只说人话：SystemExit / RuntimeError 是本项目内部收口用的类型名，甩到界面上
+        # 只会让人以为程序崩了。异常自己带着说明（如「torch 安装失败（见 …）」）就用它，
+        # 只有 str 为空（裸 raise）时才把类型名顶上。
+        text = str(exc).strip() or type(exc).__name__
         _write_ejob(dirs, {"kind": "engine-build", "status": "error", "id": eng_id,
-                           "msg": f"{type(exc).__name__}: {exc}"[:400]})
+                           "msg": text[:400]})
         paths.log(cfg, f"engine build fail {eng_id}: {exc}")
 
 
