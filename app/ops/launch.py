@@ -130,6 +130,19 @@ def start(cfg: dict, dirs: dict, name: str, wait_sec: int = 240) -> int:
             "HF_HUB_CACHE": str(dirs["cache"] / "hf" / name / "hub"),
         }
     )
+    # 有些包（llama_cpp 就是）只要看见 CUDA_PATH 就无条件 os.add_dll_directory(CUDA_PATH\bin)，
+    # 压根不检查目录在不在。机器上残留一个指向空壳 toolkit 的 CUDA_PATH（本机是 v12.8，
+    # 目录在、里面没有 bin）时，节点 import 直接 FileNotFoundError——比没有这个变量更糟。
+    # 指向不存在的 bin 就整个剔掉，让这些包走各自 lib 里带的 DLL。
+    _cuda = env.get("CUDA_PATH", "")
+    if _cuda and not os.path.isdir(os.path.join(_cuda, "bin")):
+        for _k in [k for k in list(env) if k == "CUDA_PATH" or k.startswith("CUDA_PATH_V")]:
+            env.pop(_k, None)
+        try:
+            from . import paths as _paths
+            _paths.log(cfg, f"launch {name}: CUDA_PATH={_cuda} 下没有 bin，已从子进程环境剔除")
+        except Exception:  # noqa: BLE001 — 记日志失败不该挡住启动
+            pass
     # 环境级依赖层前置到 PYTHONPATH：引擎只背底座，各环境自己的包放 profiles\<名>\deps。
     # PYTHONPATH 排在 site-packages 之前，所以同名包以本环境 overlay 为准（冲突时不被引擎盖掉）。
     deps = pdir / "deps"
