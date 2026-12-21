@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import re
 import socket
 import sys
 import threading
@@ -80,6 +81,85 @@ def _tail(path: Path, lines: int = 12) -> list[str]:
     ansi = __import__("re").compile(r"\x1b\[[0-9;]*m")
     rows = [ansi.sub("", r) for r in rows if "FETCH ComfyRegistry" not in r]
     return rows[-lines:]
+
+
+def _ver_tuple(text: str) -> tuple[int, ...]:
+    """版本串折成可比元组。`17.0.0+cu129` 这类本地标记先切掉，免得把 cu129 当修订号。"""
+    core = str(text).split("+", 1)[0]
+    return tuple(int(x) for x in re.findall(r"\d+", core)) or (0,)
+
+
+def _installed_ver(bases: list[Path], pkg: str) -> tuple[str | None, Path | None]:
+    """在若干 site-packages 里找 `<pkg>-<ver>.dist-info`。
+
+    后传的 base 优先（环境 deps 盖引擎）。只看 dist-info 目录名，不起子进程——
+    预检要能在几百毫秒内出结果，`importlib.metadata` 每次都要拉一个解释器。
+    """
+    key = pkg.lower().replace("-", "_")
+    hit: tuple[str, Path] | None = None
+    for base in bases:
+        if not base.is_dir():
+            continue
+        for d in base.glob(f"{key}-*.dist-info"):
+            hit = (d.name[len(key) + 1: -len(".dist-info")], base)
+    return hit or (None, None)
+
+
+def _deps_compat(dirs: dict, name: str, head: dict) -> dict:
+    """快照 requirements.txt 钉了版本的包，跟「引擎 + 环境 deps」实装的版本对不对得上。
+
+    一套引擎伺候多个快照时，必然有快照要得比引擎装的新。本机实测：SUNO 的快照
+    0.37.0 要 comfy-aimdo==0.5.5 / comfy-kitchen==0.2.35 / av>=17.0.0，引擎里只有
+    0.4.11 / 0.2.26 / 16.1.0，一路启动到 `import comfy.storage` 才崩，报的还是
+    `No module named 'comfy_aimdo.storage'` 这种看不出所以然的一句话。
+    这些版本全在 requirements.txt 里写死着，没必要等点了启动才知道。
+    """
+    sha = str(head.get("comfyui") or "").strip()
+    req = dirs["sources"] / "wt" / sha[:12] / "requirements.txt"
+    if not sha or not req.is_file():
+        return {"level": "info", "item": "依赖配套", "detail": "快照里没有 requirements.txt，跳过"}
+    bases = [dirs["engines"] / str(head.get("engine") or "") / "python" / "Lib" / "site-packages"]
+    deps = dirs["profiles"] / name / "deps"
+    if deps.is_dir():
+        bases.append(deps)
+    bad: list[str] = []
+    missing: list[str] = []
+    checked = 0
+    try:
+        lines = req.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError as exc:
+        return {"level": "info", "item": "依赖配套", "detail": f"requirements.txt 读不了：{exc}"}
+    for raw in lines:
+        line = raw.split("#", 1)[0].strip()
+        m = re.match(r"^([A-Za-z0-9_.\-]+)\s*(==|>=|~=)\s*(\d[0-9A-Za-z_.\-]*)$", line)
+        if not m:
+            continue
+        pkg, op, want = m.group(1), m.group(2), m.group(3)
+        have, where = _installed_ver(bases, pkg)
+        checked += 1
+        if have is None:
+            missing.append(pkg)
+            continue
+        hv, wv = _ver_tuple(have), _ver_tuple(want)
+        if op == "==" and hv[: len(wv)] != wv:
+            bad.append(f"{pkg} 要 {op}{want}，实装 {have}")
+        elif op in (">=", "~=") and hv < wv:
+            bad.append(f"{pkg} 要 {op}{want}，实装 {have}")
+    if not checked:
+        return {"level": "info", "item": "依赖配套", "detail": "requirements.txt 里没有钉版本的包"}
+    if bad or missing:
+        parts = bad[:3]
+        if missing:
+            parts.append("没装：" + "、".join(missing[:3]))
+        more = len(bad) + len(missing) - len(parts)
+        detail = "；".join(parts) + (f"（共 {len(bad) + len(missing)} 项）" if more > 0 else "")
+        return {
+            "level": "warn",
+            "item": "依赖配套",
+            "detail": detail,
+            "fix": "按快照 requirements.txt 装到 profiles\\<名>\\deps 覆盖引擎；或给这个环境换配套的引擎",
+        }
+    return {"level": "ok", "item": "依赖配套", "detail": f"钉版本的 {checked} 个包都对得上"}
 
 
 def _preflight(cfg: dict, dirs: dict, name: str) -> dict:
@@ -156,6 +236,7 @@ def _preflight(cfg: dict, dirs: dict, name: str) -> dict:
                 "detail": f"{lead} · torch {bd_v.get('torch') or '?'} · CUDA "
                           + ("可用" if bd_v.get("cuda") else "不可用（查 deps 是不是把引擎那份盖了）"),
             })
+    rows.append(_deps_compat(dirs, name, head))
     yml = pdir / "base" / "extra_model_paths.yaml"
     rows.append({
         "level": "ok" if yml.exists() else "warn",
