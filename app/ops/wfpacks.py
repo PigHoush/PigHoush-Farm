@@ -20,13 +20,13 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import time
 import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
 
+from . import comfyver
 from . import materialize as _mat
 from . import nodedeps as _nd
 from . import paths as _paths
@@ -221,21 +221,23 @@ def _link_state(p: Path) -> tuple[str, str]:
 
 
 def _git(cfg: dict, args: list[str], log: Path, cwd: Path | None = None, timeout: int = 900):
-    proxy = _proxy(cfg)
-    cmd = ["git"]
-    if proxy:
-        cmd += ["-c", f"http.proxy={proxy}", "-c", f"https.proxy={proxy}"]
-    cmd += args
-    env = dict(os.environ)
-    env["GIT_TERMINAL_PROMPT"] = "0"  # 没有令牌时就报错，绝不能卡在等输入上
-    env["GCM_INTERACTIVE"] = "never"
-    p = subprocess.run(
-        cmd, cwd=str(cwd) if cwd else None, capture_output=True, text=True,
-        encoding="utf-8", errors="replace", env=env, timeout=timeout,
-    )
+    """git 调用统一走 comfyver（代理规则与「没装 git」的处理都在那边），这里只多一件事：落盘。
+
+    v0.11.35 之前这是第二份实现，且代理只认 `net.proxy`；切过去之后跟着 comfyver 走
+    `net.git_proxy → net.proxy`，git 与 HTTP 下载从此可以分开配（`_opener` 仍只认 net.proxy，
+    因为它是给 Registry / GitHub API 的请求用的，不是给 git 用的）。
+
+    日志里不再回显 `-c http.proxy=...`：命令本身没变，但代理地址不必落到日志文件里。
+    """
     log.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        p = comfyver._git(args, cfg, cwd=cwd, timeout=timeout)
+    except comfyver.NoGit as exc:
+        with log.open("a", encoding="utf-8") as fh:
+            fh.write(f"$ git {' '.join(args)}\n{exc}\nrc=no-git\n\n")
+        raise
     with log.open("a", encoding="utf-8") as fh:
-        fh.write(f"$ {' '.join(cmd)}\n")
+        fh.write(f"$ git {' '.join(args)}\n")
         if p.stdout:
             fh.write(p.stdout[-4000:] + "\n")
         if p.stderr:

@@ -17,21 +17,17 @@ import os
 import subprocess
 from pathlib import Path
 
-from . import materialize, nodedeps, pool
+from . import comfyver, materialize, nodedeps, pool
 
 
 def _git(args: list[str], cwd: Path, cfg: dict, timeout: int = 120) -> subprocess.CompletedProcess:
-    env = dict(os.environ)
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    env["GCM_INTERACTIVE"] = "never"
-    cmd = ["git"]
-    net = cfg.get("net") or {}
-    px = str(net.get("git_proxy") or net.get("proxy") or "").strip()
-    if px:
-        cmd += ["-c", f"http.proxy={px}", "-c", f"https.proxy={px}"]
-    cmd += args
-    return subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", env=env, timeout=timeout)
+    """git 调用统一走 comfyver：代理只从 config 读，缺 git 时抛 NoGit 说人话。
+
+    v0.11.35 之前这里是第二份实现（自己拼 `-c http.proxy=...`）。两份实现的问题是
+    代理规则一改就得改两处，漏一处就是「配了代理却不生效」，而它偏偏只在真正要联网的
+    时候才暴露。现在只剩 comfyver 一份。
+    """
+    return comfyver._git(args, cfg, cwd=cwd, timeout=timeout)
 
 
 def _commit_info(gitdir: Path, cfg: dict) -> dict:

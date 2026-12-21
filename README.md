@@ -3,7 +3,7 @@
 **ComfyUI 多环境农场** —— 一个环境一张清单，目录由管理器按清单物化。多开不打架：引擎、源码、节点包共用一份，模型只指路径不复制。
 
 <p>
-  <img alt="version" src="https://img.shields.io/badge/version-0.11.34-blue">
+  <img alt="version" src="https://img.shields.io/badge/version-0.11.35-blue">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-lightgrey">
   <img alt="python" src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white">
   <img alt="deps" src="https://img.shields.io/badge/dependencies-0-brightgreen">
@@ -162,6 +162,7 @@ python app\cli.py relink      # 整包搬到别的盘/机器后，重挂 junctio
 
 | 版本 | 要点 |
 |---|---|
+| v0.11.35 | git 出口收成一个：`packpin` / `wfpacks` 原来各有一份自己的 git 调用，合到 `comfyver._git`，没装 git 时三处都说人话（回 400 + `no_git`），不再甩 `WinError 2` |
 | v0.11.34 | README 门面重做：三张界面图、徽章、长段落拆成表格，修掉两处被转义吃掉的字符 |
 | v0.11.33 | 没装 git 时说人话：`comfyver._git()` 抛 `NoGit` 并给两条路（装 git / 直接拿现有目录当源码目录）；`tags()` 回 `ok:False` + 旧缓存，不让整块变 500 |
 | v0.11.32 | 新机缺 uv 自己补：从 astral-sh/uv 官方 release 取、按 `.sha256` 校验、解进 `tools\bin\`、再跑一次 `uv --version` 确认能用 |

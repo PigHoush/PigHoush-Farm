@@ -449,6 +449,10 @@ def run_wfinstall(cfg: dict, dirs: dict, name: str, keys: list[str], with_deps: 
         paths.log(cfg, f"web wf-install {name}: ok={res['ok']} fail={res['failed']}")
     except SystemExit as exc:
         _write_job(dirs, name, {"kind": "wf-install", "status": "error", "msg": str(exc)})
+    except comfyver.NoGit as exc:
+        # 整批装不下去，但要说清是缺 git，而不是丢一串 WinError 2
+        _write_job(dirs, name, {"kind": "wf-install", "status": "error",
+                                "msg": str(exc), "no_git": True})
     except Exception as exc:  # noqa: BLE001
         _write_job(dirs, name, {"kind": "wf-install", "status": "error",
                                 "msg": f"{type(exc).__name__}: {exc}"})
@@ -752,6 +756,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 self._json({"ok": True, **packpin.versions(dirs, cfg, repo)})
+            except comfyver.NoGit as exc:
+                # 池内版本的 commit 信息也是 git 读出来的，没装 git 时这条一起说人话
+                self._json({"ok": False, "msg": str(exc), "no_git": True}, 400)
             except FileNotFoundError as exc:
                 self._json({"ok": False, "msg": str(exc)}, 404)
         elif u.path == "/api/packupd":
@@ -763,6 +770,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 res = packpin.updates(cfg, dirs, repo, ver)
+            except comfyver.NoGit as exc:
+                # 没装 git 时 FileNotFoundError 原本落进下面的 OSError 分支，
+                # 显示成「[WinError 2] 系统找不到指定的文件」。单独接住，直接给能照着做的话。
+                self._json({"ok": False, "msg": str(exc), "no_git": True}, 400)
+                return
             except (subprocess.TimeoutExpired, OSError) as exc:
                 self._json({"ok": False, "msg": f"查上游失败：{exc}"}, 400)
                 return
