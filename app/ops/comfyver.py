@@ -38,6 +38,22 @@ def _proxy(cfg: dict) -> str:
     return str(net.get("git_proxy") or net.get("proxy") or "").strip()
 
 
+class NoGit(RuntimeError):
+    """本机没有 git。
+
+    继承 RuntimeError 是有意的：`/api/comfyver/pull` 已经 catch RuntimeError 回 400，
+    这里只管把话说明白，接口层不用跟着改。缺 git 时 `subprocess` 抛的是
+    `FileNotFoundError([WinError 2])`，那句话对着界面念一遍没人知道该干什么。
+    """
+
+
+NOGIT_MSG = (
+    "本机没有 git：拉 ComfyUI 源码、建裸镜像都要它。"
+    "装一个（https://git-scm.com/download/win）后回来重试；"
+    "或者跳过这一步，直接把已有的 ComfyUI 目录当「源码目录」填进新建环境。"
+)
+
+
 def _git(args: list[str], cfg: dict, cwd: Path | None = None, timeout: int = 600) -> subprocess.CompletedProcess:
     """所有 git 调用都走这里：代理只从 config 读，不在别处硬编码。"""
     env = dict(os.environ)
@@ -48,8 +64,11 @@ def _git(args: list[str], cfg: dict, cwd: Path | None = None, timeout: int = 600
     if px:
         cmd += ["-c", f"http.proxy={px}", "-c", f"https.proxy={px}"]
     cmd += args
-    return subprocess.run(cmd, cwd=str(cwd) if cwd else None, capture_output=True,
-                          text=True, encoding="utf-8", errors="replace", env=env, timeout=timeout)
+    try:
+        return subprocess.run(cmd, cwd=str(cwd) if cwd else None, capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", env=env, timeout=timeout)
+    except FileNotFoundError:
+        raise NoGit(NOGIT_MSG) from None
 
 
 def _vkey(tag: str) -> tuple:
@@ -72,7 +91,19 @@ def tags(cfg: dict, dirs: dict, refresh: bool = False) -> dict:
                 return doc
         except (json.JSONDecodeError, OSError, ValueError):
             pass
-    r = _git(["ls-remote", "--tags", "--refs", REMOTE], cfg, timeout=120)
+    try:
+        r = _git(["ls-remote", "--tags", "--refs", REMOTE], cfg, timeout=120)
+    except NoGit as exc:
+        # 不往上抛：`GET /api/comfyver` 是页面一加载就调的，抛出去整块「版本」区变 500；
+        # 回 ok:False + msg 才能把「你没有 git」这句话原样显示在版本下拉里。
+        stale: dict = {}
+        if f.exists():
+            try:
+                stale = json.loads(f.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                stale = {}
+        return {"ok": False, "msg": str(exc), "tags": stale.get("tags") or [],
+                "at_ts": stale.get("at_ts") or 0, "stale": True, "no_git": True}
     if r.returncode != 0:
         stale = {}
         if f.exists():
