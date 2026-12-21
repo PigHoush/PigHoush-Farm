@@ -353,3 +353,144 @@ def _merge_manifest(deps: Path, name: str, node: str, rec: dict) -> None:
     doc["node_deps"][node] = rec
     doc["size_gb"] = round(_engine.size_gb(deps), 2)
     f.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+ALIAS = {
+    # 同一个 import 的多种发行版：装其中任意一个就算这个包在。
+    # 典型是 opencv——引擎装 opencv-python，节点 requirements 写
+    # opencv-python-headless，两者都提供 cv2，按 dist 名硬比会误报「缺」。
+    "opencv-python": "opencv",
+    "opencv-contrib-python": "opencv",
+    "opencv-python-headless": "opencv",
+    "opencv-contrib-python-headless": "opencv",
+    "faiss-cpu": "faiss",
+    "faiss-gpu": "faiss",
+}
+
+
+def _canon(pkg: str) -> str:
+    return ALIAS.get(pkg, pkg)
+
+
+def _pkg_name(spec: str) -> str:
+    """一行 requirement 里的发行包名：去掉 extras、版本算子与尾部的环境标记。
+
+    `.` `_` `-` 统一成 `-`：pypi 侧这三种写法指向同一个发行包
+    （ruamel.yaml / ruamel_yaml / ruamel-yaml 是同一个 dist-info）。
+    """
+    s = spec.split(";", 1)[0].strip()
+    s = s.split("[", 1)[0]
+    for sep in ("===", "==", ">=", "<=", "~=", "!=", ">", "<"):
+        s = s.split(sep, 1)[0]
+    return s.strip().replace("_", "-").replace(".", "-").lower()
+
+
+def _dist_index(bases: list[Path]) -> set[str]:
+    """bases 里所有已装包的归一化名字。一次遍历建集合，别按包逐个 glob。
+
+    预检要几百毫秒内出结果；`*.dist-info` 的目录名读起来不启解释器，
+    一个 base 几百个目录也就十几毫秒。
+    """
+    out: set[str] = set()
+    for base in bases:
+        if not base.is_dir():
+            continue
+        for d in base.glob("*.dist-info"):
+            stem = d.name[: -len(".dist-info")]
+            # dist-info 目录名是 <name>-<version>，且 name 里的 - 已被规范化成 _，
+            # 「最后一个 - 之后是版本号」这条判据因此是安全的；不成立就整串当名字。
+            if "-" in stem:
+                head, tail = stem.rsplit("-", 1)
+                if tail and tail[0].isdigit():
+                    out.add(_canon(head.replace("_", "-").replace(".", "-").lower()))
+                    continue
+            out.add(_canon(stem.replace("_", "-").replace(".", "-").lower()))
+    return out
+
+
+def missing(dirs: dict, name: str, max_nodes: int = 200) -> dict:
+    """静态比对：节点包 requirements.txt 点名、但「引擎 + 本环境 deps」都没有的包。
+
+    为什么必须静态做：这类缺失只有真启动才暴露，而且报出来的常常不是真名。
+    实测 SUNO：`soundfile` 写在 HeartMuLa_ComfyUI 与 XB_ToolBox 两家 requirements
+    里，两个包同时 IMPORT FAILED，而 XB 报的是
+    「No module named 'utils.audio_utils'」——相对导入失败把「缺第三方包」
+    伪装成「缺自己的子模块」，顺着报错查会一路查到节点自己的目录结构上。
+    当时预检 17 项全绿，什么都没看出来。
+
+    判据刻意保守，宁可少报：
+      - 带环境标记（`;`）的行跳过：marker 求值要真解释器，静态猜容易误报；
+      - torch 系跳过：由引擎提供，不属于 deps（`_shielded` 同一套判据）；
+      - 包名归一化后比 dist-info，不吃版本号——版本对不对是「依赖配套」那项的事。
+    """
+    pdir = dirs["profiles"] / name
+    cn = pdir / "base" / "custom_nodes"
+    if not cn.is_dir():
+        return {"level": "info", "item": "节点依赖", "detail": "尚未物化 custom_nodes，跳过"}
+
+    bases: list[Path] = []
+    try:
+        # 引擎是 standalone 布局：<id>\python\Lib\site-packages。
+        # 少数整合包把 python 摊在 <id> 根上，把 <id>\Lib\site-packages 也当候选，
+        # 两种情况都在就先都算进去——少算一个 base 的后果是「已装的包全被判成缺」，
+        # 实测漏掉 python 这一层时 SUNO 报了 71 个假缺失（accelerate / aiohttp / chardet…）。
+        py_exe = engine_python(dirs, name)
+        for cand in (py_exe.parent / "Lib" / "site-packages",
+                     py_exe.parent.parent / "Lib" / "site-packages"):
+            if cand.is_dir():
+                bases.append(cand)
+    except SystemExit:
+        pass
+    deps = pdir / "deps"
+    if deps.is_dir():
+        bases.append(deps)
+    if not bases:
+        return {"level": "info", "item": "节点依赖", "detail": "找不到引擎 python，无法比对"}
+
+    have = _dist_index(bases)
+    lack: dict[str, list[str]] = {}
+    scanned = lines = 0
+    for root in sorted(cn.iterdir()):
+        if scanned >= max_nodes:
+            break
+        if not root.is_dir() or root.name.startswith("__pycache__"):
+            continue
+        req = root / "requirements.txt"
+        if not req.is_file():
+            continue
+        scanned += 1
+        try:
+            parsed = parse(req.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+        for spec in parsed["specs"]:
+            if ";" in spec or _shielded(spec):
+                continue
+            pkg = _canon(_pkg_name(spec))
+            if not pkg:
+                continue
+            lines += 1
+            if pkg not in have:
+                nodes = lack.setdefault(pkg, [])
+                if root.name not in nodes:
+                    nodes.append(root.name)
+
+    if not scanned:
+        return {"level": "info", "item": "节点依赖", "detail": "节点包都没带 requirements.txt"}
+    if not lack:
+        return {"level": "ok", "item": "节点依赖",
+                "detail": f"{scanned} 个节点包的 {lines} 条依赖均已装"}
+
+    parts = [
+        f"{pkg}（{'、'.join(nodes[:2])}{'…' if len(nodes) > 2 else ''}）"
+        for pkg, nodes in sorted(lack.items())
+    ]
+    more = len(parts) - 6
+    detail = f"缺 {len(lack)} 个：" + "、".join(parts[:6]) + (f"（还有 {more} 个）" if more > 0 else "")
+    return {
+        "level": "warn",
+        "item": "节点依赖",
+        "detail": detail,
+        "fix": "在对应节点的卡上点「装依赖」，只写进本环境 deps，不动引擎。"
+               "这类包多为节点用 try/except 兜住的可选功能：缺了不影响启动，只是那部分功能不可用",
+    }

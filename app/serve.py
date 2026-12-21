@@ -237,6 +237,10 @@ def _preflight(cfg: dict, dirs: dict, name: str) -> dict:
                           + ("可用" if bd_v.get("cuda") else "不可用（查 deps 是不是把引擎那份盖了）"),
             })
     rows.append(_deps_compat(dirs, name, head))
+    # 节点包自带的 requirements：这里缺什么，只有真启动到节点 import 那一刻才会炸，
+    # 而且报出来的常常不是真名——相对导入失败会把「缺第三方包」伪装成「缺子模块」。
+    # 摆在预检里，是为了让它在点启动之前就看得见。
+    rows.append(nodedeps.missing(dirs, name))
     yml = pdir / "base" / "extra_model_paths.yaml"
     rows.append({
         "level": "ok" if yml.exists() else "warn",
