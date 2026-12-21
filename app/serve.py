@@ -526,6 +526,9 @@ def run_nodedeps(cfg: dict, dirs: dict, name: str, node: str) -> None:
             "escaped": rec.get("escaped") or [],
             "smoke": rec["smoke"],
             "shadow": rec.get("shadow") or [],
+            # 带回「这次新增了几个包」：界面据此决定要不要给「回到操作前」的入口。
+            # 没新增（全部失败）就不给——本来就还在操作前，没有可回的东西。
+            "rollback": rec.get("rollback") or {},
         })
         paths.log(cfg, f"web node-deps {name} <- {node}: ok={len(rec['installed'])} fail={len(rec['failed'])}")
     except SystemExit as exc:
@@ -1577,6 +1580,25 @@ class Handler(BaseHTTPRequestHandler):
                 return
             threading.Thread(target=run_nodedeps, args=(cfg, dirs, name, node), daemon=True).start()
             self._json({"ok": True, "msg": f"已开始装 {node} 的依赖，约数百 MB，预计数分钟"})
+        elif u.path == "/api/nodedeps-rollback":
+            # 回到上一次装依赖之前：删掉那次新装的包。只删 added——版本被顶掉的包
+            # 旧文件已被 uv 覆盖，凭名字还原不了，所以界面文案不写「还原」而写
+            # 「回到操作前」，返回里也把 changed 原样交出去让人自己重装。
+            job = _read_job(dirs, name)
+            if job.get("status") == "running":
+                self._json({"ok": False, "msg": f"该环境已有任务正在运行：{job.get('kind')}"}, 409)
+                return
+            pid = nodedeps.env_running(dirs, name)
+            if pid:
+                self._json({"ok": False, "msg": f"环境正在运行（pid {pid}），请先停止再回滚"}, 409)
+                return
+            try:
+                res = nodedeps.rollback(cfg, dirs, name)
+            except SystemExit as exc:
+                self._json({"ok": False, "msg": str(exc)}, 400)
+                return
+            paths.log(cfg, f"web nodedeps-rollback {name}: removed={len(res.get('removed') or [])} kept={len(res.get('kept') or [])}")
+            self._json({"ok": True, **res})
         elif u.path == "/api/comfyver":
             length = int(self.headers.get("Content-Length") or 0)
             try:

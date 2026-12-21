@@ -116,7 +116,7 @@
     <img class="logo-img" id="brandIcon" src="static/brand/icon-white.png" alt="PigHoush">
     <div class="brand">
       <span>PigHoush</span><span class="sub">Farm</span>
-      <span class="ver-tag" id="verTag">v0.11.45</span>
+      <span class="ver-tag" id="verTag">v0.11.46</span>
     </div>
   </div>
   <div class="brand-block">
@@ -677,6 +677,28 @@ document.getElementById('btnNdGo').onclick = async () => {
     box.innerHTML = (s.failed || []).map(f => `<div class="pf-row warn"><span class="mk">!</span><span class="dt mono">${esc(f)}</span><span class="it" style="text-align:right">装不上</span></div>`).join('')
       + shadow.map(x => `<div class="pf-row warn"><span class="mk">≈</span><span class="dt mono">${esc(x.name)} deps ${esc(x.deps)} 覆盖引擎 ${esc(x.engine)}</span><span class="it" style="text-align:right">影子</span></div>`).join('')
       + smoke.map(([m, v]) => `<div class="pf-row ${String(v).startsWith('OK') ? 'ok' : 'block'}"><span class="mk">${String(v).startsWith('OK') ? '✓' : '✕'}</span><span class="dt mono">${esc(m)} ${esc(String(v))}</span></div>`).join('');
+    box.onclick = null;
+    // 有包装失败、并且这次确实往 deps 里落了东西，才给回滚入口。
+    // 全失败 = 还在操作前，给个按钮只会让人以为有东西可撤。
+    const rb = s.rollback || {};
+    if ((s.failed || []).length && rb.added) {
+      box.insertAdjacentHTML('beforeend',
+        `<div class="pf-row warn"><span class="mk">↩</span><span class="dt">这次落进 ${rb.added} 个新包${rb.changed ? `、顶掉 ${rb.changed} 个已有版本` : ''}。被顶掉版本的旧文件已覆盖，撤回后要按原版本重装</span><span class="it" style="text-align:right"><a class="nd-link" data-rb="1">回到操作前</a></span></div>`);
+      box.onclick = async (e) => {
+        const a = e.target.closest('[data-rb]');
+        if (!a) return;
+        e.preventDefault();
+        if (!confirm('删掉这次新装的包？被顶过版本的包可能还要按原版本重装。')) return;
+        a.textContent = '回滚中 …';
+        const rr = await fetch(`/api/nodedeps-rollback?name=${encodeURIComponent(selected)}`, { method: 'POST' });
+        const rj = await rr.json();
+        if (!rj.ok) { a.textContent = '回到操作前'; document.getElementById('ndMsg').textContent = rj.msg || '回滚失败'; return; }
+        const n = (rj.removed || []).length;
+        const chg = Object.keys(rj.changed || {}).length;
+        document.getElementById('ndMsg').textContent = `已回到操作前：删掉 ${n} 个包` + (chg ? `；${chg} 个被顶过版本的没还原` : '');
+        a.closest('.pf-row').remove();
+      };
+    }
     go.disabled = false;
   }, 2500);
 };
