@@ -374,7 +374,7 @@ def apply(cfg: dict, dirs: dict, smallest: int = 0, max_bytes: int = 0,
     lib = Path(plan_["lib"])
 
     if not todo:
-        return {"ok": True, "done": [], "msg": "没有可入库的条目（都已 present，或 picks 对不上）"}
+        return {"ok": True, "done": [], "msg": "无可入库条目（均已 present，或 picks 不匹配）"}
 
     total_bytes = sum(d["bytes"] for d in todo)
     if len(todo) > MAX_BATCH_FILES:

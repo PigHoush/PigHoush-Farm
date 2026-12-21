@@ -94,7 +94,7 @@ def probe_light(dirs: dict, name: str, eng_py: Path, deps: Path) -> dict:
         return {"ok": False, "light": True, "msg": "；".join(tail) or f"退出码 {p.returncode}",
                 "shadow_torch": shadow}
     return {"ok": not shadow, "light": True, "torch": None, "cuda": None, "shadow_torch": shadow,
-            "msg": "" if not shadow else f"deps 里有 {shadow[0]}，会盖掉引擎那份 torch"}
+            "msg": "" if not shadow else f"deps 中存在 {shadow[0]}，将覆盖引擎自带的 torch"}
 
 
 def status(dirs: dict, name: str) -> dict:
@@ -133,7 +133,7 @@ def status(dirs: dict, name: str) -> dict:
     try:
         eng_py = _nodedeps.engine_python(dirs, name)
     except SystemExit:
-        return {"status": "unknown", "msg": "取不到这个环境的引擎 python"}
+        return {"status": "unknown", "msg": "无法获取该环境的引擎 Python"}
     v = probe_light(dirs, name, eng_py, deps)
     doc = {
         "status": "done" if v.get("ok") else "error",
@@ -183,7 +183,7 @@ def install(cfg: dict, dirs: dict, name: str) -> dict:
     """把这份源码的 requirements 装进本环境 deps，装完做一次导入体检。"""
     pid = _nodedeps.env_running(dirs, name)
     if pid:
-        raise SystemExit(f"环境正在运行（pid {pid}），先停再装：装到一半被读到就是半残状态")
+        raise SystemExit(f"环境正在运行（pid {pid}），请先停止再安装：装到一半被读到就是半残状态")
 
     req = req_file(dirs, name)
     prof = dirs["profiles"] / name

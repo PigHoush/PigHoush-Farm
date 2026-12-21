@@ -84,7 +84,7 @@ def plan(cfg: dict, dirs: dict, name: str, target_id: str) -> dict:
     pdir = dirs["profiles"] / name
     toml = pdir / "profile.toml"
     if not toml.exists():
-        raise ValueError(f"没有这个环境：{name}")
+        raise ValueError(f"环境不存在：{name}")
     if not target_id:
         raise ValueError("要指定目标引擎")
     head = launch._read_toml_head(toml)

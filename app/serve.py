@@ -117,7 +117,7 @@ def _deps_compat(dirs: dict, name: str, head: dict) -> dict:
     sha = str(head.get("comfyui") or "").strip()
     req = dirs["sources"] / "wt" / sha[:12] / "requirements.txt"
     if not sha or not req.is_file():
-        return {"level": "info", "item": "依赖配套", "detail": "快照里没有 requirements.txt，跳过"}
+        return {"level": "info", "item": "依赖配套", "detail": "快照中无 requirements.txt，已跳过"}
     bases = [dirs["engines"] / str(head.get("engine") or "") / "python" / "Lib" / "site-packages"]
     deps = dirs["profiles"] / name / "deps"
     if deps.is_dir():
@@ -128,7 +128,7 @@ def _deps_compat(dirs: dict, name: str, head: dict) -> dict:
     try:
         lines = req.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError as exc:
-        return {"level": "info", "item": "依赖配套", "detail": f"requirements.txt 读不了：{exc}"}
+        return {"level": "info", "item": "依赖配套", "detail": f"requirements.txt 无法读取：{exc}"}
     for raw in lines:
         line = raw.split("#", 1)[0].strip()
         m = re.match(r"^([A-Za-z0-9_.\-]+)\s*(==|>=|~=)\s*(\d[0-9A-Za-z_.\-]*)$", line)
@@ -146,7 +146,7 @@ def _deps_compat(dirs: dict, name: str, head: dict) -> dict:
         elif op in (">=", "~=") and hv < wv:
             bad.append(f"{pkg} 要 {op}{want}，实装 {have}")
     if not checked:
-        return {"level": "info", "item": "依赖配套", "detail": "requirements.txt 里没有钉版本的包"}
+        return {"level": "info", "item": "依赖配套", "detail": "requirements.txt 中无固定版本包"}
     if bad or missing:
         parts = bad[:3]
         if missing:
@@ -159,7 +159,7 @@ def _deps_compat(dirs: dict, name: str, head: dict) -> dict:
             "detail": detail,
             "fix": "按快照 requirements.txt 装到 profiles\\<名>\\deps 覆盖引擎；或给这个环境换配套的引擎",
         }
-    return {"level": "ok", "item": "依赖配套", "detail": f"钉版本的 {checked} 个包都对得上"}
+    return {"level": "ok", "item": "依赖配套", "detail": f"{checked} 个固定版本包均匹配"}
 
 
 def _preflight(cfg: dict, dirs: dict, name: str) -> dict:
@@ -179,9 +179,9 @@ def _preflight(cfg: dict, dirs: dict, name: str) -> dict:
             scan_doc = doc.get("scan") if isinstance(doc.get("scan"), dict) else doc
             rows = profile.preflight(scan_doc, cfg)
         except (json.JSONDecodeError, OSError, KeyError) as exc:
-            rows = [{"level": "block", "item": "清单", "detail": f"scan.json 读不了：{exc}"}]
+            rows = [{"level": "block", "item": "清单", "detail": f"scan.json 无法读取：{exc}"}]
     else:
-        rows = [{"level": "warn", "item": "清单", "detail": "没有 state\\scan.json，只做运行期检查"}]
+        rows = [{"level": "warn", "item": "清单", "detail": "无 state\\scan.json，仅执行运行期检查"}]
 
     head = launch._read_toml_head(pdir / "profile.toml")
     port = int(head.get("port") or 0)
@@ -190,7 +190,7 @@ def _preflight(cfg: dict, dirs: dict, name: str) -> dict:
     rows.append({
         "level": "ok" if (pdir / "state" / "materialize.json").exists() else "warn",
         "item": "物化",
-        "detail": "已物化" if (pdir / "state" / "materialize.json").exists() else "未物化，不能启动",
+        "detail": "已物化" if (pdir / "state" / "materialize.json").exists() else "未物化，无法启动",
     })
     # 基础依赖：空白新建的环境没装 yaml / torchsde，启动会被 launch.start 的前置探测拦下。
     # 摆在预检里，是为了让「会被拦」这件事在点启动之前就看得见，而不是点了才收到一句拒绝。
@@ -199,7 +199,7 @@ def _preflight(cfg: dict, dirs: dict, name: str) -> dict:
     bd_v = bd.get("verify") or {}
     if bd_state == "idle":
         rows.append({"level": "warn", "item": "基础依赖",
-                     "detail": "还没装，启动会被拦在依赖探测这一步",
+                     "detail": "尚未安装，启动将在依赖探测阶段被拦截",
                      "fix": "点「装基础依赖」"})
     elif bd_state == "unknown":
         rows.append({"level": "info", "item": "基础依赖",
@@ -211,11 +211,11 @@ def _preflight(cfg: dict, dirs: dict, name: str) -> dict:
                      "fix": "点「装基础依赖」补齐"})
     elif bd_state == "error":
         rows.append({"level": "warn", "item": "基础依赖",
-                     "detail": f"上次装失败：{(bd.get('failed') or ['未知'])[0]}",
+                     "detail": f"上次安装失败：{(bd.get('failed') or ['未知'])[0]}",
                      "fix": "重试「装基础依赖」，过程看 state\\basedeps.log"})
     elif not bd_v.get("ok"):
         rows.append({"level": "warn", "item": "基础依赖",
-                     "detail": f"装了但体检没过：{bd_v.get('msg') or '导入失败'}",
+                     "detail": f"已安装但检查未通过：{bd_v.get('msg') or '导入失败'}",
                      "fix": "看 state\\basedeps.json 的 verify"})
     else:
         got = bd.get("installed")
@@ -241,7 +241,7 @@ def _preflight(cfg: dict, dirs: dict, name: str) -> dict:
     rows.append({
         "level": "ok" if yml.exists() else "warn",
         "item": "模型路径",
-        "detail": "extra_model_paths.yaml 就绪" if yml.exists() else "缺 extra_model_paths.yaml",
+        "detail": "extra_model_paths.yaml 就绪" if yml.exists() else "缺少 extra_model_paths.yaml",
     })
     if port:
         free = launch.port_free(port)
@@ -287,7 +287,7 @@ def _preflight(cfg: dict, dirs: dict, name: str) -> dict:
         n = min(len(cur), len(pinned))
         if cur and pinned and cur[:n].lower() != pinned[:n].lower():
             rows.append({"level": "warn", "item": "版本漂移",
-                         "detail": f"清单 {cur[:12]} ≠ 当前 {pinned[:12]}（清单是建环境时记的，改过版本就会不一样）"})
+                         "detail": f"清单 {cur[:12]} ≠ 当前 {pinned[:12]}（清单为建环境时记录，版本变更后将不一致）"})
 
     # 节点 import 体检：判据是 ComfyUI 自己上次启动的日志（见 ops/comfylog.py）。
     # 没启动过就只是「没有依据」，不算问题，别把它做成红条吓人。
@@ -432,7 +432,7 @@ def _auto_basedeps(cfg: dict, dirs: dict, name: str) -> str:
     _write_job(dirs, name, {
         "kind": "materialize", "status": "running", "stage": "basedeps",
         "at": datetime.now().isoformat(timespec="seconds"),
-        "msg": f"物化完成，正在装 ComfyUI 基础依赖（{why}），约 5–8 分钟",
+        "msg": f"物化完成，正在安装 ComfyUI 基础依赖（{why}），约 5–8 分钟",
     })
     log = dirs["profiles"] / name / "state" / "basedeps.log"
     stop = threading.Event()
@@ -853,7 +853,7 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/api/packver":
             repo = (parse_qs(u.query).get("repo") or [""])[0]
             if not repo:
-                self._json({"ok": False, "msg": "缺 repo"}, 400)
+                self._json({"ok": False, "msg": "缺少 repo"}, 400)
                 return
             try:
                 self._json({"ok": True, **packpin.versions(dirs, cfg, repo)})
@@ -867,7 +867,7 @@ class Handler(BaseHTTPRequestHandler):
             repo = (qs2.get("repo") or [""])[0]
             ver = (qs2.get("ver") or [""])[0]
             if not repo or not ver:
-                self._json({"ok": False, "msg": "缺 repo / ver"}, 400)
+                self._json({"ok": False, "msg": "缺少 repo / ver"}, 400)
                 return
             try:
                 res = packpin.updates(cfg, dirs, repo, ver)
@@ -877,21 +877,21 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "msg": str(exc), "no_git": True}, 400)
                 return
             except (subprocess.TimeoutExpired, OSError) as exc:
-                self._json({"ok": False, "msg": f"查上游失败：{exc}"}, 400)
+                self._json({"ok": False, "msg": f"查询上游失败：{exc}"}, 400)
                 return
             paths.log(cfg, f"packupd {repo}/{ver}: behind={res.get('behind')} ok={res.get('ok')}")
             self._json(res)
         elif u.path == "/api/preflight":
             name = (parse_qs(u.query).get("name") or [""])[0]
             if not name or not (dirs["profiles"] / name / "profile.toml").exists():
-                self._json({"ok": False, "msg": f"没有这个环境：{name}"}, 400)
+                self._json({"ok": False, "msg": f"环境不存在：{name}"}, 400)
                 return
             self._json(_preflight(cfg, dirs, name))
         elif u.path == "/api/importcheck":
             # GET：只回上次结果；没跑过就现算一次（毫秒级，纯读日志）
             name = (parse_qs(u.query).get("name") or [""])[0]
             if not name or not (dirs["profiles"] / name).is_dir():
-                self._json({"ok": None, "msg": f"没有这个环境：{name}"}, 400)
+                self._json({"ok": None, "msg": f"环境不存在：{name}"}, 400)
                 return
             self._json(smoke.last(dirs, name) or smoke.check(cfg, dirs, name))
         elif u.path == "/api/job":
@@ -900,7 +900,7 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/api/launchargs":
             name = (parse_qs(u.query).get("name") or [""])[0]
             if not name or not (dirs["profiles"] / name / "profile.toml").exists():
-                self._json({"ok": False, "msg": f"没有这个环境：{name}"}, 400)
+                self._json({"ok": False, "msg": f"环境不存在：{name}"}, 400)
                 return
             self._json(launchargs.describe(dirs, name))
         elif u.path == "/api/discover":
@@ -910,7 +910,7 @@ class Handler(BaseHTTPRequestHandler):
                 roots = cfg.get("scan_roots") or []
                 root = roots[0] if roots else ""
             if not root:
-                self._json({"ok": False, "msg": "还没设置扫描根目录：在向导里填一个，或在 config.json 的 scan_roots 里配"}, 400)
+                self._json({"ok": False, "msg": "尚未设置扫描根目录：请在向导中填写，或在 config.json 的 scan_roots 中配置"}, 400)
                 return
             try:
                 # 默认下潜 3 层：本机自家的源码快照在 <DATA>\sources\wt\<commit>，正好第三层
@@ -969,11 +969,11 @@ class Handler(BaseHTTPRequestHandler):
             # 只读 engine.json + 扫 deps 两层，不碰 engine.listing()（那个会遍历全目录算体积）。
             e_name = (parse_qs(u.query).get("name") or [""])[0]
             if not e_name:
-                self._json({"ok": False, "msg": "缺 name"}, 400)
+                self._json({"ok": False, "msg": "缺少 name"}, 400)
                 return
             pdir = dirs["profiles"] / e_name
             if not (pdir / "profile.toml").exists():
-                self._json({"ok": False, "msg": f"没有这个环境：{e_name}"}, 400)
+                self._json({"ok": False, "msg": f"环境不存在：{e_name}"}, 400)
                 return
             cur_eng = str(launch._read_toml_head(pdir / "profile.toml").get("engine") or "")
             opts = []
@@ -1019,7 +1019,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 self._json(libintake.plan(cfg, dirs, fresh="fresh=1" in (u.query or "")))
             except Exception as exc:  # noqa: BLE001
-                self._json({"ok": False, "msg": f"算不出来：{type(exc).__name__} {exc}"}, 500)
+                self._json({"ok": False, "msg": f"计算失败：{type(exc).__name__} {exc}"}, 500)
         elif u.path == "/api/lib/queue":
             # 入库队列进度：running 那一条的 got/speed/eta 来自内存，不落盘
             self._json({"ok": True, "queue": librunner.read_state(dirs),
@@ -1036,7 +1036,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "msg": str(exc)}, 400)
                 return
             except Exception as exc:  # noqa: BLE001
-                self._json({"ok": False, "msg": f"列不出来：{type(exc).__name__} {exc}"}, 502)
+                self._json({"ok": False, "msg": f"列举失败：{type(exc).__name__} {exc}"}, 502)
                 return
             # 顺带标出哪些库里已经有实体，界面就不用再发一轮请求
             for f in res["files"]:
@@ -1051,14 +1051,14 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/api/envnodes":
             name = (parse_qs(u.query).get("name") or [""])[0]
             if not name or not (dirs["profiles"] / name / "profile.toml").exists():
-                self._json({"ok": False, "msg": f"没有这个环境：{name}"}, 400)
+                self._json({"ok": False, "msg": f"环境不存在：{name}"}, 400)
                 return
             self._json({"ok": True, **nodes.env_nodes(cfg, dirs, name)})
         elif u.path == "/api/envnodedeps":
             name = (parse_qs(u.query).get("name") or [""])[0]
             node = (parse_qs(u.query).get("node") or [""])[0]
             if not node:
-                self._json({"ok": False, "msg": "缺 node"}, 400)
+                self._json({"ok": False, "msg": "缺少 node"}, 400)
                 return
             try:
                 self._json({"ok": True, **nodedeps.preview(dirs, name, node)})
@@ -1079,13 +1079,13 @@ class Handler(BaseHTTPRequestHandler):
                         "/api/lib/intake", "/api/lib/queue", "/api/lib/queue/ctl",
                         "/api/uvboot")  # 不属于某个环境的全局动作（入库规划/入库是跨环境的；拉 ComfyUI 源码与补 uv 是给还没有环境的机器用的）
         if not name and u.path not in GLOBAL_PATHS and u.path not in ENGINE_PATHS:  # gc/引擎池/队列控制是全局的
-            self._json({"ok": False, "msg": "缺 name"}, 400)
+            self._json({"ok": False, "msg": "缺少 name"}, 400)
             return
 
         # propose / create 是「造环境」，此时 profile 还不存在，不能套用「环境必须已存在」的校验。
         if u.path not in ("/api/propose", "/api/create") + GLOBAL_PATHS + ENGINE_PATHS:
             if not (dirs["profiles"] / name / "profile.toml").exists():
-                self._json({"ok": False, "msg": f"没有这个环境：{name}"}, 400)
+                self._json({"ok": False, "msg": f"环境不存在：{name}"}, 400)
                 return
 
         if u.path == "/api/importcheck":
@@ -1113,7 +1113,7 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/engine/build":
                 job = _read_ejob(dirs)
                 if job.get("status") == "running":
-                    self._json({"ok": False, "msg": f"已经有一台在装：{job.get('id')}"}, 409)
+                    self._json({"ok": False, "msg": f"已有引擎正在构建：{job.get('id')}"}, 409)
                     return
                 try:
                     enginemgr.check_spec(dirs, body)
@@ -1124,7 +1124,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._json({"ok": False, "msg": str(exc)}, 400)
                     return
                 threading.Thread(target=run_engbuild, args=(cfg, dirs, dict(body)), daemon=True).start()
-                self._json({"ok": True, "msg": f"开始装 {body.get('id')}：装完自动切换，日志在 engines\\.build-{body.get('id')}\\install.log"})
+                self._json({"ok": True, "msg": f"开始装 {body.get('id')}：完成后自动切换，日志位于 engines\\.build-{body.get('id')}\\install.log"})
                 return
             if u.path == "/api/engine/remove":
                 try:
@@ -1140,7 +1140,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "msg": f"清理失败：{exc}"}, 400)
                 return
             self._json({"ok": True, "done": cleaned,
-                        "msg": "清掉了 " + ("、".join(cleaned) if cleaned else "没有半截目录")})
+                        "msg": "已清理 " + ("、".join(cleaned) if cleaned else "无残留目录")})
             return
 
         if u.path == "/api/lib/intake":
@@ -1189,7 +1189,7 @@ class Handler(BaseHTTPRequestHandler):
                 body = {}
             job = _read_job(dirs, name)
             if job.get("status") == "running":
-                self._json({"ok": False, "msg": f"这个环境正在跑 {job.get('kind')}，等它完再换"}, 409)
+                self._json({"ok": False, "msg": f"这个环境正在跑 {job.get('kind')}，请等待其结束后再切换"}, 409)
                 return
             try:
                 res = engineswap.apply(cfg, dirs, name, str(body.get("engine") or ""),
@@ -1213,7 +1213,7 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/start":
             busy = launch.gpu_busy()
             if busy:
-                self._json({"ok": False, "msg": f"先看显卡：{busy}"}, 409)
+                self._json({"ok": False, "msg": f"GPU 状态检查未通过：{busy}"}, 409)
                 return
 
             def run() -> None:
@@ -1242,14 +1242,14 @@ class Handler(BaseHTTPRequestHandler):
             source = (qs.get("source") or [""])[0]
             engine = (qs.get("engine") or [""])[0]
             if not source or not engine:
-                self._json({"ok": False, "msg": "缺 source 或 engine"}, 400)
+                self._json({"ok": False, "msg": "缺少 source 或 engine"}, 400)
                 return
             threading.Thread(target=run_create, args=(cfg, dirs, name, source, engine), daemon=True).start()
             self._json({"ok": True, "msg": "已开始扫描源码并生成清单"})
         elif u.path == "/api/propose":
             package = (qs.get("package") or [""])[0]
             if not package:
-                self._json({"ok": False, "msg": "缺 package"}, 400)
+                self._json({"ok": False, "msg": "缺少 package"}, 400)
                 return
             if not (dirs["profiles"] / name / "profile.toml").exists() and not Path(package).is_dir():
                 self._json({"ok": False, "msg": f"来源包不存在：{package}"}, 400)
@@ -1259,13 +1259,13 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/api/materialize":
             package = (qs.get("package") or [""])[0]
             if not (dirs["profiles"] / name / "state" / "scan.json").exists():
-                self._json({"ok": False, "msg": "先跑扫描生成清单"}, 400)
+                self._json({"ok": False, "msg": "请先执行扫描生成清单"}, 400)
                 return
             threading.Thread(target=run_materialize, args=(cfg, dirs, name, package), daemon=True).start()
             self._json({"ok": True, "msg": "已开始物化，通常 1–3 分钟"})
         elif u.path == "/api/basedeps":
             threading.Thread(target=run_basedeps, args=(cfg, dirs, name), daemon=True).start()
-            self._json({"ok": True, "msg": "已开始装 ComfyUI 基础依赖，通常 2–5 分钟"})
+            self._json({"ok": True, "msg": "已开始安装 ComfyUI 基础依赖，通常 2–5 分钟"})
         elif u.path == "/api/overlay":
             mode = (qs.get("mode") or ["plan"])[0]
             if mode not in ("plan", "build"):
@@ -1273,10 +1273,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             job = _read_job(dirs, name)
             if job.get("status") == "running":
-                self._json({"ok": False, "msg": f"已经有任务在跑：{job.get('kind')}"}, 409)
+                self._json({"ok": False, "msg": f"已有任务正在运行：{job.get('kind')}"}, 409)
                 return
             threading.Thread(target=run_overlay, args=(cfg, dirs, name, mode), daemon=True).start()
-            self._json({"ok": True, "msg": "已开始算差异" if mode == "plan" else "已开始装依赖，几百 MB 要几分钟"})
+            self._json({"ok": True, "msg": "已开始计算差异" if mode == "plan" else "已开始安装依赖，约数百 MB，需数分钟"})
         elif u.path == "/api/launchargs":
             length = int(self.headers.get("Content-Length") or 0)
             try:
@@ -1288,7 +1288,7 @@ class Handler(BaseHTTPRequestHandler):
             env = {str(k): str(v) for k, v in (body.get("env") or {}).items()}
             bad = [a for a in args if a in launchargs.RESERVED]
             if bad:
-                self._json({"ok": False, "msg": f"这些参数由 Farm 接管，不能改：{' '.join(bad)}"}, 400)
+                self._json({"ok": False, "msg": f"以下参数由 Farm 接管，不可修改：{' '.join(bad)}"}, 400)
                 return
             launchargs.write_launch(dirs["profiles"] / name / "profile.toml", args, env)
             paths.log(cfg, f"launch args {name}: {' '.join(args) or '(空)'}")
@@ -1297,7 +1297,7 @@ class Handler(BaseHTTPRequestHandler):
             node = (qs.get("node") or [""])[0]
             on = (qs.get("on") or ["1"])[0] in ("1", "true", "yes")
             if not node:
-                self._json({"ok": False, "msg": "缺 node"}, 400)
+                self._json({"ok": False, "msg": "缺少 node"}, 400)
                 return
             try:
                 res = nodes.set_enabled(cfg, dirs, name, node, on)
@@ -1353,7 +1353,7 @@ class Handler(BaseHTTPRequestHandler):
             if not keys and not unknown:
                 self._json({"ok": True, "env": name, "rows": [], "reuse": 0, "stale": 0,
                             "clone": 0, "skip": 0, "guess": 0, "unknown_nodes": [],
-                            "msg": "没有缺失项", })
+                            "msg": "无缺失项", })
                 return
             self._json({"ok": True, **wfpacks.plan(cfg, dirs, name, keys,
                                                    missing=ana.get("missing_by_package"),
@@ -1368,11 +1368,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             job = _read_job(dirs, name)
             if job.get("status") == "running":
-                self._json({"ok": False, "msg": f"这个环境已有任务在跑：{job.get('kind')}"}, 409)
+                self._json({"ok": False, "msg": f"该环境已有任务正在运行：{job.get('kind')}"}, 409)
                 return
             pid = nodedeps.env_running(dirs, name)
             if pid:
-                self._json({"ok": False, "msg": f"环境正在运行（pid {pid}），先停再装"}, 409)
+                self._json({"ok": False, "msg": f"环境正在运行（pid {pid}），请先停止再安装"}, 409)
                 return
             keys = [str(k) for k in (body.get("keys") or []) if str(k).strip()]
             need = {str(k): list(v) for k, v in (body.get("need") or {}).items()}
@@ -1382,7 +1382,7 @@ class Handler(BaseHTTPRequestHandler):
             if resume and not keys:
                 keys = [r["key"] for r in wfpacks.pending(dirs, name)]
                 if not keys:
-                    self._json({"ok": False, "msg": "队列里没有没装成的包"}, 400)
+                    self._json({"ok": False, "msg": "队列中无安装失败的包"}, 400)
                     return
             if not keys:
                 doc, err = _wf_doc(body)
@@ -1394,7 +1394,7 @@ class Handler(BaseHTTPRequestHandler):
                 # 从工作流直接装时，缺失节点名也得一起带下去：否则判断不了「池内这一版够不够」
                 need = need or {k: list(v) for k, v in (ana.get("missing_by_package") or {}).items()}
             if not keys:
-                self._json({"ok": False, "msg": "没有要装的包"}, 400)
+                self._json({"ok": False, "msg": "无待安装的包"}, 400)
                 return
             threading.Thread(
                 target=run_wfinstall,
@@ -1432,7 +1432,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             packrunner.start(cfg, dirs)
             self._json({"ok": True, "item": res["item"], "dup": res["dup"],
-                        "msg": ("这条已经在队里了" if res["dup"]
+                        "msg": ("该条目已在队列中" if res["dup"]
                                 else f"已排进队列：{name} 的 {len(keys)} 个包")})
         elif u.path == "/api/packqueue/ctl":
             length = int(self.headers.get("Content-Length") or 0)
@@ -1464,7 +1464,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             dlq.start(cfg, dirs)
             self._json({"ok": True, "item": res["item"], "dup": res["dup"], "lib": dlq.lib_info(cfg),
-                        "msg": "这条已经在队里了" if res["dup"] else res["msg"]})
+                        "msg": "该条目已在队列中" if res["dup"] else res["msg"]})
         elif u.path == "/api/downloads/ctl":
             length = int(self.headers.get("Content-Length") or 0)
             try:
@@ -1529,18 +1529,18 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/api/envnodedeps":
             node = (qs.get("node") or [""])[0]
             if not node:
-                self._json({"ok": False, "msg": "缺 node"}, 400)
+                self._json({"ok": False, "msg": "缺少 node"}, 400)
                 return
             job = _read_job(dirs, name)
             if job.get("status") == "running":
-                self._json({"ok": False, "msg": f"这个环境已有任务在跑：{job.get('kind')}"}, 409)
+                self._json({"ok": False, "msg": f"该环境已有任务正在运行：{job.get('kind')}"}, 409)
                 return
             pid = nodedeps.env_running(dirs, name)
             if pid:
-                self._json({"ok": False, "msg": f"环境正在运行（pid {pid}），先停再装"}, 409)
+                self._json({"ok": False, "msg": f"环境正在运行（pid {pid}），请先停止再安装"}, 409)
                 return
             threading.Thread(target=run_nodedeps, args=(cfg, dirs, name, node), daemon=True).start()
-            self._json({"ok": True, "msg": f"已开始装 {node} 的依赖，几百 MB 大概几分钟"})
+            self._json({"ok": True, "msg": f"已开始装 {node} 的依赖，约数百 MB，预计数分钟"})
         elif u.path == "/api/comfyver":
             length = int(self.headers.get("Content-Length") or 0)
             try:
@@ -1549,11 +1549,11 @@ class Handler(BaseHTTPRequestHandler):
                 body = {}
             ref = str(body.get("ref") or "").strip()
             if not ref:
-                self._json({"ok": False, "msg": "缺 ref（tag 名或 commit）"}, 400)
+                self._json({"ok": False, "msg": "缺少 ref（tag 名或 commit）"}, 400)
                 return
             pid = nodedeps.env_running(dirs, name)
             if pid:
-                self._json({"ok": False, "msg": f"环境正在运行（pid {pid}），先停再换版本"}, 409)
+                self._json({"ok": False, "msg": f"环境正在运行（pid {pid}），请先停止再切换版本"}, 409)
                 return
             try:
                 res = comfyver.apply(cfg, dirs, name, ref,
@@ -1577,7 +1577,7 @@ class Handler(BaseHTTPRequestHandler):
                 body = {}
             ref = str(body.get("ref") or (qs.get("ref") or [""])[0]).strip()
             if not ref:
-                self._json({"ok": False, "msg": "缺 ref（tag 名或 commit，例如 v0.49.3）"}, 400)
+                self._json({"ok": False, "msg": "缺少 ref（tag 名或 commit，例如 v0.49.3）"}, 400)
                 return
             try:
                 res = comfyver.snapshot(cfg, dirs, ref,
@@ -1602,7 +1602,7 @@ class Handler(BaseHTTPRequestHandler):
             # 有环境在跑就别动盘：删的虽然都是没人用的东西，但不在运行中去动
             running = [e["name"] for e in collect(cfg, dirs)["envs"] if e.get("running")]
             if running:
-                self._json({"ok": False, "msg": f"这些环境在跑：{'、'.join(running)}，先停再清"}, 409)
+                self._json({"ok": False, "msg": f"这些环境在跑：{'、'.join(running)}，请先停止再清理"}, 409)
                 return
             res = comfyver.gc_apply(dirs, collect(cfg, dirs)["envs"], what)
             for d in res["done"]:
@@ -1617,7 +1617,7 @@ class Handler(BaseHTTPRequestHandler):
             node = str(body.get("node") or "").strip()
             ver = str(body.get("ver") or "").strip()
             if not node or not ver:
-                self._json({"ok": False, "msg": "缺 node / ver"}, 400)
+                self._json({"ok": False, "msg": "缺少 node / ver"}, 400)
                 return
             try:
                 res = packpin.pin(cfg, dirs, name, node, ver, force=bool(body.get("force")))

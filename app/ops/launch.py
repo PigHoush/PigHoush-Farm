@@ -75,7 +75,7 @@ def start(cfg: dict, dirs: dict, name: str, wait_sec: int = 240) -> int:
     pdir = dirs["profiles"] / name
     toml_path = pdir / "profile.toml"
     if not toml_path.exists():
-        raise SystemExit(f"没有这个环境：{name}")
+        raise SystemExit(f"环境不存在：{name}")
     head = _read_toml_head(toml_path)
     manifest_path = pdir / "state" / "materialize.json"
     if not manifest_path.exists():

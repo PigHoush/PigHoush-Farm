@@ -106,7 +106,7 @@ def enqueue(dirs: dict, job: dict) -> dict:
         doc["cancel"] = False
         _CANCEL.clear()
         _save(dirs, doc)
-    return {"ok": True, "msg": "已排进队列，正在算账…"}
+    return {"ok": True, "msg": "已加入队列，正在统计…"}
 
 
 def _add_entries(dirs: dict, entries: list[dict]) -> int:
@@ -248,7 +248,7 @@ def run(cfg: dict, dirs: dict) -> dict:
         if _RUNNING:
             return {"already": True}
         if not _acquire(dirs):
-            return {"already": True, "msg": "另一个 Farm 进程正在跑入库队列"}
+            return {"already": True, "msg": "另一个 Farm 进程正在执行入库队列"}
         _RUNNING = True
     from . import libintake
 

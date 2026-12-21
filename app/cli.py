@@ -274,7 +274,7 @@ def _profile_runtime(dirs: dict, name: str, engine_py: str | None = None) -> tup
     """
     toml = dirs["profiles"] / name / "profile.toml"
     if not toml.exists():
-        raise SystemExit(f"没有这个环境：{toml}")
+        raise SystemExit(f"环境不存在：{toml}")
     head = launch._read_toml_head(toml)
     src = Path(head.get("source_package") or head.get("package") or "")
     if not src or not (src / "python" / "python.exe").exists():

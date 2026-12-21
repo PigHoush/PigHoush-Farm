@@ -129,7 +129,7 @@ def install(
             "path": str(dest),
             "version": version_of(dest),
             "bytes": dest.stat().st_size,
-            "msg": "本机已有 uv，没有下载",
+            "msg": "本机已有 uv，未执行下载",
             "note": "",
         }
 
@@ -192,7 +192,7 @@ def install(
     if not got_ver:
         return {"ok": False, "path": str(dest), "version": "", "cached": False,
                 "bytes": dest.stat().st_size,
-                "msg": f"uv.exe 已放到 {dest}，但跑不起来（多半被杀软拦了）",
+                "msg": f"uv.exe 已放到 {dest}，但无法执行（可能被安全软件拦截）",
                 "note": note}
     return {"ok": True, "cached": False, "path": str(dest), "version": got_ver,
             "bytes": dest.stat().st_size, "msg": f"uv 已就位：{got_ver}", "note": note}

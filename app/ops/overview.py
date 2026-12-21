@@ -158,14 +158,14 @@ def build(cfg: dict, dirs: dict, envs: list[dict]) -> dict:
             todo.append({
                 "kind": "check_old", "env": name, "level": "info",
                 "text": f"{Path(r['path']).name} 的体检结果是 {int(_age_days(r['at']))} 天前的",
-                "detail": "节点包换过版本之后，旧结论就不作数了",
+                "detail": "节点包版本变更后，原有结论失效",
                 "action": {"type": "check", "env": name, "path": r["path"]},
             })
         if wfs and not rows:
             todo.append({
                 "kind": "never_check", "env": name, "level": "info",
                 "text": f"{name} 有 {len(wfs)} 个工作流，一次都没体检过",
-                "detail": "离线判断缺哪些节点，不用起 ComfyUI",
+                "detail": "离线判断缺失节点，无需启动 ComfyUI",
                 "action": {"type": "check", "env": name, "path": str(wfs[0])},
             })
         if int(by_name[name].get("overlay_unresolved") or 0) > 0:
@@ -213,7 +213,7 @@ def build(cfg: dict, dirs: dict, envs: list[dict]) -> dict:
         todo.append({
             "kind": "src_git", "env": "", "level": "info",
             "text": f"{gcnt} 份老快照里带着 .git，占 {gmb:.0f} MB",
-            "detail": "从整合包拷来的历史包袱；源码本身另有镜像可查，这坨是纯冗余",
+            "detail": "源自整合包拷贝的冗余数据；源码另有镜像可查，此部分为纯冗余",
             "action": {"type": "comfyver", "env": ""},
         })
 

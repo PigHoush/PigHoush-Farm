@@ -108,7 +108,7 @@ def pin(cfg: dict, dirs: dict, env: str, node: str, ver: str, force: bool = Fals
 
     pid = nodedeps.env_running(dirs, env)
     if pid and not force:
-        raise RuntimeError(f"环境正在运行（pid {pid}），先停再换版本")
+        raise RuntimeError(f"环境正在运行（pid {pid}），请先停止再切换版本")
 
     live = pdir / "base" / "custom_nodes" / node
     old = str(entry.get("target") or "")
@@ -128,7 +128,7 @@ def updates(cfg: dict, dirs: dict, repo: str, ver: str) -> dict:
     """上游有没有比 `repo/ver` 更新的提交。只 fetch 看，不动盘上源码。"""
     root = dirs["nodepacks"] / repo / ver
     if not (root / ".git").exists():
-        return {"ok": False, "msg": "这份源码没有 .git（当年是拷贝进来的），查不了上游",
+        return {"ok": False, "msg": "该源码无 .git（历史为直接拷贝），无法查询上游",
                 "has_git": False}
     cur = _commit_info(root, cfg)
     r = _git(["fetch", "--quiet", "origin"], root, cfg, timeout=180)

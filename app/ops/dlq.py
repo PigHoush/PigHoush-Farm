@@ -121,7 +121,7 @@ def enqueue(cfg: dict, dirs: dict, body: dict, *, size_hint: int = 0, probe: boo
             info = fetch.head(url, proxy=proxy, timeout=20)
         except Exception as exc:  # noqa: BLE001
             # 探不到头不代表下不了（有的站禁 HEAD），只记一笔，别拦
-            info = {"size": 0, "msg": f"探不到体积：{type(exc).__name__}"}
+            info = {"size": 0, "msg": f"无法探测体积：{type(exc).__name__}"}
 
     if not name:
         name = fetch.name_from_url(url, info.get("disposition") or "")
@@ -140,9 +140,9 @@ def enqueue(cfg: dict, dirs: dict, body: dict, *, size_hint: int = 0, probe: boo
     iid = f"{_now()}-{name[-24:]}"
     for it in doc["items"]:
         if it.get("dest") == str(dest) and it.get("status") in ("queued", "running"):
-            return {"item": it, "dup": True, "msg": "同一个落盘位置已经在队里了"}
+            return {"item": it, "dup": True, "msg": "同一目标位置已在队列中"}
         if it.get("dest") == str(dest) and it.get("status") == "done":
-            return {"item": it, "dup": True, "msg": "这个位置已经下过一份了（要重下先把旧文件移走）"}
+            return {"item": it, "dup": True, "msg": "该位置已存在下载记录（如需重新下载，请先移走旧文件）"}
 
     item = {
         "id": iid,
@@ -241,7 +241,7 @@ def ctl(cfg: dict, dirs: dict, action: str, iid: str = "") -> dict:
     if action == "pause":
         doc["paused"] = True
         _save(dirs, doc)
-        return {"paused": True, "msg": "正在下的那条会下完，后面的先不动"}
+        return {"paused": True, "msg": "当前任务将执行完毕，后续任务暂不处理"}
     if action == "resume":
         doc["paused"] = False
         _save(dirs, doc)
@@ -268,13 +268,13 @@ def ctl(cfg: dict, dirs: dict, action: str, iid: str = "") -> dict:
                 _STOP.discard(it["id"])
                 n += 1
         _save(dirs, doc)
-        return {"requeued": n, "msg": f"{n} 条重新排队（有 .part 的接着下）"}
+        return {"requeued": n, "msg": f"{n} 条重新排队（含 .part 者继续续传）"}
     if action == "clear":
         keep = [x for x in doc["items"] if x["status"] in ("queued", "running")]
         removed = len(doc["items"]) - len(keep)
         doc["items"] = keep
         _save(dirs, doc)
-        return {"removed": removed, "msg": f"清掉 {removed} 条已结束的"}
+        return {"removed": removed, "msg": f"已清理 {removed} 条已结束记录"}
     raise ValueError(f"不认识的队列动作：{action}")
 
 

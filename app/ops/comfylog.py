@@ -141,11 +141,11 @@ def check(dirs: dict, name: str) -> dict:
     """读该环境最近一次启动日志并解析。没日志就返回 ok=None。"""
     p = latest_log(dirs, name)
     if p is None:
-        return {"ok": None, "msg": "还没有启动日志（先启动一次才有体检依据）"}
+        return {"ok": None, "msg": "尚无启动日志（需先启动一次，方可生成检查依据）"}
     try:
         doc = parse(p)
     except OSError as exc:
-        return {"ok": None, "msg": f"读日志失败：{exc}"}
+        return {"ok": None, "msg": f"读取日志失败：{exc}"}
 
     # 顺手把原因归类，前端可以直接给人话
     for f in doc["failed"]:

@@ -169,7 +169,7 @@ def run(url: str, dest: Path, *, proxy: str = "", stop=None, on_step=None,
                     "total": got, "msg": "续传已满，直接收尾"}
         return {"ok": False, "msg": f"HTTP {exc.code} {exc.reason}", "bytes": got, "total": total}
     except Exception as exc:  # noqa: BLE001 - 网络异常种类太多，全部转成人话
-        return {"ok": False, "msg": f"连不上：{type(exc).__name__} {exc}", "bytes": got, "total": total}
+        return {"ok": False, "msg": f"连接失败：{type(exc).__name__} {exc}", "bytes": got, "total": total}
 
     with resp:
         if got and resp.status != 206:  # 服务端不认 Range，只能从头来
@@ -208,7 +208,7 @@ def run(url: str, dest: Path, *, proxy: str = "", stop=None, on_step=None,
 
     real = part.stat().st_size
     if total and real != total:
-        return {"ok": False, "msg": f"体积不对：下到 {real}，应为 {total}（留住 .part 可续传）",
+        return {"ok": False, "msg": f"体积不符：已下载 {real}，应为 {total}（保留 .part 可续传）",
                 "bytes": real, "total": total}
     if expect_sha256:
         actual = sha256_file(part, stop=stop)
@@ -216,5 +216,5 @@ def run(url: str, dest: Path, *, proxy: str = "", stop=None, on_step=None,
             return {"ok": False, "msg": f"sha256 不符：{actual[:16]}… ≠ {expect_sha256[:16]}…",
                     "bytes": real, "total": total}
     os.replace(part, dest)
-    return {"ok": True, "bytes": real, "total": total or real, "msg": f"{dest.name} 已下完",
+    return {"ok": True, "bytes": real, "total": total or real, "msg": f"{dest.name} 下载完成",
             "sha256": expect_sha256 or ""}

@@ -294,7 +294,7 @@ def apply(cfg: dict, dirs: dict, name: str, ref: str, progress=None) -> dict:
     pdir = dirs["profiles"] / name
     toml = pdir / "profile.toml"
     if not toml.exists():
-        raise FileNotFoundError(f"没有这个环境：{name}")
+        raise FileNotFoundError(f"环境不存在：{name}")
     snap = snapshot(cfg, dirs, ref, progress=progress)
     text = toml.read_text(encoding="utf-8")
     new_text, n = re.subn(r'(?m)^comfyui\s*=\s*"[^"]*"', f'comfyui = "{snap["sha"]}"', text, count=1)

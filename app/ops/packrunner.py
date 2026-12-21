@@ -76,7 +76,7 @@ def enqueue(dirs: dict, env: str, keys: list[str], need: dict | None = None,
     """排一条环境批。同环境同 keys 已在队里就不重复排（回同一条）。"""
     keys = [str(k) for k in keys if str(k).strip()]
     if not keys:
-        raise ValueError("没有要装的包")
+        raise ValueError("无待安装的包")
     with _LOCK:
         doc = read_state(dirs)
         for it in doc["items"]:
@@ -116,7 +116,7 @@ def ctl(dirs: dict, action: str) -> dict:
         if action == "pause":
             doc["paused"] = True
             _save(dirs, doc)
-            return {"paused": True, "msg": "已暂停：正在跑的那条会跑完，后面的先不动"}
+            return {"paused": True, "msg": "已暂停：当前任务将执行完毕，后续任务暂不处理"}
         if action == "resume":
             doc["paused"] = False
             _save(dirs, doc)
@@ -126,7 +126,7 @@ def ctl(dirs: dict, action: str) -> dict:
             gone = len(doc["items"]) - len(keep)
             doc["items"] = keep
             _save(dirs, doc)
-            return {"removed": gone, "msg": f"清掉 {gone} 条已完成/失败记录"}
+            return {"removed": gone, "msg": f"已清理 {gone} 条已完成/失败记录"}
         if action == "retry":
             n = 0
             for x in doc["items"]:
@@ -134,7 +134,7 @@ def ctl(dirs: dict, action: str) -> dict:
                     x.update(status="queued", msg="", ok=None, failed=None)
                     n += 1
             _save(dirs, doc)
-            return {"requeued": n, "msg": f"把 {n} 条放回队列"}
+            return {"requeued": n, "msg": f"已将 {n} 条重新加入队列"}
         raise ValueError(f"不认识的队列动作：{action}")
 
 
@@ -170,7 +170,7 @@ def run(cfg: dict, dirs: dict) -> dict:
         if _RUNNING:
             return {"already": True}
         if not _acquire(dirs):
-            return {"already": True, "msg": "另一个 Farm 进程正在跑队列"}
+            return {"already": True, "msg": "另一个 Farm 进程正在执行队列"}
         _RUNNING = True
     stats = {"done": 0, "error": 0, "skipped": 0}
     try:

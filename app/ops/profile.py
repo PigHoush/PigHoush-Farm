@@ -63,7 +63,7 @@ def preflight(scan: dict, cfg: dict) -> list[dict]:
     if py.get("version"):
         out.append({"level": "ok", "item": "python", "detail": py["version"]})
     else:
-        out.append({"level": "block", "item": "python", "detail": "找不到 python.exe 或无法执行"})
+        out.append({"level": "block", "item": "python", "detail": "未找到 python.exe 或无法执行"})
 
     dists = scan["dists"]
     torch = _pick(dists, "torch")
@@ -119,7 +119,7 @@ def preflight(scan: dict, cfg: dict) -> list[dict]:
             {
                 "level": "warn",
                 "item": "编译型节点",
-                "detail": f"{', '.join(cls['compiled'])} 含 .pyd/.so，跨引擎要各自装",
+                "detail": f"{', '.join(cls['compiled'])} 含 .pyd/.so，跨引擎需分别安装",
             }
         )
 

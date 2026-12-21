@@ -289,7 +289,7 @@ def regen_model_paths(cfg: dict, dirs: dict, name: str) -> dict:
     pdir = dirs["profiles"] / name
     toml = pdir / "profile.toml"
     if not toml.exists():
-        raise ValueError(f"没有这个环境：{name}")
+        raise ValueError(f"环境不存在：{name}")
 
     comfy: Path | None = None
     try:

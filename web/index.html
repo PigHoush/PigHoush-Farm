@@ -96,7 +96,7 @@
   .eb-grid label{color:var(--dy-text-dim);font-size:12px}
   .eb-grid input{background:transparent;border:1px solid var(--dy-hairline);border-radius:3px;color:var(--dy-text);font-size:12.5px;padding:4px 7px;font-family:ui-monospace,Consolas,monospace}
   .eb-grid input:focus{outline:none;border-color:var(--dy-accent-edge);background:var(--dy-accent-wash)}
-/* 换引擎弹层：可点的行只给 hover/选中态，当前那台不给点 */
+/* 切换引擎弹层：可点的行只给 hover/选中态，当前那台不给点 */
 .pt tbody tr[data-eg]:hover td{background:var(--dy-accent-wash)}
 .pt tbody tr.eg-sel td{background:var(--dy-accent-wash);box-shadow:inset 2px 0 0 var(--dy-accent-edge)}
 .pt tbody tr.eg-cur td{color:var(--dy-text-dim)}
@@ -113,11 +113,11 @@
     <img class="logo-img" id="brandIcon" src="static/brand/icon-white.png" alt="PigHoush">
     <div class="brand">
       <span>PigHoush</span><span class="sub">Farm</span>
-      <span class="ver-tag" id="verTag">v0.1.9</span>
+      <span class="ver-tag" id="verTag">v0.11.39</span>
     </div>
   </div>
   <div class="brand-block">
-    <span class="tag" id="gpuTag">显卡 —</span>
+    <span class="tag" id="gpuTag">GPU —</span>
     <button class="btn" id="themeBtn">浅色</button>
     <button class="btn primary" id="btnNew">新建环境</button>
   </div>
@@ -126,30 +126,30 @@
 <div id="dlg" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:40;overflow:auto">
   <div style="max-width:920px;margin:6vh auto;background:var(--dy-canvas);border:1px solid var(--dy-hairline);border-radius:3px;padding:20px 22px">
     <h2 style="margin:0 0 4px;font-size:15px;font-weight:700">新建环境</h2>
-    <div class="summary">Farm 不复制源包：只读扫描 → 生成清单 → 物化出 base（源码快照 + 节点链接 + 模型引用）。源包随时可删，环境照跑。</div>
+    <div class="summary">Farm 不复制源包：以只读方式扫描 → 生成清单 → 物化 base（源码快照、节点链接、模型引用）。源包可在物化后删除，不影响环境运行。</div>
 
-    <div class="side-title" style="margin:16px 0 8px">① 找包：扫一个根目录，列表点选（不用记路径）</div>
+    <div class="side-title" style="margin:16px 0 8px">① 选择源包：指定根目录并扫描，从列表中选取，无需输入路径</div>
     <div class="toolbar" style="padding:0 0 8px">
       <input id="scanRoot" class="inp mono" style="width:420px" placeholder="例如 D:\ 或 D:\ComfyUI" value="">
-      <button class="btn" id="btnDiscover">扫描这个目录</button>
+      <button class="btn" id="btnDiscover">扫描目录</button>
       <span id="discMsg" class="summary" style="margin:0"></span>
     </div>
     <div id="pickList" class="pick-list"></div>
 
     <div class="toolbar" style="padding:0 0 4px;gap:8px">
-      <span class="summary" style="margin:0">新机没有整合包？从 GitHub 拉一版 ComfyUI 源码：</span>
-      <select id="cvTagSel" class="inp" style="width:200px"><option value="">点「拉源码」时读远端</option></select>
-      <button class="btn" id="btnPullSrc">拉源码</button>
+      <span class="summary" style="margin:0">本机无整合包时，可从 GitHub 拉取 ComfyUI 源码：</span>
+      <select id="cvTagSel" class="inp" style="width:200px"><option value="">执行「拉取源码」时读取远端</option></select>
+      <button class="btn" id="btnPullSrc">拉取源码</button>
       <span id="pullMsg" class="summary" style="margin:0"></span>
     </div>
 
-    <div class="side-title" style="margin:16px 0 8px">② 定名：环境名随便起，端口自动分配</div>
+    <div class="side-title" style="margin:16px 0 8px">② 命名：环境名可自定义，端口自动分配</div>
     <dl class="kv" style="margin:0 0 12px">
-      <dt>来源包</dt><dd><input id="pkg" class="inp mono" style="width:560px" placeholder="点上面列表，或直接粘路径"></dd>
+      <dt>来源包</dt><dd><input id="pkg" class="inp mono" style="width:560px" placeholder="从上方列表选取，或粘贴路径"></dd>
       <dt>环境名</dt><dd><input id="envName" class="inp" style="width:260px" placeholder="例如 H3-视频"></dd>
       <dt id="dtEngine" style="display:none">引擎</dt><dd id="ddEngine" style="display:none">
         <select id="engSel" class="inp" style="width:300px"></select>
-        <span class="summary" style="margin:0 0 0 8px">空白新建：运行时来自引擎池，不借用来源包</span>
+        <span class="summary" style="margin:0 0 0 8px">空白新建：运行时取自引擎池，不使用来源包</span>
       </dd>
     </dl>
 
@@ -165,11 +165,11 @@
 
 <div id="ndDlg" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:41;overflow:auto">
   <div style="max-width:760px;margin:8vh auto;background:var(--dy-canvas);border:1px solid var(--dy-hairline);border-radius:3px;padding:20px 22px">
-    <h2 style="margin:0 0 4px;font-size:15px;font-weight:700" id="ndTitle">装依赖</h2>
+    <h2 style="margin:0 0 4px;font-size:15px;font-weight:700" id="ndTitle">安装依赖</h2>
     <div class="summary" id="ndSub"></div>
     <div id="ndBody" style="margin:10px 0"></div>
     <div class="toolbar" style="padding:0">
-      <button class="btn primary" id="btnNdGo">装进本环境</button>
+      <button class="btn primary" id="btnNdGo">安装至当前环境</button>
       <button class="btn" id="btnNdClose">关闭</button>
     </div>
     <div id="ndMsg" class="summary" style="margin-top:10px"></div>
@@ -179,11 +179,11 @@
 
 <div id="fpDlg" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:42;overflow:auto">
   <div style="max-width:880px;margin:7vh auto;background:var(--dy-canvas);border:1px solid var(--dy-hairline);border-radius:3px;padding:20px 22px">
-    <h2 style="margin:0 0 4px;font-size:15px;font-weight:700" id="fpTitle">装缺失包</h2>
+    <h2 style="margin:0 0 4px;font-size:15px;font-weight:700" id="fpTitle">安装缺失包</h2>
     <div class="summary" id="fpSub"></div>
     <div id="fpBody" style="margin:10px 0"></div>
     <div class="toolbar" style="padding:0">
-      <button class="btn primary" id="btnFpGo" disabled>开始装</button>
+      <button class="btn primary" id="btnFpGo" disabled>开始安装</button>
       <button class="btn" id="btnFpQueue" disabled>加入队列</button>
       <button class="btn" id="btnFpClose">关闭</button>
     </div>
@@ -194,12 +194,12 @@
 
 <div id="cvDlg" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:43;overflow:auto">
   <div style="max-width:900px;margin:7vh auto;background:var(--dy-canvas);border:1px solid var(--dy-hairline);border-radius:3px;padding:20px 22px">
-    <h2 style="margin:0 0 4px;font-size:15px;font-weight:700" id="cvTitle">换 ComfyUI 版本</h2>
-    <div class="summary" id="cvSub">换的是这个环境指向的源码快照，不动引擎、不动节点包；换完要先看依赖差。</div>
+    <h2 style="margin:0 0 4px;font-size:15px;font-weight:700" id="cvTitle">切换 ComfyUI 版本</h2>
+    <div class="summary" id="cvSub">切换当前环境所指向的源码快照，不影响引擎与节点包；切换后需先核对依赖差异。</div>
     <div id="cvBody" style="margin:10px 0 4px"></div>
     <div class="toolbar" style="padding:8px 0 0">
-      <input id="cvRef" class="inp mono" style="width:260px" placeholder="也可以直接填 tag 或 commit，例如 v0.49.3">
-      <button class="btn primary" id="btnCvGo">换成这个</button>
+      <input id="cvRef" class="inp mono" style="width:260px" placeholder="亦可直接填写 tag 或 commit，例如 v0.49.3">
+      <button class="btn primary" id="btnCvGo">切换至此版本</button>
       <button class="btn" id="btnCvRefresh">刷新远端</button>
       <button class="btn" id="btnCvGc">回收空间</button>
       <button class="btn" id="btnCvClose">关闭</button>
@@ -211,8 +211,8 @@
 
 <div id="pvDlg" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:44;overflow:auto">
   <div style="max-width:980px;margin:7vh auto;background:var(--dy-canvas);border:1px solid var(--dy-hairline);border-radius:3px;padding:20px 22px">
-    <h2 style="margin:0 0 4px;font-size:15px;font-weight:700" id="pvTitle">换节点包版本</h2>
-    <div class="summary" id="pvSub">只改这个环境指向的源码目录，池里别的版本不删、不重新下载；换完要重跑工作流体检。</div>
+    <h2 style="margin:0 0 4px;font-size:15px;font-weight:700" id="pvTitle">切换节点包版本</h2>
+    <div class="summary" id="pvSub">仅切换当前环境所指向的源码目录，不删除、不重新下载池内其他版本；切换后需重新运行工作流检查。</div>
     <div id="pvBody" style="margin:10px 0 4px"></div>
     <div class="toolbar" style="padding:8px 0 0">
       <button class="btn" id="btnPvClose">关闭</button>
@@ -224,13 +224,13 @@
 <div id="ebDlg" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:45;overflow:auto">
   <div style="max-width:920px;margin:6vh auto;background:var(--dy-canvas);border:1px solid var(--dy-hairline);border-radius:3px;padding:20px 22px">
     <h2 style="margin:0 0 4px;font-size:15px;font-weight:700">新建引擎</h2>
-    <div class="summary">引擎是一份独立的 python + torch 运行时，落在 <code>engines\&lt;id&gt;</code>；建好之后所有环境都能引用它，不复制第二份。下载约 2–3 GB，全程不占显卡。</div>
+    <div class="summary">引擎是一份独立的 Python + Torch 运行时，位于 <code>engines\&lt;id&gt;</code>；创建后所有环境均可引用，不产生第二份副本。下载约 2–3 GB，全程不占用 GPU。</div>
     <div id="ebUv" class="summary" style="margin-top:10px;display:none"></div>
 
-    <div class="side-title" style="margin:12px 0 6px">一、用现成组合（点一下填好参数；池里有引擎就按装过的那台反推，池空时给一条实测推荐）</div>
-    <div id="ebPresets"><div class="empty" style="padding:4px 0">读取中 …</div></div>
+    <div class="side-title" style="margin:12px 0 6px">一、使用现成组合：单击填入参数；引擎池非空时按已装引擎反推，池为空时提供一条实测推荐</div>
+    <div id="ebPresets"><div class="empty" style="padding:4px 0">加载中…</div></div>
 
-    <div class="side-title" style="margin:16px 0 6px">二、参数（点上面的组合会填好，也可以手改）</div>
+    <div class="side-title" style="margin:16px 0 6px">二、参数：单击上方组合自动填入，亦可手动修改</div>
     <div class="eb-grid">
       <label>引擎 id</label><input type="text" id="ebId" placeholder="py313-torch2.13-cu130" spellcheck="false">
       <label>python</label><input type="text" id="ebPy" placeholder="3.13.18" spellcheck="false">
@@ -239,11 +239,11 @@
       <label>torchaudio</label><input type="text" id="ebAudio" placeholder="2.11.0（可空）" spellcheck="false">
       <label>index</label><input type="text" id="ebIndex" placeholder="https://download.pytorch.org/whl/cu130" spellcheck="false">
     </div>
-    <div class="summary" style="margin-top:8px">torch 和 torchvision/torchaudio 都只写版本号，不带 <code>+cuXXX</code>；后缀由 index 决定。</div>
+    <div class="summary" style="margin-top:8px">torch 与 torchvision/torchaudio 均只填写版本号，不含 <code>+cuXXX</code>；后缀由 index 决定。</div>
 
     <div class="toolbar" style="padding:6px 0 0">
       <button class="btn primary" id="btnEbGo">开始构建</button>
-      <button class="btn" id="btnEbStg">清半截目录</button>
+      <button class="btn" id="btnEbStg">清理残留目录</button>
       <button class="btn" id="btnEbClose">关闭</button>
     </div>
     <div id="ebMsg" class="summary" style="margin-top:10px"></div>
@@ -252,12 +252,12 @@
 
 <div id="egDlg" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:46;overflow:auto">
   <div style="max-width:940px;margin:7vh auto;background:var(--dy-canvas);border:1px solid var(--dy-hairline);border-radius:3px;padding:20px 22px">
-    <h2 style="margin:0 0 4px;font-size:15px;font-weight:700" id="egTitle">换引擎</h2>
-    <div class="summary" id="egSub">换的是这个环境指向的运行时。python 主次版本不变就只改指针；变了，依赖层里带原生扩展的包全部失效，必须清空重装。</div>
-    <div id="egBody" style="margin:10px 0 4px"><div class="empty" style="padding:4px 0">读取中 …</div></div>
+    <h2 style="margin:0 0 4px;font-size:15px;font-weight:700" id="egTitle">切换引擎</h2>
+    <div class="summary" id="egSub">切换当前环境所指向的运行时。Python 主次版本不变时仅修改指针；若发生变化，依赖层中带原生扩展的包将全部失效，必须清空后重新安装。</div>
+    <div id="egBody" style="margin:10px 0 4px"><div class="empty" style="padding:4px 0">加载中…</div></div>
     <div class="toolbar" style="padding:8px 0 0">
-      <button class="btn" id="btnEgGo" disabled>换指针</button>
-      <button class="btn" id="btnEgGoRebuild" disabled>换指针并重建依赖层</button>
+      <button class="btn" id="btnEgGo" disabled>切换指针</button>
+      <button class="btn" id="btnEgGoRebuild" disabled>切换指针并重建依赖层</button>
       <button class="btn" id="btnEgClose">关闭</button>
     </div>
     <div id="egMsg" class="summary" style="margin-top:10px"></div>
@@ -279,7 +279,7 @@
       <button class="btn xs" id="btnRpNone">全不选</button>
       <span class="summary" id="rpState" style="margin:0 0 0 8px"></span>
     </div>
-    <div id="rpBody" class="empty" style="padding:6px 0;max-height:46vh;overflow:auto">还没列：填仓库名，点「列出文件」</div>
+    <div id="rpBody" class="empty" style="padding:6px 0;max-height:46vh;overflow:auto">尚未列：填仓库名，点「列出文件」</div>
     <div class="toolbar" style="padding:10px 0 0">
       <button class="btn primary" id="btnRpGo" disabled>加入下载</button>
       <button class="btn" id="btnRpClose">关闭</button>
@@ -314,8 +314,8 @@
         <button class="btn" id="btnStop" disabled>停止</button>
         <button class="btn" id="btnPre" disabled>预检</button>
         <button class="btn" id="btnOvPlan" disabled title="只读：算出「来源包 - 引擎」还缺哪些包">依赖预览</button>
-        <button class="btn" id="btnOvBuild" disabled title="真装：写进本环境 deps，可删目录回滚">装依赖</button>
-        <button class="btn" id="btnBaseDeps" disabled title="把这份 ComfyUI 源码的 requirements 装进本环境 deps。空白新建的环境必须装一次，否则启动就缺 yaml / torchsde">装基础依赖</button>
+        <button class="btn" id="btnOvBuild" disabled title="真装：写进本环境 deps，可删目录回滚">安装依赖</button>
+        <button class="btn" id="btnBaseDeps" disabled title="把这份 ComfyUI 源码的 requirements 安装至当前环境 deps。空白新建的环境必须装一次，否则启动就缺 yaml / torchsde">装基础依赖</button>
         <button class="btn" id="btnRefresh">刷新</button>
       </div>
       <div id="envHint" class="empty" style="padding:10px 0 0"></div>
@@ -325,7 +325,7 @@
 
     <section class="card">
       <h2>启动参数</h2>
-      <div class="summary" id="launchSrc">选一个环境后加载 —— 开关清单来自该版本 ComfyUI 的 comfy\cli_args.py，跟着版本变，不是我硬编的。</div>
+      <div class="summary" id="launchSrc">选择环境后加载 —— 开关清单来自该版本 ComfyUI 的 comfy\cli_args.py，跟着版本变，不是我硬编的。</div>
       <div id="launchPresets" class="toolbar" style="display:none"></div>
       <div id="launchForm" class="empty" style="padding:6px 0">—</div>
       <details style="margin-top:10px">
@@ -345,12 +345,12 @@
     </section>
 
     <section class="card" id="cardNodes">
-      <h2>节点 <span class="summary" style="font-weight:400" id="nodeSum">选一个环境后加载</span></h2>
+      <h2>节点 <span class="summary" style="font-weight:400" id="nodeSum">选择环境后加载</span></h2>
       <div id="nodeList" class="empty" style="padding:6px 0">—</div>
     </section>
 
     <section class="card" id="cardWf">
-      <h2>工作流体检 <span class="summary" style="font-weight:400">丢一份工作流进来，看这个环境缺哪些节点（离线判断，不用起 ComfyUI）</span></h2>
+      <h2>工作流体检 <span class="summary" style="font-weight:400">导入工作流文件以检查该环境缺失的节点（离线判断，无需启动 ComfyUI）</span></h2>
       <div class="toolbar" style="padding:0 0 8px">
         <input id="wfPath" class="inp mono" style="width:520px" placeholder="工作流 JSON 的路径，例如 D:\...\工作流.json">
         <button class="btn" id="btnWfFile">分析这个文件</button>
@@ -363,7 +363,7 @@
           <span class="summary" style="margin:0" id="wfPasteMsg"></span>
         </div>
       </div>
-      <div class="summary" id="wfSum" style="margin:0 0 8px">先选环境；分析只读，不动节点也不装东西</div>
+      <div class="summary" id="wfSum" style="margin:0 0 8px">请先选择环境；分析为只读操作，不修改节点，也不安装任何内容</div>
       <div id="wfList"></div>
     </section>
 
@@ -382,12 +382,12 @@
     </section>
 
     <section class="card" id="cardPacks">
-      <h2>节点包池 <span class="summary" style="font-weight:400">节点源码按 commit 入池，环境里是 junction，多环境共用同一份</span></h2>
+      <h2>节点包池 <span class="summary" style="font-weight:400">节点源码按 commit 入池，环境中以 junction 链接，多环境共用同一份</span></h2>
       <div id="npList" class="empty" style="padding:6px 0">—</div>
     </section>
 
     <section class="card" id="cardQueue">
-      <h2>装包队列 <span class="summary" style="font-weight:400">跨环境排队：一个 worker 串行跑，跑的时候别停它</span>
+      <h2>安装队列 <span class="summary" style="font-weight:400">跨环境排队：单个 worker 串行执行，执行期间请勿停止</span>
         <button class="btn xs" id="btnQRefresh" style="margin-left:8px">刷新</button></h2>
       <div class="toolbar" style="padding:0 0 8px">
         <button class="btn xs" id="btnQPause">暂停</button>
@@ -399,7 +399,7 @@
     </section>
 
     <section class="card" id="cardDl">
-      <h2>模型下载 <span class="summary" style="font-weight:400">直链下进中央库，断点续传；只落文件，不动任何环境</span>
+      <h2>模型下载 <span class="summary" style="font-weight:400">通过直链下载至中央库，支持断点续传；仅写入文件，不修改任何环境</span>
         <button class="btn xs" id="btnDlRefresh" style="margin-left:8px">刷新</button></h2>
       <div class="summary" id="dlLib" style="margin:0 0 8px">—</div>
       <div class="toolbar" style="padding:0 0 8px;flex-wrap:wrap;gap:6px">
@@ -424,7 +424,7 @@
         <button class="btn xs" id="btnAssetsScan" style="margin-left:8px">重扫</button>
         <button class="btn xs" id="btnRelib" style="margin-left:6px" title="把库根和分类重写进每个环境的 extra_model_paths.yaml。只改 yaml，不复制不移动任何模型；已在 yaml 里的分类，新文件重启 ComfyUI 就能看见，不必重挂">重挂库到环境</button>
         <button class="btn xs" id="btnIntake" style="margin-left:6px" title="只读算账：把各来源包 models 里的模型收进库，要复制多少、能硬链接多少、库里已有多少。会读文件首尾算指纹，几秒；不复制不移动任何文件">入库规划（只读）</button></h2>
-      <div class="summary" id="assetSum" style="margin:0 0 8px">点「重扫」清点一遍（只读，1 秒级）</div>
+      <div class="summary" id="assetSum" style="margin:0 0 8px">单击「重新扫描」进行清点（只读，耗时约 1 秒）</div>
       <div class="summary" id="relibOut" style="margin:0 0 8px;display:none"></div>
       <div id="intakeOut" style="display:none;margin:0 0 10px"></div>
       <div id="libqOut" style="margin:0 0 10px"></div>
@@ -456,13 +456,13 @@ function render() {
   document.getElementById('verTag').textContent = 'v' + state.app.version;
   const g = state.gpu || {};
   document.getElementById('gpuTag').textContent = g.name
-    ? `显卡 ${(g.used / 1024).toFixed(1)}/${Math.round(g.total / 1024)} GB · ${g.util}%`
-    : '显卡 —';
+    ? `GPU ${(g.used / 1024).toFixed(1)}/${Math.round(g.total / 1024)} GB · ${g.util}%`
+    : 'GPU —';
 
   // 侧栏：环境
   const list = document.getElementById('envList');
   if (!state.envs.length) {
-    list.innerHTML = '<div class="empty">还没有环境。<b>用 CLI 建第一个：</b><br>'
+    list.innerHTML = '<div class="empty">尚未有环境。<b>用 CLI 建第一个：</b><br>'
       + 'propose → materialize → start</div>';
   } else {
     if (!selected || !state.envs.some(e => e.name === selected)) selected = state.envs[0].name;
@@ -476,7 +476,7 @@ function render() {
     });
   }
 
-  // 侧栏：共享池（点一下滚到对应卡片，不做二级页面——单页里滚比跳页快）
+  // 侧栏：共享池（单击滚到对应卡片，不做二级页面——单页里滚比跳页快）
   const s = state.shared;
   document.getElementById('sharedList').innerHTML = `
     <div class="pf" data-go="cardEngines"><span><span class="dot"></span> 引擎池</span><span class="port">${s.engines}</span></div>
@@ -501,7 +501,7 @@ function render() {
 
   if (!env) {
     document.getElementById('envTitle').textContent = '当前环境';
-    kv.innerHTML = '<dt>状态</dt><dd>还没有环境</dd>';
+    kv.innerHTML = '<dt>状态</dt><dd>尚未有环境</dd>';
     bStart.disabled = bStop.disabled = bPre.disabled = true;
     hint.textContent = '';
     pre.style.display = 'none';
@@ -509,7 +509,7 @@ function render() {
     document.getElementById('envTitle').textContent = env.name;
     kv.innerHTML = `
       <dt>引擎</dt><dd class="mono">${env.engine || '—'}
-        <button class="btn xs" id="btnEngSwap" style="margin-left:8px" ${env.running ? 'disabled title="先停再换"' : ''}>换引擎</button></dd>
+        <button class="btn xs" id="btnEngSwap" style="margin-left:8px" ${env.running ? 'disabled title="先停再换"' : ''}>切换引擎</button></dd>
       <dt>ComfyUI</dt><dd class="mono">${env.comfyui || '—'}
         <button class="btn xs" id="btnComfyVer" style="margin-left:8px" ${env.running ? 'disabled title="先停再换"' : ''}>换版本</button></dd>
       <dt>端口</dt><dd class="mono">${env.port || '—'} · 127.0.0.1</dd>
@@ -527,11 +527,11 @@ function render() {
     bPre.disabled = false;
     document.getElementById('btnOvPlan').disabled = false;
     document.getElementById('btnOvBuild').disabled = !env.materialized;
-    document.getElementById('btnBaseDeps').disabled = !env.materialized;  // 要源码的 requirements.txt，没物化还没源码
-    hint.textContent = env.materialized ? '' : '还没物化：先跑 materialize，或在 CLI 里生成 base。';
+    document.getElementById('btnBaseDeps').disabled = !env.materialized;  // 要源码的 requirements.txt，没物化尚未源码
+    hint.textContent = env.materialized ? '' : '尚未物化：先运行 materialize，或在 CLI 里生成 base。';
     const lines = env.log_tail.length ? env.log_tail : state.farm_log;
     document.getElementById('log').textContent = lines.join('\n') || '暂无日志';
-    // 换环境时收起上一次的预检 / 依赖结果，避免把 A 的结论看成 B 的
+    // 切换环境时收起上一次的预检 / 依赖结果，避免把 A 的结论看成 B 的
     if (pre.dataset.for !== env.name) { pre.style.display = 'none'; pre.dataset.for = ''; }
     const ov = document.getElementById('ovl');
     if (ov.dataset.for !== env.name) { ov.style.display = 'none'; ov.dataset.for = ''; }
@@ -543,7 +543,7 @@ function render() {
     <dt>资产库</dt><dd>${fmtGB(s.assets_bytes / 1073741824)} · hardlink 摊平后实际占用</dd>
     <dt>源码快照</dt><dd>${s.sources} 份（只读，按 commit 定格）</dd>`;
 
-  // 换环境才重新拉启动参数：轮询每 5 秒一次，不能把用户没保存的编辑冲掉
+  // 切换环境才重新拉启动参数：轮询每 5 秒一次，不能把用户没保存的编辑冲掉
   if (env) loadLaunch();
   else { la = null; laFor = null; buildLaunchForm(); }
   loadNodes();
@@ -560,8 +560,8 @@ function nodeRow(r) {
     : '<span class="bdg src">自带/手装</span>';
   const req = r.has_requirements ? '<span class="bdg">有 requirements</span>' : '<span class="bdg">无 requirements</span>';
   const dang = r.dangling ? '<span class="bdg src">链接目标已丢失</span>' : '';
-  const nd = r.has_requirements ? `<button class="btn xs nd" data-node="${esc(r.node)}" title="把这个节点 requirements.txt 装进本环境 deps（不碰引擎）">装依赖</button>` : '';
-  const pv = r.kind === 'junction' ? `<button class="btn xs pv" data-node="${esc(r.node)}" title="这个包在池里还有别的 commit，可以只给这个环境换一份">换版本</button>` : '';
+  const nd = r.has_requirements ? `<button class="btn xs nd" data-node="${esc(r.node)}" title="把这个节点 requirements.txt 安装至当前环境 deps（不碰引擎）">安装依赖</button>` : '';
+  const pv = r.kind === 'junction' ? `<button class="btn xs pv" data-node="${esc(r.node)}" title="此包在池中还有其他 commit，可仅为该环境切换一份">换版本</button>` : '';
   return `<div class="nrow${r.enabled ? '' : ' off'}">
     <span class="nm">${esc(r.node)}</span>${kind}${req}${dang}${nd}${pv}
     <button class="sw${r.enabled ? ' on' : ''}" data-node="${esc(r.node)}" data-on="${r.enabled ? 1 : 0}"
@@ -580,7 +580,7 @@ async function loadNodes(force) {
     if (!d.ok) { box.innerHTML = `<div class="summary" style="margin:0">${esc(d.msg || '读取失败')}</div>`; return; }
     sum.textContent = `${d.on} 启用 / ${d.off} 停用`;
     if (!d.rows.length) {
-      box.innerHTML = '<div class="summary" style="margin:0">这个环境还没有节点。物化时会按清单把节点串进来。</div>';
+      box.innerHTML = '<div class="summary" style="margin:0">这个环境尚未有节点。物化时会按清单把节点串进来。</div>';
       return;
     }
     box.innerHTML = d.rows.map(nodeRow).join('');
@@ -602,7 +602,7 @@ async function loadNodes(force) {
   }
 }
 
-// ---- 单节点装依赖：先看清要装什么，再装，装完看 import 冒烟 ----
+// ---- 单节点安装依赖：先看清要装什么，再装，安装完成看 import 冒烟 ----
 let ndNode = null, ndTimer = null;
 const ndDlg = document.getElementById('ndDlg');
 
@@ -616,8 +616,8 @@ async function openNd(node) {
   if (!selected) return;
   ndNode = node;
   ndDlg.style.display = 'block';
-  document.getElementById('ndTitle').textContent = `装依赖 · ${node}`;
-  document.getElementById('ndSub').textContent = `环境 ${selected} · 装进该环境自己的 deps 层，引擎和其它环境不受影响`;
+  document.getElementById('ndTitle').textContent = `安装依赖 · ${node}`;
+  document.getElementById('ndSub').textContent = `环境 ${selected} · 安装至该环境自身的 deps 层，不影响引擎与其他环境`;
   document.getElementById('ndBody').innerHTML = '<div class="summary" style="margin:0">读取 requirements …</div>';
   document.getElementById('ndMsg').textContent = '';
   document.getElementById('ndRows').innerHTML = '';
@@ -626,17 +626,17 @@ async function openNd(node) {
     const d = await (await fetch(`/api/envnodedeps?name=${encodeURIComponent(selected)}&node=${encodeURIComponent(node)}`, { cache: 'no-store' })).json();
     if (!d.ok) { document.getElementById('ndBody').innerHTML = `<div class="summary" style="margin:0">${esc(d.msg || '读取失败')}</div>`; return; }
     if (!d.exists) {
-      document.getElementById('ndBody').innerHTML = '<div class="summary" style="margin:0">这个节点没有 requirements.txt，没什么可装。</div>';
+      document.getElementById('ndBody').innerHTML = '<div class="summary" style="margin:0">该节点没有 requirements.txt，无需安装任何内容。</div>';
       return;
     }
     const spec = d.specs.length
       ? d.specs.map(s => `<div class="pf-row"><span class="mk">·</span><span class="dt mono">${esc(s)}</span></div>`).join('')
       : '<div class="summary" style="margin:0">requirements 里没有可直装的条目</div>';
     const shield = (d.shielded || []).length
-      ? `<div class="summary" style="margin:8px 0 0">底座隔离：${d.shielded.map(esc).join('、')} 归引擎，不装进 deps（装了会用 CPU 版盖掉 cu 版）</div>`
+      ? `<div class="summary" style="margin:8px 0 0">底座隔离：${d.shielded.map(esc).join('、')} 归引擎所有，不安装至 deps（安装后会以 CPU 版覆盖 cu 版）</div>`
       : '';
     const skip = (d.skipped || []).length
-      ? `<div class="summary" style="margin:8px 0 0">不代跑（原样记账）：</div>` +
+      ? `<div class="summary" style="margin:8px 0 0">不代为执行（仅记账）：</div>` +
         d.skipped.map(x => `<div class="pf-row"><span class="mk">–</span><span class="dt mono">${esc(x.line)}</span><span class="it" style="text-align:right;color:var(--dy-text-dim)">${esc(x.why)}</span></div>`).join('')
       : '';
     document.getElementById('ndBody').innerHTML = `<div class="summary" style="margin:0 0 6px">共 ${d.specs.length} 条可装</div>${spec}${shield}${skip}`;
@@ -668,7 +668,7 @@ document.getElementById('btnNdGo').onclick = async () => {
       go.disabled = false;
       return;
     }
-    document.getElementById('ndMsg').textContent = `装完：落地 ${s.installed || 0} 个` + ((s.failed || []).length ? `，失败 ${s.failed.length} 个` : '') + ((s.shadow || []).length ? `，${s.shadow.length} 个覆盖引擎版本` : '');
+    document.getElementById('ndMsg').textContent = `安装完成：落地 ${s.installed || 0} 个` + ((s.failed || []).length ? `，失败 ${s.failed.length} 个` : '') + ((s.shadow || []).length ? `，${s.shadow.length} 个覆盖引擎版本` : '');
     const smoke = Object.entries(s.smoke || {});
     const shadow = s.shadow || [];
     box.innerHTML = (s.failed || []).map(f => `<div class="pf-row warn"><span class="mk">!</span><span class="dt mono">${esc(f)}</span><span class="it" style="text-align:right">装不上</span></div>`).join('')
@@ -714,7 +714,7 @@ async function loadAssets(force) {
       sum.innerHTML += extra;
     }).catch(() => {});
 
-    dups.innerHTML = !d.duplicates.length ? '' : `<div class="summary" style="margin:0 0 6px">同内容、多份物理文件（不是硬链接，是真占了两份）</div>`
+    dups.innerHTML = !d.duplicates.length ? '' : `<div class="summary" style="margin:0 0 6px">同内容、多份物理文件（不是硬链接，是真占用两份）</div>`
       + d.duplicates.map(g => `<div class="pf-row warn">
           <span class="mk">!</span>
           <span class="dt"><span class="mono">${fmtBytes(g.bytes)}</span> 白扔 <b>${fmtBytes(g.waste)}</b>
@@ -891,7 +891,7 @@ async function intakePickGo() {
   const items = [...PICKED].map(i => LAST_PLAN[i]).filter(Boolean);
   if (!items.length) return;
   const sum = items.reduce((a, x) => a + (x.bytes || 0), 0);
-  // 全选「要复制的」就是 460 GB 级，误点一下够灌满半个盘：超过 50 GB 先问一句
+  // 全选「要复制的」就是 460 GB 级，误单击够灌满半个盘：超过 50 GB 先问一句
   if (sum > 50 * 1073741824
       && !confirm(`选中的 ${items.length} 条合计 ${fmtBytes(sum)}，会真复制进库（来源不动）。确定入队？`)) return;
   const box = document.getElementById('intake3Out');
@@ -952,7 +952,7 @@ async function loadLibQueue() {
         + (cur.speed ? ` · ${fmtBytes(cur.speed)}/s` : '')
         + (cur.eta_sec ? ` · 剩 ${cur.eta_sec} 秒` : '') : '')
     + (q.paused ? ' · <span style="color:var(--dy-warn)">已暂停</span>' : '')
-    + (!active && items.some(x => x.status === 'queued') ? ' · <span style="color:var(--dy-warn)">队列没在跑</span>' : '')
+    + (!active && items.some(x => x.status === 'queued') ? ' · <span style="color:var(--dy-warn)">队列未运行</span>' : '')
     + `</div>`
     + `<div style="height:4px;background:var(--dy-hairline);border-radius:2px;overflow:hidden">`
     + `<div style="height:100%;width:${pct.toFixed(1)}%;background:var(--dy-accent)"></div></div>`
@@ -1001,7 +1001,7 @@ async function relib() {
       + ((r.errors || []).length
         ? `<div style="color:#c98a1a;margin-top:4px">失败：${r.errors.map(e => esc(e.name) + ' ' + esc(e.msg)).join('；')}</div>`
         : '')
-      + `<div style="opacity:.6;margin-top:4px">已经在 yaml 里的分类，往目录里放新文件不用重挂，重启 ComfyUI 就扫到了。</div>`;
+      + `<div style="opacity:.6;margin-top:4px">已存在于 yaml 中的分类，向目录新增文件无需重新挂载，重启 ComfyUI 即可扫描到。</div>`;
   } catch (err) {
     out.innerHTML = `<span style="color:var(--dy-stop)">${esc(err.message)}</span>`;
   } finally {
@@ -1010,13 +1010,13 @@ async function relib() {
 }
 
 // ---- 工作流体检：文件名/粘贴 → 需要哪些节点 → 这个环境缺哪个 ----
-let wfLast = null;  // 上一次分析用的入参，装完包要拿它重跑一遍
+let wfLast = null;  // 上一次分析用的入参，安装完成包要拿它重运行一遍
 
 function wfRender(d) {
   const sum = document.getElementById('wfSum');
   sum.innerHTML = `${d.total_types} 种节点 · 命中 <b>${d.ok}</b>`
     + (d.missing ? ` · <span style="color:#e0b25a">缺 ${d.missing}</span>` : ' · 一个不缺')
-    + (d.ui_only ? ` · ${d.ui_only} 个是界面节点/子图，不用装` : '');
+    + (d.ui_only ? ` · ${d.ui_only} 个为界面节点/子图，无需安装` : '');
   const pkgs = Object.entries(d.missing_by_package || {});
   const unknown = d.missing_unknown || [];
   const pkgHtml = pkgs.length ? `<div class="summary" style="margin:8px 0 4px">缺失的按工作流里记的包线索分组（点下面按钮：先预演，再装）</div>`
@@ -1033,7 +1033,7 @@ function wfRender(d) {
       <span class="it" style="text-align:right;flex:0 0 320px">${tag}${r.count > 1 ? ` <span class="summary" style="margin:0">×${r.count}</span>` : ''}</span></div>`;
   }).join('');
   const installBtn = pkgs.length
-    ? `<div class="toolbar" style="padding:12px 0 0"><button class="btn primary" id="btnWfInstall">装缺失包（${pkgs.length}）</button>
+    ? `<div class="toolbar" style="padding:12px 0 0"><button class="btn primary" id="btnWfInstall">安装缺失包（${pkgs.length}）</button>
         <span class="summary" style="margin:0">先预演：哪些池子里已有（直接复用）、哪些要 clone</span></div>`
     : '';
   document.getElementById('wfList').innerHTML = pkgHtml + unkHtml + `<div style="margin-top:10px">${rows}</div>` + installBtn;
@@ -1058,7 +1058,7 @@ async function wfAnalyze(payload) {
   }
 }
 
-// ---- 装缺失包：先预演（复用 / clone / 认不出），再真装，装完重跑体检 ----
+// ---- 安装缺失包：先预演（复用 / clone / 认不出），再真装，安装完成重跑体检 ----
 const fpDlg = document.getElementById('fpDlg');
 let fpTimer = null, fpKeys = [], fpNeed = {}, fpRows = [];
 
@@ -1080,7 +1080,7 @@ function fpRowHtml(r, okState) {
   const lack = (r.lack || []).length
     ? `<div class="mono" style="font-size:11px;color:#e0b25a">这一版注册不出：${esc(r.lack.join('、'))}</div>`
     : '';
-  // 认不出来源的节点：社区映射表给的候选，点一下才真的装（表会滞后，只当线索）
+  // 认不出来源的节点：社区映射表给的候选，单击才真的装（表会滞后，只当线索）
   const cands = (r.candidates || []).length
     ? `<div style="margin-top:5px">${r.candidates.map(c => {
         const on = fpKeys.includes(c.key || c.repo);
@@ -1103,15 +1103,15 @@ window.fpAddKey = function (el) {
   fpKeys.push(key);
   const btn = document.getElementById('btnFpGo');
   btn.disabled = false;
-  btn.textContent = `开始装（${fpKeys.length} 个）`;
+  btn.textContent = `开始安装（${fpKeys.length} 个）`;
   document.getElementById('fpBody').innerHTML = fpRows.map(r => fpRowHtml(r, false)).join('');
 };
 
 async function wfPlan() {
   if (!selected || !wfLast) return;
   fpDlg.style.display = 'block';
-  document.getElementById('fpTitle').textContent = '装缺失包 · 预演';
-  document.getElementById('fpSub').textContent = `环境 ${selected} · 只是预告，点「开始装」才动手`;
+  document.getElementById('fpTitle').textContent = '安装缺失包 · 预演';
+  document.getElementById('fpSub').textContent = `环境 ${selected} · 只是预告，点「开始安装」才动手`;
   document.getElementById('fpBody').innerHTML = '<div class="summary" style="margin:0">正在问来源（Registry 查询 + 池内比对）…</div>';
   document.getElementById('fpMsg').textContent = '';
   document.getElementById('fpRows').innerHTML = '';
@@ -1130,18 +1130,18 @@ async function wfPlan() {
     fpRows = d.rows;
     document.getElementById('fpSub').textContent =
       `环境 ${selected} · 复用 ${d.reuse} 个 · 池内版本不够 ${d.stale || 0} 个 · 要 clone ${d.clone} 个`
-      + (d.guess ? ` · ${d.guess} 个只有候选来源（点一下才算数）` : '')
+      + (d.guess ? ` · ${d.guess} 个只有候选来源（单击才算数）` : '')
       + (d.skip ? ` · ${d.skip} 个完全没线索` : '');
     document.getElementById('fpBody').innerHTML = d.rows.map(r => fpRowHtml(r, false)).join('');
     document.getElementById('btnFpGo').disabled = !fpKeys.length;
-    document.getElementById('btnFpGo').textContent = `开始装（${fpKeys.length} 个）`;
+    document.getElementById('btnFpGo').textContent = `开始安装（${fpKeys.length} 个）`;
     document.getElementById('btnFpQueue').disabled = !fpKeys.length;
   } catch (e) {
     document.getElementById('fpBody').innerHTML = `<div class="summary" style="margin:0">预演失败：${esc(e.message)}</div>`;
   }
 }
 
-// 装包：一次提交 → 轮询 job → 装完把没成的摆成「继续装」
+// 安装包：一次提交 → 轮询 job → 安装完成把没成的摆成「继续装」
 // 续装不是重新来一遍：后端会先复用 .tmp-clone（对象已在盘上）再补缺的，然后 checkout。
 async function fpStart(keys, need, resume) {
   const btn = document.getElementById('btnFpGo');
@@ -1173,7 +1173,7 @@ async function fpStart(keys, need, resume) {
       btn.disabled = false;
       return;
     }
-    msg.textContent = `装完：成功 ${s.ok} 个（复用 ${s.reused}${s.refreshed ? ` · 换新版 ${s.refreshed}` : ''}）` + (s.failed ? `，失败 ${s.failed} 个` : '');
+    msg.textContent = `安装完成：成功 ${s.ok} 个（复用 ${s.reused}${s.refreshed ? ` · 换新版 ${s.refreshed}` : ''}）` + (s.failed ? `，失败 ${s.failed} 个` : '');
     document.getElementById('fpRows').innerHTML = (s.rows || []).map(x => {
       const dep = x.deps && x.deps.installed !== undefined ? ` · 依赖 ${x.deps.installed} 个` : '';
       const depErr = x.deps && x.deps.error ? ` · 依赖：${esc(x.deps.error)}` : '';
@@ -1192,17 +1192,17 @@ async function fpStart(keys, need, resume) {
       btn.textContent = `继续装这 ${failed.length} 个`;
       btn.onclick = () => fpStart(failed, fpNeed, true);
     } else {
-      btn.textContent = '开始装（0 个）';
+      btn.textContent = '开始安装（0 个）';
       btn.onclick = () => fpStart(fpKeys, fpNeed, false);
     }
-    wfAnalyze(wfLast); // 装完重跑一遍体检，缺的应该少了几条
+    wfAnalyze(wfLast); // 安装完成重运行一遍体检，缺的应该少了几条
   }, 2000);
 }
 
 document.getElementById('btnFpGo').onclick = () => fpStart(fpKeys, fpNeed, false);
 document.getElementById('btnFpClose').onclick = fpClose;
 
-// ---- 装包队列：跨环境排队，一个 worker 串行跑（同一环境仍然互斥） ----
+// ---- 安装队列：跨环境排队，一个 worker 串行跑（同一环境仍然互斥） ----
 let qTimer = null;
 
 async function qLoad() {
@@ -1215,12 +1215,12 @@ async function qLoad() {
     const items = q.items || [];
     document.getElementById('btnQPause').textContent = q.paused ? '继续' : '暂停';
     const busy = items.filter(x => x.status === 'running').length;
-    st.textContent = `${items.length} 条 · ${d.running ? 'worker 在跑' : 'worker 空闲'}${q.paused ? ' · 已暂停' : ''}`;
+    st.textContent = `${items.length} 条 · ${d.running ? 'worker 运行中' : 'worker 空闲'}${q.paused ? ' · 已暂停' : ''}`;
     clearTimeout(qTimer);
     if (busy) qTimer = setTimeout(qLoad, 2000);
     if (!items.length) {
       box.className = 'empty';
-      box.textContent = '队列是空的：在「装缺失包」预演里点「加入队列」';
+      box.textContent = '队列是空的：在「安装缺失包」预演里点「加入队列」';
       return;
     }
     box.className = '';
@@ -1266,7 +1266,7 @@ async function fpQueue() {
       body: JSON.stringify({ keys: fpKeys, need: fpNeed || {}, deps: true }),
     })).json();
     msg.textContent = r.ok
-      ? `${r.msg || '已入队'}——到下面「装包队列」看进度，排队期间可以继续加别的环境`
+      ? `${r.msg || '已入队'}——请在下方「安装队列」查看进度，排队期间可继续添加其他环境`
       : `入队失败：${r.msg || ''}`;
   } catch (e) {
     msg.textContent = '入队失败：' + e.message;
@@ -1331,7 +1331,7 @@ async function dlLoad() {
     if (busy) dlTimer = setTimeout(dlLoad, 1000);
     if (!items.length) {
       box.className = 'empty';
-      box.textContent = '还没有下载任务：粘一条 HF / ModelScope 直链，点「加入下载」';
+      box.textContent = '尚未有下载任务：粘一条 HF / ModelScope 直链，点「加入下载」';
       return;
     }
     box.className = '';
@@ -1472,7 +1472,7 @@ async function rpList() {
   if (!text) { msg.textContent = '先填仓库名'; return; }
   msg.textContent = '正在列文件 …';
   box.className = 'empty';
-  box.textContent = '读取中 …';
+  box.textContent = '加载中…';
   try {
     const d = await (await fetch('/api/repo?text=' + encodeURIComponent(text), { cache: 'no-store' })).json();
     if (!d.ok) throw new Error(d.msg || '列不出来');
@@ -1555,7 +1555,7 @@ document.getElementById('btnWfPaste').onclick = () => {
 document.getElementById('btnWfGo').onclick = () => {
   const raw = document.getElementById('wfJson').value.trim();
   const msg = document.getElementById('wfPasteMsg');
-  if (!raw) { msg.textContent = '还没粘内容'; return; }
+  if (!raw) { msg.textContent = '尚未粘内容'; return; }
   let doc = null;
   try { doc = JSON.parse(raw); } catch (e) { msg.textContent = 'JSON 不合法：' + e.message; return; }
   msg.textContent = '';
@@ -1645,7 +1645,7 @@ function ebRenderPresets(list) {
   const box = document.getElementById('ebPresets');
   if (!list.length) {
     box.className = 'empty';
-    box.innerHTML = '<div class="summary" style="margin:0">池里还没有自建引擎，没有可反推的组合；手填下面参数</div>';
+    box.innerHTML = '<div class="summary" style="margin:0">池里尚未有自建引擎，没有可反推的组合；手填下面参数</div>';
     return;
   }
   box.className = '';
@@ -1670,7 +1670,7 @@ function ebRenderPresets(list) {
 async function engNew() {
   ebDlg.style.display = 'block';
   ebMsg.textContent = '';
-  document.getElementById('ebPresets').innerHTML = '<div class="empty" style="padding:4px 0">读取中 …</div>';
+  document.getElementById('ebPresets').innerHTML = '<div class="empty" style="padding:4px 0">加载中…</div>';
   engUvCheck();
   try {
     const p = await (await fetch('/api/engine/presets', { cache: 'no-store' })).json();
@@ -1749,7 +1749,7 @@ async function ebPollJob() {
       btnEbGo.disabled = false; btnEbGo.textContent = '开始构建';
       loadPools(true);
       if (j.status === 'done') {
-        ebMsg.innerHTML = `已建好 <code>${esc(j.id)}</code>：${esc(j.stage || '')}。去环境里「换引擎」就能用上。`;
+        ebMsg.innerHTML = `已建好 <code>${esc(j.id)}</code>：${esc(j.stage || '')}。去环境里「切换引擎」就能用上。`;
       } else if (j.status === 'failed') {
         ebMsg.innerHTML = `<span style="color:var(--dy-stop)">构建失败：${esc(j.msg || j.stage || '')}</span>`;
       }
@@ -1766,7 +1766,7 @@ btnEbGo.onclick = async () => {
     return;
   }
   btnEbGo.disabled = true; btnEbGo.textContent = '构建中 …';
-  ebMsg.textContent = '已提交，正在装 python …（下载 2–3 GB，关掉这个窗口也照样跑）';
+  ebMsg.textContent = '已提交，正在安装 Python…（下载 2–3 GB，关闭此窗口后仍会继续执行）';
   try {
     const r = await fetch('/api/engine/build', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
@@ -1827,7 +1827,7 @@ engList.addEventListener('click', async ev => {
   }
 });
 
-// ---- 环境换引擎：python 主次版本变了，deps 里带原生扩展的包全失效，只能清空重装 ----
+// ---- 环境切换引擎：python 主次版本变了，deps 里带原生扩展的包全失效，只能清空重装 ----
 const egDlg = document.getElementById('egDlg');
 const egBody = document.getElementById('egBody');
 const egMsg = document.getElementById('egMsg');
@@ -1846,10 +1846,10 @@ function egClose() {
 
 function egSyncBtns() {
   const o = egData && egData.options.find(x => x.id === egPick);
-  // 要重建的那台，「换指针」单独点必炸（deps 里全是旧 abi 的 .pyd），只给合并按钮
+  // 要重建的那台，「切换指针」单独点必炸（deps 里全是旧 abi 的 .pyd），只给合并按钮
   btnEgGo.disabled = !o || o.action === 'rebuild' || !!o.why;
   btnEgGoRebuild.disabled = !o || !!o.why;
-  // 主按钮跟着「这一次该干什么」走：同 abi 推「换指针」，跨 abi 推「换指针并重建」
+  // 主按钮跟着「这一次该干什么」走：同 abi 推「切换指针」，跨 abi 推「切换指针并重建」
   btnEgGo.classList.toggle('primary', !!o && o.action === 'pointer' && !o.why);
   btnEgGoRebuild.classList.toggle('primary', !!o && o.action === 'rebuild' && !o.why);
   egMsg.textContent = '';
@@ -1858,7 +1858,7 @@ function egSyncBtns() {
   if (o.action === 'rebuild') {
     egMsg.innerHTML = `选的是 python ${esc(o.python || '?')}：主次版本变了，依赖层必须清空重装，只改指针启动会报「不是有效的 Win32 程序」。`;
   } else if (o.action === 'pointer') {
-    egMsg.innerHTML = `python 主次版本不变（${esc(o.python || '?')}）：依赖层照用，只改指针即可；重建也可以，但没必要。`;
+    egMsg.innerHTML = `python 主次版本不变（${esc(o.python || '?')}）：依赖层可继续使用，仅修改指针即可；重建亦可行，但无必要。`;
   }
 }
 
@@ -1866,10 +1866,10 @@ async function egOpen() {
   egData = null;
   egPick = null;
   btnEgGo.disabled = btnEgGoRebuild.disabled = true;
-  egBody.innerHTML = '<div class="empty" style="padding:4px 0">读取中 …</div>';
+  egBody.innerHTML = '<div class="empty" style="padding:4px 0">加载中…</div>';
   egMsg.textContent = '';
   egDlg.style.display = 'block';
-  document.getElementById('egTitle').textContent = `换引擎 · ${selected}`;
+  document.getElementById('egTitle').textContent = `切换引擎 · ${selected}`;
   try {
     const d = await fetch(`/api/envengine?name=${encodeURIComponent(selected)}`, { cache: 'no-store' }).then(x => x.json());
     if (!d.ok) throw new Error(d.msg || '读取失败');
@@ -1922,7 +1922,7 @@ async function egApply(rebuild) {
     if (!confirm(`会把 deps 里${n ? ` ${n} 个带原生扩展的包` : '整个依赖层'}送进回收站，再按新引擎重装（可能十几分钟）。继续？`)) return;
   }
   btnEgGo.disabled = btnEgGoRebuild.disabled = true;
-  egMsg.textContent = rebuild ? '换指针 + 重建依赖层，已开始 …' : '换指针 …';
+  egMsg.textContent = rebuild ? '切换指针 + 重建依赖层，已开始 …' : '切换指针 …';
   try {
     const r = await fetch(`/api/envengine?name=${encodeURIComponent(selected)}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1948,7 +1948,7 @@ document.getElementById('btnEgClose').onclick = egClose;
 btnEgGo.onclick = () => egApply(false);
 btnEgGoRebuild.onclick = () => egApply(true);
 
-// ---- 换 ComfyUI 版本：本地快照优先（秒切），远端 tag 按需拉 ----
+// ---- 切换 ComfyUI 版本：本地快照优先（秒切），远端 tag 按需拉 ----
 const cvDlg = document.getElementById('cvDlg');
 let cvDoc = null;
 
@@ -1957,7 +1957,7 @@ function cvClose() { cvDlg.style.display = 'none'; }
 async function cvOpen(refresh) {
   if (!selected) return;
   cvDlg.style.display = 'block';
-  document.getElementById('cvTitle').textContent = '换 ComfyUI 版本 · ' + selected;
+  document.getElementById('cvTitle').textContent = '切换 ComfyUI 版本 · ' + selected;
   document.getElementById('cvBody').innerHTML = '<div class="empty">正在取版本清单 …</div>';
   document.getElementById('cvMsg').textContent = '';
   try {
@@ -2028,7 +2028,7 @@ document.getElementById('btnCvClose').onclick = cvClose;
 document.getElementById('btnCvRefresh').onclick = () => cvOpen(true);
 document.getElementById('btnCvGo').onclick = () => cvApply(document.getElementById('cvRef').value.trim());
 
-// 换节点包版本：池里同一仓有几份 commit，就能只给这个环境换指向哪一份
+// 切换节点包版本：池里同一仓有几份 commit，就能只给这个环境换指向哪一份
 let pvNode = null;
 function pvClose() { document.getElementById('pvDlg').style.display = 'none'; }
 
@@ -2037,7 +2037,7 @@ async function pvOpen(node) {
   const dlg = document.getElementById('pvDlg');
   const body = document.getElementById('pvBody');
   const msg = document.getElementById('pvMsg');
-  document.getElementById('pvTitle').textContent = '换节点包版本 · ' + node;
+  document.getElementById('pvTitle').textContent = '切换节点包版本 · ' + node;
   msg.textContent = '';
   dlg.style.display = 'block';
   body.innerHTML = '<div class="empty" style="padding:6px 0">正在读池里的版本 …</div>';
@@ -2141,7 +2141,7 @@ async function cvGcPlan() {
       <div class="dt">${x.mb} MB 的 .git 历史文件，删掉不影响启动（源码另有镜像）</div></div></div>`).join('');
   html += `<div class="toolbar" style="padding:10px 0 0">
       <button class="btn primary" id="btnCvGcGo">确认清理（${total.toFixed(0)} MB）</button>
-      <button class="btn" id="btnCvGcNo">算了</button></div>`;
+      <button class="btn" id="btnCvGcNo">取消</button></div>`;
   box.innerHTML = html;
   document.getElementById('btnCvGcNo').onclick = () => { box.style.display = 'none'; };
   document.getElementById('btnCvGcGo').onclick = () => cvGcApply(box);
@@ -2193,9 +2193,9 @@ function ovwRender() {
   const c = ovw.counts || {}, sh = ovw.shared || {}, a = ovw.assets || {};
   document.getElementById('ovwSub').textContent = c.warn
     ? `${c.todo} 件待办，其中 ${c.warn} 件要动手`
-    : (c.todo ? `${c.todo} 件待办，都是能顺手处理的` : '没查出问题');
+    : (c.todo ? `${c.todo} 件待办，都是能同时处理的` : '没查出问题');
   const kpi = [
-    ['环境', c.envs, c.running ? `${c.running} 个在跑` : '全部停着'],
+    ['环境', c.envs, c.running ? `${c.running} 个运行中` : '全部已停止'],
     ['引擎池', sh.engines, '只读共用，不复制'],
     ['节点包池', sh.nodepacks, `源码快照 ${sh.sources}`],
     ['资产实占', a.actual_gb ? a.actual_gb + ' GB' : '—',
@@ -2207,7 +2207,7 @@ function ovwRender() {
 
   const box = document.getElementById('ovwTodo');
   if (!(ovw.todo || []).length) {
-    box.innerHTML = '<div class="empty" style="padding:6px 0">环境都能正常跑，也没有可回收的重复字节。</div>';
+    box.innerHTML = '<div class="empty" style="padding:6px 0">环境均可正常运行，且无可回收的重复数据。</div>';
     return;
   }
   box.innerHTML = ovw.todo.map((t, i) => `
@@ -2266,7 +2266,7 @@ function act(kind) {
 }
 
 // 启动被前置检查拦下时（比如依赖层缺 yaml/torchsde），后端会把那句话写进 job。
-// 这里盯 30 秒，把它端到界面上——不然界面上只看到「转一圈还是没起来」，原因埋在 farm.log 里。
+// 这里盯 30 秒，把它端到界面上——否则界面上只看到「转一圈还是没起来」，原因埋在 farm.log 里。
 async function watchStart(name) {
   const t0 = Date.now();
   while (Date.now() - t0 < 30 * 1000) {
@@ -2291,7 +2291,7 @@ async function overlayRun(mode) {
   const box = document.getElementById('ovl');
   box.style.display = 'block';
   box.dataset.for = selected;
-  box.textContent = (mode === 'plan' ? '正在算差异 …' : '正在装依赖，几百 MB 要几分钟，别关页面 …');
+  box.textContent = (mode === 'plan' ? '正在算差异 …' : '正在安装依赖，几百 MB 要几分钟，别关页面 …');
   try {
     const r = await fetch(`/api/overlay?name=${encodeURIComponent(selected)}&mode=${mode}`, { method: 'POST' });
     const d = await r.json();
@@ -2317,14 +2317,14 @@ async function overlayRun(mode) {
       load();
       return;
     }
-    return;  // 别的任务占了 job 槽位就停手，不抢
+    return;  // 别的任务占用 job 槽位就停手，不抢
   }
   box.textContent = '等太久了，去环境目录的 state\\overlay.log 看进度';
 }
 document.getElementById('btnOvPlan').onclick = () => overlayRun('plan');
 document.getElementById('btnOvBuild').onclick = () => overlayRun('build');
 
-// 基础依赖：这份 ComfyUI 源码自己的 requirements，装进本环境 deps
+// 基础依赖：这份 ComfyUI 源码自己的 requirements，安装至当前环境 deps
 async function baseDepsRun() {
   if (!selected) return;
   const box = document.getElementById('ovl');
@@ -2352,7 +2352,7 @@ async function baseDepsRun() {
       load();
       return;
     }
-    return;  // 别的任务占了 job 槽位就停手，不抢
+    return;  // 别的任务占用 job 槽位就停手，不抢
   }
   box.textContent = '等太久了，去环境目录的 state\\basedeps.log 看进度';
 }
@@ -2538,7 +2538,7 @@ document.getElementById('btnDlgClose').onclick = () => { dlg.style.display = 'no
 document.getElementById('btnDiscover').onclick = discover;
 document.getElementById('scanRoot').addEventListener('keydown', e => { if (e.key === 'Enter') discover(); });
 
-// 新机自举：机器上没有整合包也能开张——从 GitHub 拉一版 ComfyUI 源码当 source。
+// 新机自举：机器上没有整合包也能开张——从 GitHub 拉取一版 ComfyUI 源码当 source。
 // 跟「换版本」不是一回事：换版本必须先点环境名（改已有 profile 的指针），
 // 这条路专给「此刻一个环境都没有」的机器用，拉完只是往 sources\wt 落一份快照。
 let pulledSrc = '';   // 拉下来的快照路径；有它就算 source 形态，运行时由用户点名引擎
@@ -2583,7 +2583,7 @@ document.getElementById('btnPullSrc').onclick = async () => {
   } catch (e) {
     msg.textContent = '拉取失败：' + e.message;
   } finally {
-    btn.disabled = false; btn.textContent = '拉源码';
+    btn.disabled = false; btn.textContent = '拉取源码';
   }
 };
 
@@ -2592,7 +2592,7 @@ document.getElementById('btnScan').onclick = async () => {
   const name = document.getElementById('envName').value.trim();
   if (!pkg || !name) { jobMsg.textContent = '来源包和环境名都要填'; return; }
   // 只有源码的包走「空白新建」：引擎由用户点名，不从源码里猜运行时。
-  // 拉源码拉来的快照也走这条路——它同样「只有源码」，只不过是 Farm 自己摊的。
+  // 拉取源码拉来的快照也走这条路——它同样「只有源码」，只不过是 Farm 自己摊的。
   const isSrc = !!pulledSrc || (pickIdx >= 0 && picks[pickIdx] && picks[pickIdx].kind === 'source');
   if (isSrc) {
     const engine = document.getElementById('engSel').value;
@@ -2685,7 +2685,7 @@ function buildLaunchForm() {
   laEl('btnLaunchReload').disabled = !la;
   if (!la) { box.textContent = '—'; pre.style.display = 'none'; return; }
   if (!la.has_cli_args) {
-    box.textContent = '这个环境还没物化，或该版本 ComfyUI 里没有 comfy\\cli_args.py —— 列不出开关。可以直接在下面「原始参数」里手写。';
+    box.textContent = '这个环境尚未物化，或该版本 ComfyUI 里没有 comfy\\cli_args.py —— 无法列出开关，可直接在下方「原始参数」中手动填写。';
     laEl('launchRaw').value = (la.current.args || []).join(' ');
     laEl('launchEnv').value = Object.entries(la.current.env || {}).map(([k, v]) => `${k}=${v}`).join('\n');
     pre.style.display = 'none';
@@ -2726,7 +2726,7 @@ async function loadLaunch(force) {
   if (!selected) return;
   if (!force && laFor === selected) return;
   laFor = selected;
-  laEl('launchForm').textContent = '读取中 …';
+  laEl('launchForm').textContent = '加载中…';
   try {
     const d = await (await fetch('/api/launchargs?name=' + encodeURIComponent(selected), { cache: 'no-store' })).json();
     la = d.ok === false ? null : d;
@@ -2802,7 +2802,7 @@ if (new URLSearchParams(location.search).get('pre') === '1') {
   setTimeout(() => document.getElementById('btnPre').click(), 900);
 }
 
-// 深链接：?env=<环境名> 直接选中某个环境（截图/排障时省得手点）
+// 深链接：?env=<环境名> 直接选中某个环境（截图/排障时无需手点）
 const wantEnv = new URLSearchParams(location.search).get('env');
 if (wantEnv) {
   setTimeout(() => {
@@ -2810,7 +2810,7 @@ if (wantEnv) {
   }, 1200);
 }
 
-// 深链接：?only=cardAssets 只留一张卡片（截图/排障用，省得整页几千像素找一张）
+// 深链接：?only=cardAssets 只留一张卡片（截图/排障用，无需整页几千像素找一张）
 const onlyCard = new URLSearchParams(location.search).get('only');
 if (onlyCard) {
   document.querySelectorAll('main > .card').forEach(el => {
@@ -2822,17 +2822,17 @@ if (onlyCard) {
   if (lay) { lay.style.display = 'block'; }  // 侧栏去掉后让 main 吃满宽度
 }
 
-// 深链接：?rl=1 直接跑一遍「重挂库到环境」并展开结果（截图/排障用，无头浏览器点不了按钮）
+// 深链接：?rl=1 直接运行一遍「重挂库到环境」并展开结果（截图/排障用，无头浏览器点不了按钮）
 if (new URLSearchParams(location.search).get('rl') === '1') {
   setTimeout(() => relib(), 600);
 }
 
-// 深链接：?li=1 直接跑一遍「入库规划（只读）」并展开结果（截图/排障用，无头浏览器点不了按钮）
+// 深链接：?li=1 直接运行一遍「入库规划（只读）」并展开结果（截图/排障用，无头浏览器点不了按钮）
 if (new URLSearchParams(location.search).get('li') === '1') {
   setTimeout(() => intake(), 600);
 }
 
-// 页面加载先拉一次入库队列：刷新后还能看到没跑完的那批，不用重新点
+// 页面加载先拉一次入库队列：刷新后还能看到没运行结束后的那批，不用重新点
 loadLibQueue();
 
 // 深链接：?nolog=1 藏掉底部日志条（截图/排障时它常挡住卡片下沿）
@@ -2841,7 +2841,7 @@ if (new URLSearchParams(location.search).get('nolog') === '1') {
   if (lg) lg.style.display = 'none';
 }
 
-// 深链接：?cv=1 打开「换 ComfyUI 版本」弹层（截图/排障用）；&gc=1 顺带摊开回收清单
+// 深链接：?cv=1 打开「切换 ComfyUI 版本」弹层（截图/排障用）；&gc=1 顺带摊开回收清单
 if (new URLSearchParams(location.search).get('cv') === '1') {
   setTimeout(() => {
     cvOpen().then(() => {
@@ -2855,7 +2855,7 @@ if (new URLSearchParams(location.search).get('eb') === '1') {
   setTimeout(() => engNew(), 1600);
 }
 
-// 深链接：?eg=1 打开「换引擎」弹层（要配合 ?env=<环境名>）；&egpick=<引擎 id> 顺带点选一行
+// 深链接：?eg=1 打开「切换引擎」弹层（要配合 ?env=<环境名>）；&egpick=<引擎 id> 顺带选取一行
 if (new URLSearchParams(location.search).get('eg') === '1') {
   const egWant = new URLSearchParams(location.search).get('egpick');
   setTimeout(async () => {
@@ -2866,7 +2866,7 @@ if (new URLSearchParams(location.search).get('eg') === '1') {
   }, 1600);
 }
 
-// 深链接：?wf=<工作流文件路径> 直接分析（截图/排障用）；&plan=1 顺带弹「装缺失包」预演
+// 深链接：?wf=<工作流文件路径> 直接分析（截图/排障用）；&plan=1 顺带弹「安装缺失包」预演
 const wfWant = new URLSearchParams(location.search).get('wf');
 const wfPlanWant = new URLSearchParams(location.search).get('plan') === '1';
 if (wfWant) {
@@ -2879,7 +2879,7 @@ if (wfWant) {
   }, 2600);
 }
 
-// 深链接：?nd=<节点名> 直接弹「装依赖」（配合 &env=，也给无头截图用）
+// 深链接：?nd=<节点名> 直接弹「安装依赖」（配合 &env=，也给无头截图用）
 const ndWant = new URLSearchParams(location.search).get('nd');
 if (ndWant) {
   setTimeout(() => {
@@ -2887,7 +2887,7 @@ if (ndWant) {
   }, 2200);
 }
 
-// 深链接：?pv=<节点包名> 直接弹「换节点包版本」（配合 &env=，也给无头截图用）
+// 深链接：?pv=<节点包名> 直接弹「切换节点包版本」（配合 &env=，也给无头截图用）
 const pvWant = new URLSearchParams(location.search).get('pv');
 if (pvWant) {
   setTimeout(() => {

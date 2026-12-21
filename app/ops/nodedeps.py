@@ -179,7 +179,7 @@ def install(cfg: dict, dirs: dict, name: str, node: str, specs: list[str] | None
     """把一个节点的 requirements 装进本环境 deps。specs 为空则读 requirements.txt 全量。"""
     pid = env_running(dirs, name)
     if pid:
-        raise SystemExit(f"环境正在运行（pid {pid}），先停再装：装到一半被读到就是半残状态")
+        raise SystemExit(f"环境正在运行（pid {pid}），请先停止再安装：装到一半被读到就是半残状态")
 
     pdir = dirs["profiles"] / name
     root = node_dir(dirs, name, node)

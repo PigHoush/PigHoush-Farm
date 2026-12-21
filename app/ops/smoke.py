@@ -23,7 +23,7 @@ def check(cfg: dict, dirs: dict, name: str) -> dict:
     """读该环境最近一次启动日志、解析、落盘。失败不抛，返回 ok=None + msg。"""
     prof = dirs["profiles"] / name
     if name and not prof.is_dir():
-        return {"ok": None, "msg": f"没有这个环境：{name}"}
+        return {"ok": None, "msg": f"环境不存在：{name}"}
     doc = comfylog.check(dirs, name)
     if doc.get("ok") is None:
         return doc

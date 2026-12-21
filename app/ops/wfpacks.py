@@ -513,7 +513,7 @@ def install(cfg: dict, dirs: dict, name: str, keys: list[str], with_deps: bool =
     """真装：认来源 → 池子复用/取新版/clone → junction → 装依赖。逐包记账，一个失败不拖累其它。"""
     pid = _nd.env_running(dirs, name)
     if pid:
-        raise SystemExit(f"环境正在运行（pid {pid}），先停再装：装到一半被读到就是半残状态")
+        raise SystemExit(f"环境正在运行（pid {pid}），请先停止再安装：装到一半被读到就是半残状态")
 
     miss = missing or {}
     pdir = dirs["profiles"] / name
@@ -560,7 +560,7 @@ def install(cfg: dict, dirs: dict, name: str, keys: list[str], with_deps: bool =
             if state == "real":
                 # 这里是真目录（本环境自己的私有副本），不是我们挂的链接。
                 # 既不能覆盖、也不能改指向；账本里也不许写成 junction（写错就是谎账）。
-                row.update({"status": "ok", "msg": "本环境是私有副本（真实目录），未改动；要换成共享链接得先删掉它"})
+                row.update({"status": "ok", "msg": "本环境是私有副本（真实目录），未改动；如需改为共享链接，请先删除该副本"})
                 rows.append(row)
                 continue
 
