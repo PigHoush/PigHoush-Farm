@@ -164,10 +164,30 @@ def _preflight(cfg: dict, dirs: dict, name: str) -> dict:
     })
     if port:
         free = launch.port_free(port)
+        # 端口不空闲不一定是「别人占了」：本环境自己正跑着，当然占着自己的端口。
+        # 这种时候报 warn 会让人以为撞车，去关一个根本不存在的第二个实例。
+        # 判据要两条同时成立才算「本环境在跑」：run.json 记的端口就是现在这个，
+        # 且那个 pid 还活着——只对 pid 不对端口的话，改完配置就会误判。
+        self_running = False
+        own_pid = 0
+        run_path = pdir / "state" / "run.json"
+        if not free and run_path.exists():
+            try:
+                run = json.loads(run_path.read_text(encoding="utf-8"))
+                own_pid = int(run.get("pid") or 0)
+                self_running = bool(own_pid) and int(run.get("port") or 0) == port and launch.pid_alive(own_pid)
+            except (ValueError, OSError, json.JSONDecodeError):
+                self_running = False
+        if free:
+            detail = f"{port} 空闲"
+        elif self_running:
+            detail = f"{port} · 本环境正在运行（pid {own_pid}）"
+        else:
+            detail = f"{port} 已被占用（可能另一个实例在跑）"
         rows.append({
-            "level": "ok" if free else "warn",
+            "level": "ok" if (free or self_running) else "warn",
             "item": "端口",
-            "detail": f"{port} 空闲" if free else f"{port} 已被占用（可能另一个实例在跑）",
+            "detail": detail,
         })
     src = head.get("source_package", "")
     rows.append({
