@@ -10,8 +10,10 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 from datetime import datetime
@@ -131,9 +133,42 @@ def junction(link: Path, target: Path) -> None:
     raise RuntimeError(f"junction 失败 {link} -> {target}: rc={rc.returncode} {rc.stdout or rc.stderr}")
 
 
+def source_key(comfy: dict) -> tuple[str, str]:
+    r"""决定这份源码在 `sources\wt\` 下的目录名，以及要不要附带一句提醒。
+
+    正常情况用 git HEAD 的前 12 位。head 为空（源码不是 git 仓库）时以前一律退化成
+    `unknown`——这不只是占空间的问题，是**正确性**问题：`ensure_source` 一旦命中
+    已有的 `wt\unknown\main.py` 就直接复用，于是第二个「无版本」的来源包会悄悄跑上
+    第一份源码，账本里还看不出来（v0.11.30 在 D 盘冷启动时抓到 `unknown` 目录，
+    v0.11.31 顺着查到这个复用分支）。
+
+    现在的取名顺序，稳定且互不串：
+      1. `head` 前 12 位——最可靠，git 仓库与 `.farm-comfyver.json` 快照都走这条；
+      2. 目录名本身是 7~40 位 hex——`sources\wt\<commit12>` 这类快照，名字就是 commit；
+      3. 目录名 slug（去掉路径非法字符、截 40）+ 源路径的 8 位哈希——同一个来源重复
+         物化会算出同一个名字（仍然幂等），不同来源绝不共用（不会互相污染）。
+    """
+    head = (comfy.get("head") or "").strip()
+    if head:
+        return head[:12].lower(), ""
+    src = Path(comfy.get("path") or "")
+    name = src.name
+    if re.fullmatch(r"[0-9a-fA-F]{7,40}", name):
+        return name[:12].lower(), ""
+    slug = re.sub(r"[^\w\-]+", "-", name).strip("-")[:40] or "src"
+    tail = hashlib.md5(str(src.resolve()).encode("utf-8")).hexdigest()[:8]
+    key = f"{slug}-{tail}"
+    return key, (
+        f"源码没有版本信息（不是 git 仓库、也没有 .farm-comfyver.json）："
+        f"快照按 {key} 落盘，能跑但无法按 commit 还原"
+    )
+
+
 def ensure_source(dirs: dict, scan: dict, report: list[str]) -> Path:
     comfy = scan["comfyui"]
-    commit = (comfy.get("head") or "")[:12] or "unknown"
+    commit, note = source_key(comfy)
+    if note:
+        report.append(note)
     wt = dirs["sources"] / "wt" / commit
     main_py = wt / "main.py"
     if main_py.exists():
