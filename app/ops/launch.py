@@ -32,13 +32,21 @@ def _read_toml_head(toml_path: Path) -> dict:
 
 
 def port_free(port: int, host: str = "127.0.0.1") -> bool:
+    """这个端口现在能不能被我们监听。
+
+    别用 bind 来判断。Windows 的 SO_REUSEADDR 不是 Linux 那个意思——它允许绑到
+    一个已经有人 LISTEN 的端口上，所以「bind 成功 = 空闲」在 Windows 根本不成立。
+    原来这里带着 SO_REUSEADDR 做 bind，实测另一个进程占着 8190 时照样返回 True，
+    等于这项检查从来没生效过（端口预检那一行也一直是假绿）。
+    改成 connect 探活：连得上就是有人在听，连不上（refused / 超时）才算空闲。
+    """
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.settimeout(0.4)
         try:
-            s.bind((host, port))
-            return True
+            s.connect((host, port))
         except OSError:
-            return False
+            return True
+        return False
 
 
 def pid_alive(pid: int) -> bool:
@@ -50,6 +58,53 @@ def pid_alive(pid: int) -> bool:
         errors="replace",
     )
     return str(pid) in (rc.stdout or "")
+
+
+def _proc_name(pid: int) -> str:
+    rc = subprocess.run(
+        ["tasklist", "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"],
+        capture_output=True,
+        text=True,
+        encoding="mbcs",
+        errors="replace",
+    )
+    rows = [r for r in (rc.stdout or "").splitlines() if r.strip()]
+    if not rows:
+        return "?"
+    return rows[0].split(",")[0].strip('"') or "?"
+
+
+def port_owner(port: int):
+    """谁在监听这个端口：返回 (pid, 进程名)；查不到返回 None。
+
+    存在的意义只是让报错能指名道姓——别的启动器会顺手把占用者杀掉、或者自动
+    换到下一个空端口，Farm 两样都不做：换端口会让环境跑错地方，杀别人的进程
+    会毁掉他正在生成的活。查到是谁，交给人决定。
+    """
+    try:
+        rc = subprocess.run(
+            ["netstat", "-ano", "-p", "TCP"],
+            capture_output=True,
+            text=True,
+            encoding="mbcs",
+            errors="replace",
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    for raw in (rc.stdout or "").splitlines():
+        parts = raw.split()
+        if len(parts) < 5:
+            continue
+        if parts[0].upper() != "TCP" or parts[3].upper() != "LISTENING":
+            continue
+        if not parts[1].endswith(f":{port}"):
+            continue
+        try:
+            return int(parts[4]), _proc_name(int(parts[4]))
+        except ValueError:
+            continue
+    return None
 
 
 def gpu_busy(cfg: dict | None = None) -> str | None:
@@ -117,7 +172,14 @@ def start(cfg: dict, dirs: dict, name: str, wait_sec: int = 240) -> int:
 
     port = int(head["port"])
     if not port_free(port):
-        raise SystemExit(f"端口 {port} 已被占用，先停掉占用者或改清单里的 port")
+        own = port_owner(port)
+        if own:
+            o_pid, o_name = own
+            raise SystemExit(
+                f"端口 {port} 被 {o_name}（PID {o_pid}）占着：先停掉它，或改清单里的 port。"
+                "Farm 不会替你杀——那可能是你正在跑的另一个活"
+            )
+        raise SystemExit(f"端口 {port} 已被占用（查不到占用进程），先停掉占用者或改清单里的 port")
 
     busy = gpu_busy()
     if busy:
@@ -276,7 +338,31 @@ def start(cfg: dict, dirs: dict, name: str, wait_sec: int = 240) -> int:
     return 3
 
 
-def stop(cfg: dict, dirs: dict, name: str) -> int:
+def _post_json(port: int, path: str, payload: dict | None = None, timeout: float = 2.0) -> bool:
+    """给已经起来的 ComfyUI 发一条控制请求；连不上就返回 False，不抛异常。"""
+    body = json.dumps(payload if payload is not None else {}).encode("utf-8")
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}{path}",
+        data=body,
+        method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return 200 <= r.status < 300
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
+
+
+def stop(cfg: dict, dirs: dict, name: str, grace_sec: float = 3.0) -> int:
+    """停止环境：先停队列，再杀进程。grace_sec=0 表示直接杀。
+
+    ComfyUI 是用 DETACHED_PROCESS 拉起来的，没有控制台，所以这里的「优雅」做不到
+    真正的进程级优雅退出——Windows 没有 SIGTERM，CTRL_BREAK 送不到无 console 的
+    进程，taskkill 不带 /F 又只发 WM_CLOSE（没窗口的进程收不到）。能做的只有一步：
+    先把待跑队列清空、把当前任务中断，等它把文件句柄放掉，之后再 taskkill /F。
+    目的很具体——别让 output 里正在写的图/视频被切成半截。
+    """
     pdir = dirs["profiles"] / name
     run_path = pdir / "state" / "run.json"
     if not run_path.exists():
@@ -284,10 +370,24 @@ def stop(cfg: dict, dirs: dict, name: str) -> int:
         return 0
     run = json.loads(run_path.read_text(encoding="utf-8"))
     pid = int(run["pid"])
+    port = int(run.get("port") or 0)
     if not pid_alive(pid):
         run_path.unlink()
         print(f"进程已不在（pid={pid}），清掉运行记录")
         return 0
+
+    if grace_sec > 0 and port:
+        cleared = _post_json(port, "/queue", {"clear": True})
+        interrupted = _post_json(port, "/interrupt")
+        if cleared or interrupted:
+            secs = f"{grace_sec:g}"
+            print(f"已请求停队列（clear={cleared} interrupt={interrupted}），等 {secs}s 收尾")
+            deadline = time.time() + grace_sec
+            while time.time() < deadline:
+                if not pid_alive(pid):
+                    break
+                time.sleep(0.5)
+
     subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
     for _ in range(20):
         if not pid_alive(pid):

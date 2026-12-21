@@ -97,7 +97,8 @@ def cmd_start(args: argparse.Namespace) -> int:
 
 def cmd_stop(args: argparse.Namespace) -> int:
     cfg = paths.load_config()
-    return launch.stop(cfg, paths.ensure_dirs(cfg), args.name)
+    grace = 0.0 if getattr(args, "now", False) else 3.0
+    return launch.stop(cfg, paths.ensure_dirs(cfg), args.name, grace_sec=grace)
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -366,8 +367,13 @@ def main() -> int:
     p4.add_argument("--name", required=True)
     p4.set_defaults(func=cmd_start)
 
-    p5 = sub.add_parser("stop", help="停止")
+    p5 = sub.add_parser("stop", help="停止（默认先清队列再杀，--now 直接杀）")
     p5.add_argument("--name", required=True)
+    p5.add_argument(
+        "--now",
+        action="store_true",
+        help="跳过「清队列 + 中断」那 3 秒，直接 taskkill",
+    )
     p5.set_defaults(func=cmd_stop)
 
     p6 = sub.add_parser("status", help="进程与端口状态")

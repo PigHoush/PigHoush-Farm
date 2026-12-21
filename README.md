@@ -3,7 +3,7 @@
 **ComfyUI 多环境农场** —— 每个环境对应一份清单，目录由管理器依据清单物化。多环境并行互不冲突：引擎、源码、节点包各存一份共用，模型仅记录路径、不做复制。
 
 <p>
-  <img alt="version" src="https://img.shields.io/badge/version-0.11.43-blue">
+  <img alt="version" src="https://img.shields.io/badge/version-0.11.44-blue">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-lightgrey">
   <img alt="python" src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white">
   <img alt="deps" src="https://img.shields.io/badge/dependencies-0-brightgreen">
@@ -174,6 +174,7 @@ python app\cli.py relink      # 整包迁移至其他磁盘/机器后重挂 junc
 
 | 版本 | 要点 |
 |---|---|
+| v0.11.44 | 停服先停队列再杀进程（`/queue clear` + `/interrupt`，等 3 秒收尾，实测 4.8 s）；端口被占报出占用者 PID 与进程名；修掉 `port_free` 的 Windows 假绿——`SO_REUSEADDR` 允许绑到已监听端口，旧写法让端口检查从未生效 |
 | v0.11.43 | 预检行直达节点：缺件那条右侧列出涉及的节点，点一下打开该节点的「装依赖」弹层，省掉「读详情 → 翻节点表 → 找那一行」三步 |
 | v0.11.42 | 预检新增「节点依赖」：静态比对每个节点包 requirements 与「引擎 + deps」实装，缺件在点启动前就能看见（SUNO 实测抓出 20 个可选功能缺失，Scal2/H3/ACE 全绿） |
 | v0.11.41 | 真启动验收修三处：显存判定由固定 2048 MB 改为按卡容量 25%（下限 6 GB，可用 `launch.gpu_busy_mb` 覆盖）；启动前把 deps / `PYTHONPATH` 实际值写进 `farm.log`；SUNO-测试 补 `soundfile` 后 68 秒起服务、1605 节点全加载 |
