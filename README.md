@@ -3,7 +3,7 @@
 **ComfyUI 多环境农场** —— 每个环境对应一份清单，目录由管理器依据清单物化。多环境并行互不冲突：引擎、源码、节点包各存一份共用，模型仅记录路径、不做复制。
 
 <p>
-  <img alt="version" src="https://img.shields.io/badge/version-0.11.47-blue">
+  <img alt="version" src="https://img.shields.io/badge/version-0.11.48-blue">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-lightgrey">
   <img alt="python" src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white">
   <img alt="deps" src="https://img.shields.io/badge/dependencies-0-brightgreen">
@@ -194,6 +194,7 @@ python app\cli.py relink      # 整包迁移至其他磁盘/机器后重挂 junc
 
 | 版本 | 要点 |
 |---|---|
+| v0.11.48 | 启动脚本自己找 git：ComfyUI-Manager 的 prestartup 走 GitPython，只认 `$PATH` 或 `GIT_PYTHON_GIT_EXECUTABLE`；从计划任务、别的程序或被裁剪过 PATH 的 shell 拉起时子进程看不见 git，Manager 静默起不来（表现只是「面板打不开 / 节点装不上」）。现在 `start-farm.ps1` 先把 git 找出来写进 PATH 与环境变量，找不到时明确报出来 |
 | v0.11.47 | 回滚入口的文案分情况：这次没有包被顶版本时只说「落进 N 个新包」，真顶掉了才补「其中 M 个覆盖了已有版本，撤回后要按原版本重装」。原来这半句无条件输出，等于对着一个干净的现场报损 |
 | v0.11.46 | 回滚接进界面：装依赖失败且这次确实落了新包时，结果区多一行「回到操作前」，`POST /api/nodedeps-rollback` 直接删掉那批新增包并清空记录，界面回读预检；同版更新界面截图（重截总览、新增预检图） |
 | v0.11.45 | 装依赖失败能回到操作前：装前记 deps 包清单，装完落 `state/deps-rollback.json`，`nodedeps-rollback` 按清单删掉这次新增的包（被顶版本还原不了，`bin`/`Scripts` 与共用 namespace 一律保留） |

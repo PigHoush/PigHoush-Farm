@@ -97,6 +97,31 @@ $resolved = Resolve-Python
 $py = $resolved.Exe
 $extra = @($resolved.Extra)
 
+# ComfyUI-Manager 的 prestartup 用 GitPython，而 GitPython 只认两条路：$PATH 里的 git，
+# 或环境变量 GIT_PYTHON_GIT_EXECUTABLE。Farm 拉起 ComfyUI 时是 os.environ.copy() 原样继承，
+# 所以从计划任务、别的程序、或者被裁剪过 PATH 的 shell 里启动本脚本时，子进程就可能看不见 git，
+# Manager 随即静默失败——节点照常加载，只有 Manager 那个包起不来，界面上表现为
+# 「Manager 面板打不开 / 节点装不上」，看不出跟 git 有关系。这里先自己找一遍 git，找到就
+# 同时写进 PATH 和那个环境变量，后面 Start-Process 拉起的子孙进程都能直接用。
+$gitExe = Resolve-Exe 'git'
+if (-not $gitExe) {
+    $cands = @()
+    if ($env:ProgramFiles) { $cands += "$env:ProgramFiles\Git\cmd\git.exe" }
+    if (${env:ProgramFiles(x86)}) { $cands += "${env:ProgramFiles(x86)}\Git\cmd\git.exe" }
+    if ($env:LOCALAPPDATA) { $cands += "$env:LOCALAPPDATA\Programs\Git\cmd\git.exe" }
+    foreach ($g in $cands) {
+        if (Test-Path -LiteralPath $g) { $gitExe = $g; break }
+    }
+}
+if ($gitExe) {
+    $gitDir = Split-Path -Parent $gitExe
+    if (($env:PATH -split ';') -notcontains $gitDir) { $env:PATH = $gitDir + ';' + $env:PATH }
+    $env:GIT_PYTHON_GIT_EXECUTABLE = $gitExe
+    Write-Output "git = $gitExe"
+} else {
+    Write-Output '没找到 git。ComfyUI-Manager 会起不来（面板打不开、节点装不上）；装 Git for Windows 后重跑本脚本即可，其余功能不受影响。'
+}
+
 $port = [int]$cfg.app.port
 $url = "http://127.0.0.1:$port"
 $probe = $null
