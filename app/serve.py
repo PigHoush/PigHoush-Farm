@@ -112,6 +112,50 @@ def _preflight(cfg: dict, dirs: dict, name: str) -> dict:
         "item": "物化",
         "detail": "已物化" if (pdir / "state" / "materialize.json").exists() else "未物化，不能启动",
     })
+    # 基础依赖：空白新建的环境没装 yaml / torchsde，启动会被 launch.start 的前置探测拦下。
+    # 摆在预检里，是为了让「会被拦」这件事在点启动之前就看得见，而不是点了才收到一句拒绝。
+    bd = basedeps.status(dirs, name)
+    bd_state = bd.get("status")
+    bd_v = bd.get("verify") or {}
+    if bd_state == "idle":
+        rows.append({"level": "warn", "item": "基础依赖",
+                     "detail": "还没装，启动会被拦在依赖探测这一步",
+                     "fix": "点「装基础依赖」"})
+    elif bd_state == "unknown":
+        rows.append({"level": "info", "item": "基础依赖",
+                     "detail": bd.get("msg") or "判不出来"})
+    elif bd_state == "error" and bd.get("source") == "probe":
+        # 没有安装记录、但实测导入失败：这是真的缺包，不是「上次装挂了」
+        rows.append({"level": "warn", "item": "基础依赖",
+                     "detail": f"依赖层实测导入失败：{bd_v.get('msg') or '未知'}",
+                     "fix": "点「装基础依赖」补齐"})
+    elif bd_state == "error":
+        rows.append({"level": "warn", "item": "基础依赖",
+                     "detail": f"上次装失败：{(bd.get('failed') or ['未知'])[0]}",
+                     "fix": "重试「装基础依赖」，过程看 state\\basedeps.log"})
+    elif not bd_v.get("ok"):
+        rows.append({"level": "warn", "item": "基础依赖",
+                     "detail": f"装了但体检没过：{bd_v.get('msg') or '导入失败'}",
+                     "fix": "看 state\\basedeps.json 的 verify"})
+    else:
+        got = bd.get("installed")
+        lead = f"已装 {got} 个" if got else "实测可导入"
+        if bd.get("source") == "probe":
+            lead += "（没有安装记录，按实测判断）"
+        if bd_v.get("light"):
+            # 轻量探针不下 torch 结论（import torch 冷启动 30 秒），只报「deps 里有没有 torch 副本」
+            sh = bd_v.get("shadow_torch") or []
+            tail = ("deps 里没有 torch 副本，引擎那份不会被盖" if not sh
+                    else f"deps 里有 {sh[0]}，会盖掉引擎那份 → 点「装基础依赖」清理")
+            rows.append({"level": "ok" if not sh else "warn", "item": "基础依赖",
+                         "detail": f"{lead}（yaml/torchsde/aiohttp 均可导入）· {tail}"})
+        else:
+            rows.append({
+                "level": "ok" if bd_v.get("cuda") else "warn",
+                "item": "基础依赖",
+                "detail": f"{lead} · torch {bd_v.get('torch') or '?'} · CUDA "
+                          + ("可用" if bd_v.get("cuda") else "不可用（查 deps 是不是把引擎那份盖了）"),
+            })
     yml = pdir / "base" / "extra_model_paths.yaml"
     rows.append({
         "level": "ok" if yml.exists() else "warn",
@@ -143,11 +187,15 @@ def _preflight(cfg: dict, dirs: dict, name: str) -> dict:
     # 没启动过就只是「没有依据」，不算问题，别把它做成红条吓人。
     ic = smoke.last(dirs, name)
     if not ic:
+        # 没缓存（或缓存是旧版坏档，smoke.last 已过滤）就现算一次：纯读日志，毫秒级
+        ic = smoke.check(cfg, dirs, name)
+    if not ic or ic.get("ok") is None:
+        # 没有日志、或日志里还没出现导入总结（partial）——都不算故障，照实说「还没依据」
         rows.append({"level": "info", "item": "节点导入",
-                     "detail": "还没有启动日志，启动一次后自动生成体检依据"})
+                     "detail": (ic or {}).get("msg") or "还没有启动日志，启动一次后自动生成体检依据"})
     elif ic.get("ok"):
         rows.append({"level": "ok", "item": "节点导入",
-                     "detail": f"{ic.get('total')} 个节点全部 import 成功"})
+                     "detail": ic.get("msg") or f"{ic.get('total')} 个节点全部 import 成功"})
     else:
         bad = ic.get("failed") or []
         names = "、".join(x.get("node", "") for x in bad[:2])
@@ -234,9 +282,16 @@ def run_materialize(cfg: dict, dirs: dict, name: str, package: str) -> None:
         cfg["_engine_id"] = declared or profile.engine_id(data)
         cfg["_sharing"] = profile.classify_nodes(data["nodes"])
         result = materialize.materialize(cfg, dirs, name, data)
+        # 物化只回答「目录抄对了没有」；「现在能不能起」得当场算一遍——
+        # 否则用户还要再点一次「预检」，才知道缺基础依赖、端口被占、来源包已不可读。
+        pf = _preflight(cfg, dirs, name)
         _write_job(dirs, name, {
             "kind": "materialize", "status": "done", "at": datetime.now().isoformat(timespec="seconds"),
             "report": result["report"],
+            "preflight": {
+                "block": pf.get("block"), "warn": pf.get("warn"), "ok": pf.get("ok"),
+                "rows": pf.get("rows") or [],
+            },
         })
         paths.log(cfg, f"web materialize {name}: worktree={result['worktree']}")
     except SystemExit as exc:

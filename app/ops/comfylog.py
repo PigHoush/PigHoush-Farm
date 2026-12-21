@@ -24,6 +24,8 @@ _RE_SUMMARY = re.compile(r"^\s*\[INFO\]\s+([\d.]+)\s+seconds(?:\s+\(IMPORT FAILE
 _RE_FAILED = re.compile(r"\(IMPORT FAILED\)")
 # [WARNING] Cannot import H:\...\ComfyUI-LayerStyle module for custom nodes: <reason>
 _RE_WARN = re.compile(r"Cannot import\s+(.+?)\s+module for custom nodes:\s*(.*)$")
+# 启动跑完的标记：零自定义节点时 ComfyUI 不打导入汇总段，靠这行区分「真的 0 个」和「日志截断」
+_RE_STARTED = re.compile(r"To see the GUI go to|Starting server")
 
 
 def log_dir(dirs: dict, name: str) -> Path:
@@ -82,8 +84,23 @@ def parse(path: Path) -> dict:
             "reason": reasons.get(node_path, ""),
         })
 
-    # 3) 日志里没汇总段（起一半就死了）时退回用 warning 名单
+    # 3) 日志里没汇总段。两种情况必须分开，不能一律当「日志不全」：
+    #    a) 启动跑完了，但一个自定义节点都没装 —— ComfyUI 0.49 在零节点时压根不打印
+    #       汇总段，这是干净环境的正常状态，报 total=0 而不是 partial；
+    #    b) 起一半就死了 —— 才是真的 partial，别下结论。
     if total == 0:
+        started = any(_RE_STARTED.search(ln) for ln in lines)
+        if started and not reasons:
+            return {
+                "log": str(path),
+                "at": time.strftime("%Y-%m-%d %H:%M:%S",
+                                    time.localtime(path.stat().st_mtime)),
+                "partial": False,
+                "total": 0,
+                "failed_count": 0,
+                "ok_count": 0,
+                "failed": [],
+            }
         for node_path, reason in reasons.items():
             name = Path(node_path).name
             if name in seen:
@@ -105,6 +122,19 @@ def parse(path: Path) -> dict:
         "ok_count": total - len(failed),
         "failed": failed,
     }
+
+
+def message(doc: dict) -> str:
+    """按 doc 的结论拼一句人话。check() 与 smoke.last() 共用——
+    缓存里的 msg 是按当时逻辑写的，逻辑一改就过时，所以读出来时也要按当前规则重拼。"""
+    ok = doc.get("ok")
+    total = doc.get("total")
+    if ok is None or total is None:
+        return doc.get("msg") or "日志里还没出现导入总结（启动未完成或日志被截断），稍后再查"
+    if ok:
+        return ("没有自定义节点（干净环境，无需导入）" if not total
+                else f"{total} 个节点全部 import 成功")
+    return f"{total} 个节点里 {doc.get('failed_count') or 0} 个 import 失败"
 
 
 def check(dirs: dict, name: str) -> dict:
@@ -130,10 +160,16 @@ def check(dirs: dict, name: str) -> dict:
             f["kind"] = "node-error"
 
     out = dict(doc)
+    if doc.get("partial"):
+        # partial = 日志里还没出现「导入结束」的总结行，此时 total 是 None。
+        # 拿 failed_count == 0 判成「全好」是假阳性：空环境第一次启动就撞上，
+        # 界面上会出现「None 个节点全部 import 成功」这种既不像错也不像对的结论。
+        out["ok"] = None
+        out["msg"] = "日志里还没出现导入总结（启动未完成或日志被截断），稍后再查"
+        return out
     ok = doc["failed_count"] == 0
     out["ok"] = ok
-    out["msg"] = (f"{doc['total']} 个节点全部 import 成功" if ok
-                  else f"{doc['total']} 个节点里 {doc['failed_count']} 个 import 失败")
+    out["msg"] = message(out)
     return out
 
 

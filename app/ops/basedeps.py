@@ -62,15 +62,94 @@ def req_file(dirs: dict, name: str) -> Path:
     )
 
 
-def status(dirs: dict, name: str) -> dict:
-    """只读：界面用来显示「装过没有、装成什么样」。"""
-    f = dirs["profiles"] / name / "state" / "basedeps.json"
-    if not f.exists():
-        return {"status": "idle"}
+def _fingerprint(deps: Path) -> str:
+    """deps 目录指纹：mtime + 条目数。变了说明依赖层被动过，缓存探测结果要作废。"""
     try:
-        return json.loads(f.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+        return f"{int(deps.stat().st_mtime)}|{sum(1 for _ in deps.iterdir())}"
+    except OSError:
+        return ""
+
+
+def probe_light(dirs: dict, name: str, eng_py: Path, deps: Path) -> dict:
+    """轻量探针：只看「ComfyUI 第一屏最先崩」的那几个包能不能导入，**不 import torch**。
+
+    为什么不带 torch：600 条目的 deps 里 `import torch` 冷启动实测 30 秒（H3-视频），
+    预检不能这么卡。torch 被 deps 盖掉这件事改用零成本判据——deps 里有没有 torch 的
+    dist-info。这恰好是那个静默 CPU 问题的直接成因，比读版本号更对症。
+    """
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(deps) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    env["PYTHONIOENCODING"] = "utf-8"
+    code = "import yaml, torchsde, aiohttp; print('ok')"
+    shadow = sorted(p.name for p in deps.glob("torch-*.dist-info"))
+    try:
+        p = subprocess.run(
+            [str(eng_py), "-c", code],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=90,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"ok": False, "light": True, "msg": f"{type(exc).__name__}: {exc}", "shadow_torch": shadow}
+    if p.returncode != 0:
+        tail = [ln for ln in (p.stderr or "").strip().splitlines() if ln.strip()][-3:]
+        return {"ok": False, "light": True, "msg": "；".join(tail) or f"退出码 {p.returncode}",
+                "shadow_torch": shadow}
+    return {"ok": not shadow, "light": True, "torch": None, "cuda": None, "shadow_torch": shadow,
+            "msg": "" if not shadow else f"deps 里有 {shadow[0]}，会盖掉引擎那份 torch"}
+
+
+def status(dirs: dict, name: str) -> dict:
+    """只读：界面用来显示「装过没有、装成什么样」。
+
+    **不能只认状态文件**：在「装基础依赖」这个入口出现之前建好的老环境，deps 里该有的包
+    都在、ComfyUI 也照常跑，只是没有 basedeps.json。只认文件就会把它们统统标成「还没装、
+    启动会被拦」—— 实测主实例 H3-视频 / 音乐-ACE-Step 都中招（探针实测 torch 2.8.0+cu129
+    与 2.13.0+cu130，CUDA 均可用）。所以没有记录时按实测说话，结果按 deps 指纹缓存进
+    basedeps-probe.json，避免每次预检都起一个子进程。
+    """
+    prof = dirs["profiles"] / name
+    f = prof / "state" / "basedeps.json"
+    if f.exists():
+        try:
+            doc = json.loads(f.read_text(encoding="utf-8"))
+            if doc.get("verify") is not None or doc.get("status") in ("done", "partial", "error"):
+                return doc
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    deps = prof / "deps"
+    if not deps.is_dir():
         return {"status": "idle"}
+
+    fp = _fingerprint(deps)
+    cached_f = prof / "state" / "basedeps-probe.json"
+    if cached_f.exists():
+        try:
+            cached = json.loads(cached_f.read_text(encoding="utf-8"))
+            if cached.get("fingerprint") == fp and isinstance(cached.get("doc"), dict):
+                return cached["doc"]
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    try:
+        eng_py = _nodedeps.engine_python(dirs, name)
+    except SystemExit:
+        return {"status": "unknown", "msg": "取不到这个环境的引擎 python"}
+    v = probe_light(dirs, name, eng_py, deps)
+    doc = {
+        "status": "done" if v.get("ok") else "error",
+        "source": "probe",
+        "at": datetime.now().isoformat(timespec="seconds"),
+        "installed": None,
+        "verify": v,
+    }
+    try:
+        (prof / "state").mkdir(parents=True, exist_ok=True)
+        cached_f.write_text(
+            json.dumps({"fingerprint": fp, "doc": doc}, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    except OSError:
+        pass
+    return doc
 
 
 def verify(dirs: dict, name: str, eng_py: Path, deps: Path) -> dict:

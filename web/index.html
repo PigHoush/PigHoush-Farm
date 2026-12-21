@@ -2449,11 +2449,17 @@ function pollJob(name, onDone) {
           jobRows.innerHTML = rowsHtml(d.rows || []);
           document.getElementById('btnMat').disabled = false;
         } else {
-          jobMsg.textContent = '物化完成，已刷新环境列表';
-          jobRows.innerHTML = (d.report || []).slice(-12).map(x => `<div class="pf-row ok"><span class="mk">·</span><span class="dt">${esc(x)}</span></div>`).join('');
+          // 物化只证明「目录抄对了」；能不能起，看这段体检（后端在物化末尾自动跑了一遍）
+          const pf = d.preflight || {};
+          const pfRows = pf.rows || [];
+          jobMsg.textContent = `物化完成 · 体检 ${pf.ok || 0} 项通过 / ${pf.warn || 0} 项提醒 / ${pf.block || 0} 项阻断`;
+          jobRows.innerHTML =
+            (d.report || []).slice(-8).map(x => `<div class="pf-row ok"><span class="mk">·</span><span class="dt">${esc(x)}</span></div>`).join('')
+            + (pfRows.length ? '<div class="summary" style="margin-top:8px">物化后体检</div>' + rowsHtml(pfRows) : '');
           selected = name;
           load();
-          setTimeout(() => { dlg.style.display = 'none'; }, 1200);
+          // 有提醒或阻断就不自动关窗：让人看清是什么，自己关
+          if (!(pf.warn || pf.block)) setTimeout(() => { dlg.style.display = 'none'; }, 1200);
         }
         onDone && onDone(d);
       }

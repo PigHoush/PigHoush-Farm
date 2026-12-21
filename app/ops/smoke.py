@@ -40,9 +40,16 @@ def last(dirs: dict, name: str) -> dict | None:
     if not p.is_file():
         return None
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
+        doc = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    # 老版本的坏档：partial（日志里没有导入总结）却存成了 ok=True + total=None，
+    # 界面上就是「None 个节点全部 import 成功」。这种档当它不存在，让调用方按日志重算。
+    if doc.get("ok") is True and doc.get("total") is None:
+        return None
+    # 缓存里的 msg 是按当时逻辑写的，逻辑一改就过时；读出来时按当前规则重拼
+    doc["msg"] = comfylog.message(doc)
+    return doc
 
 
 def summary(doc: dict | None) -> str:
