@@ -18,6 +18,9 @@
   .pf-row .it{flex:0 0 132px;color:var(--dy-text-mid)}
   .pf-row .dt{flex:1;color:var(--dy-text);word-break:break-all}
   .pf-row.warn .mk{color:#e0b25a}.pf-row.block .mk{color:#e06a6a}.pf-row.ok .mk{color:#5aa87a}
+.pf-row .nd-jump{flex:0 0 auto;display:flex;gap:8px;flex-wrap:wrap}
+.pf-row .nd-link{color:var(--dy-accent,#4a9eff);text-decoration:none;border-bottom:1px dotted currentColor;white-space:nowrap;cursor:pointer}
+.pf-row .nd-link:hover{text-decoration:underline}
   .summary{font-size:12px;color:var(--dy-text-dim);margin-bottom:8px}
   .ta{width:100%;background:transparent;border:1px solid var(--dy-hairline);border-radius:3px;color:var(--dy-text);font-family:ui-monospace,Consolas,monospace;font-size:12px;padding:6px 8px;resize:vertical}
   .la-row{display:flex;align-items:flex-start;gap:8px;padding:5px 0;font-size:12.5px;border-bottom:1px dashed var(--dy-hairline)}
@@ -113,7 +116,7 @@
     <img class="logo-img" id="brandIcon" src="static/brand/icon-white.png" alt="PigHoush">
     <div class="brand">
       <span>PigHoush</span><span class="sub">Farm</span>
-      <span class="ver-tag" id="verTag">v0.11.42</span>
+      <span class="ver-tag" id="verTag">v0.11.43</span>
     </div>
   </div>
   <div class="brand-block">
@@ -2372,7 +2375,20 @@ document.getElementById('btnPre').onclick = async () => {
     box.innerHTML = `<div class="summary">${selected}：${d.ok} 项通过 · ${d.warn} 项提醒 · ${d.block} 项阻断</div>`
       + d.rows.map(r =>
         `<div class="pf-row ${r.level}"><span class="mk">${mark(r.level)}</span>`
-        + `<span class="it">${r.item}</span><span class="dt">${r.detail}</span></div>`).join('');
+        + `<span class="it">${r.item}</span><span class="dt">${r.detail}</span>`
+        + ((r.nodes && r.nodes.length)
+            ? `<span class="nd-jump">${r.nodes.map(n =>
+                `<a class="nd-link" data-nd="${esc(n)}" title="打开这个节点的「装依赖」">装 ${esc(n)}</a>`).join('')}</span>`
+            : '')
+        + `</div>`).join('');
+    // 预检行上的节点名直接打开安装弹层：发现自己缺什么之后，不用再回节点表里找那一行。
+    // 事件委托绑在容器上，重绘一次只换 HTML，不会累积监听器。
+    box.onclick = e => {
+      const a = e.target.closest('.nd-link');
+      if (!a) return;
+      e.preventDefault();
+      openNd(a.dataset.nd);
+    };
   } catch (e) {
     box.innerHTML = '<div class="summary">预检请求失败：' + e.message + '</div>';
   }

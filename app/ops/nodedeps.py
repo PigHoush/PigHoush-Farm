@@ -491,6 +491,10 @@ def missing(dirs: dict, name: str, max_nodes: int = 200) -> dict:
         "level": "warn",
         "item": "节点依赖",
         "detail": detail,
+        # 缺件涉及的节点名：预检行上直接给成可点的「装 xxx」，省掉
+        # 「读详情 → 找节点表 → 找到那一行 → 点按钮」这一步。只给名字不给数量，
+        # 前端按名字打开该节点的安装弹层（openNd），不在这里猜要装哪几条。
+        "nodes": sorted({n for names in lack.values() for n in names})[:12],
         "fix": "在对应节点的卡上点「装依赖」，只写进本环境 deps，不动引擎。"
                "这类包多为节点用 try/except 兜住的可选功能：缺了不影响启动，只是那部分功能不可用",
     }
