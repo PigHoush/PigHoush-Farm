@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ops import basedeps, catalog, comfyver, comfylog, discover, dlq, engine, enginemgr, engineswap, libintake, librunner, packpin, packrunner, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, repo as repo_mod, scan, smoke, wfpacks, workflow  # noqa: E402
+from ops import basedeps, catalog, comfyver, comfylog, discover, dlq, engine, enginemgr, engineswap, libintake, librunner, packpin, packrunner, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, repo as repo_mod, scan, smoke, uvboot, wfpacks, workflow  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
@@ -808,6 +808,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, **doc})
         elif u.path == "/api/engines":
             self._json({"ok": True, "items": _engines(dirs)})
+        elif u.path == "/api/uvboot":
+            self._json(uvboot.probe(cfg))
         elif u.path == "/api/enginepool":
             self._json({"ok": True, "items": pool.engines(dirs)})
         elif u.path == "/api/nodepacks":
@@ -961,7 +963,8 @@ class Handler(BaseHTTPRequestHandler):
         ENGINE_PATHS = ("/api/engine/build", "/api/engine/remove", "/api/engine/staging")
         GLOBAL_PATHS = ("/api/comfyver/gc", "/api/comfyver/pull", "/api/packqueue/ctl", "/api/download",
                         "/api/downloads/ctl", "/api/repo/enqueue", "/api/relib",
-                        "/api/lib/intake", "/api/lib/queue", "/api/lib/queue/ctl")  # 不属于某个环境的全局动作（入库规划/入库是跨环境的；拉 ComfyUI 源码是给还没有环境的机器用的）
+                        "/api/lib/intake", "/api/lib/queue", "/api/lib/queue/ctl",
+                        "/api/uvboot")  # 不属于某个环境的全局动作（入库规划/入库是跨环境的；拉 ComfyUI 源码与补 uv 是给还没有环境的机器用的）
         if not name and u.path not in GLOBAL_PATHS and u.path not in ENGINE_PATHS:  # gc/引擎池/队列控制是全局的
             self._json({"ok": False, "msg": "缺 name"}, 400)
             return
@@ -975,6 +978,17 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/importcheck":
             # 重新解析最近一份启动日志（纯读文件，毫秒级）
             self._json(smoke.check(cfg, dirs, name))
+            return
+
+        if u.path == "/api/uvboot":
+            # 同步做，不做成 job：15 MB、一次就够，而且「装引擎」本来就等着它。
+            try:
+                res = uvboot.install(cfg)
+            except Exception as exc:  # noqa: BLE001 — 下载/解压/杀软都可能在任意一步炸
+                self._json({"ok": False, "msg": f"{type(exc).__name__} {exc}"}, 500)
+                return
+            paths.log(cfg, f"web uvboot: {'ok' if res.get('ok') else 'fail'} {res.get('msg', '')}")
+            self._json(res, 200 if res.get("ok") else 400)
             return
 
         if u.path in ("/api/engine/build", "/api/engine/remove", "/api/engine/staging"):
@@ -1543,7 +1557,9 @@ def _uv_ready(cfg: dict) -> None:
     """
     msg = engine.uv_missing(cfg)
     if msg:
-        raise ValueError(msg)
+        # tools\bin\ 不进 git，新机只有源码时这个文件本来就不在，所以这句必须指向补它的入口，
+        # 而不是让人去读文档手工下载。
+        raise ValueError(f"{msg}。新机只有源码时这个目录是空的——点界面上「下载 uv」自动补上（POST /api/uvboot，约 15 MB）")
 
 
 def run_engbuild(cfg: dict, dirs: dict, spec: dict) -> None:

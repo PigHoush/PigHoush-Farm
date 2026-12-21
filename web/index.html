@@ -225,6 +225,7 @@
   <div style="max-width:920px;margin:6vh auto;background:var(--dy-canvas);border:1px solid var(--dy-hairline);border-radius:3px;padding:20px 22px">
     <h2 style="margin:0 0 4px;font-size:15px;font-weight:700">新建引擎</h2>
     <div class="summary">引擎是一份独立的 python + torch 运行时，落在 <code>engines\&lt;id&gt;</code>；建好之后所有环境都能引用它，不复制第二份。下载约 2–3 GB，全程不占显卡。</div>
+    <div id="ebUv" class="summary" style="margin-top:10px;display:none"></div>
 
     <div class="side-title" style="margin:12px 0 6px">一、用现成组合（点一下填好参数；池里有引擎就按装过的那台反推，池空时给一条实测推荐）</div>
     <div id="ebPresets"><div class="empty" style="padding:4px 0">读取中 …</div></div>
@@ -1670,6 +1671,7 @@ async function engNew() {
   ebDlg.style.display = 'block';
   ebMsg.textContent = '';
   document.getElementById('ebPresets').innerHTML = '<div class="empty" style="padding:4px 0">读取中 …</div>';
+  engUvCheck();
   try {
     const p = await (await fetch('/api/engine/presets', { cache: 'no-store' })).json();
     ebRenderPresets(p.presets || []);
@@ -1680,6 +1682,51 @@ async function engNew() {
   }
 }
 document.getElementById('btnEngNew').onclick = engNew;
+
+/* uv 自举：仓库里不带 tools/bin/uv.exe（31.5 MB 二进制不进 git），新机 clone 下来
+   装引擎必然 400「找不到 uv」。这里在缺它的时候把补它的入口摆在眼前，而不是让人
+   去翻文档手工下载解压。已有时整块不出现，老机器看不见任何变化。 */
+async function engUvCheck() {
+  const box = document.getElementById('ebUv');
+  if (!box) return;
+  box.style.display = 'none';
+  box.innerHTML = '';
+  let d;
+  try {
+    d = await (await fetch('/api/uvboot', { cache: 'no-store' })).json();
+  } catch (_) { return; }   // 探测失败不拦人，真缺 uv 后端还会再说一次
+  if (d.ok) return;
+  box.style.display = 'block';
+  box.innerHTML =
+    `<b style="color:#c0392b">本机没有 uv</b>：装引擎、下 python 全靠它，缺了它「开始构建」会直接报错。` +
+    `仓库里不带这个文件，点右边自动补上（官方 release，走 config 里的代理）。 ` +
+    `<button class="btn primary" id="btnUvGo" style="margin-left:6px">下载 uv（约 15 MB）</button>` +
+    `<div id="uvMsg" style="margin-top:6px"></div>`;
+  const btn = document.getElementById('btnUvGo');
+  btn.onclick = async () => {
+    const msg = document.getElementById('uvMsg');
+    btn.disabled = true;
+    btn.textContent = '下载中 …';
+    msg.textContent = '';
+    try {
+      const r = await fetch('/api/uvboot', { method: 'POST' });
+      const j = await r.json();
+      if (j.ok) {
+        box.innerHTML = `uv 已就位：<code>${esc(j.version || '')}</code> ${esc(j.path || '')}` +
+                        (j.note ? `　<span class="summary">${esc(j.note)}</span>` : '');
+      } else {
+        msg.innerHTML = `<span style="color:#c0392b">${esc(j.msg || '下载失败')}</span>` +
+                        (j.note ? `　${esc(j.note)}` : '');
+        btn.disabled = false;
+        btn.textContent = '重试';
+      }
+    } catch (err) {
+      msg.innerHTML = `<span style="color:#c0392b">请求失败：${esc(err.message)}</span>`;
+      btn.disabled = false;
+      btn.textContent = '重试';
+    }
+  };
+}
 
 function engJobTrack(job) {
   const on = job && job.status === 'running';
