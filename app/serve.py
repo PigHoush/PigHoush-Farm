@@ -759,6 +759,38 @@ def _count_native_engines(dirs: dict) -> int:
     return n
 
 
+def _count_engines(dirs: dict) -> int:
+    """引擎池里有效引擎数。
+
+    不能直接数 engines\\ 下的条目：构建中途会留下 .build-<id> 半截目录，
+    换引擎会留下 @old-<id> 备份，手放进来的杂物也在同一个目录里。
+    判据与 _count_native_engines 一致——必须是带 engine.json 的真实目录。
+    """
+    root = dirs["engines"]
+    if not root.is_dir():
+        return 0
+    n = 0
+    for d in root.iterdir():
+        if not d.is_dir() or d.name.startswith(".") or "@old-" in d.name:
+            continue
+        if (d / "engine.json").exists():
+            n += 1
+    return n
+
+
+def _count_sources(dirs: dict) -> int:
+    """源码快照数。
+
+    sources\\ 下除了 wt\\（快照）还有 mirror\\（裸镜像），直接数条目会把它们
+    加在一起——1 个镜像 + 1 个快照目录就报「2 个快照」，与界面上的快照列表对不上。
+    真正的快照在 sources\\wt\\<commit 前 12 位>。
+    """
+    wt = dirs["sources"] / "wt"
+    if not wt.is_dir():
+        return 0
+    return sum(1 for d in wt.iterdir() if d.is_dir() and not d.name.startswith("."))
+
+
 def collect(cfg: dict, dirs: dict) -> dict:
     envs = []
     pdir = dirs["profiles"]
@@ -766,11 +798,11 @@ def collect(cfg: dict, dirs: dict) -> dict:
         for toml in sorted(pdir.glob("*/profile.toml")):
             envs.append(_env(cfg, dirs, toml.parent))
     shared = {
-        "engines": len(list(dirs["engines"].iterdir())) if dirs["engines"].is_dir() else 0,
+        "engines": _count_engines(dirs),
         "engines_native": _count_native_engines(dirs),
         "nodepacks": len(list(dirs["nodepacks"].iterdir())) if dirs["nodepacks"].is_dir() else 0,
         "assets_bytes": _dir_bytes(dirs["assets"]),
-        "sources": len(list(dirs["sources"].iterdir())) if dirs["sources"].is_dir() else 0,
+        "sources": _count_sources(dirs),
     }
     return {
         "app": {

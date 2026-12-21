@@ -35,17 +35,20 @@ jobs:
       - name: PowerShell 脚本语法
         shell: pwsh
         run: |
+          # 用通配而不是列名单：新增 tools\*.ps1 时不必回来改这里，
+          # 否则新脚本会静默逃过检查（v0.11.39 新增的 smoke 脚本就是这样漏掉的）。
           $bad = 0
-          foreach ($f in @('tools/start-farm.ps1', 'tools/farm-console.ps1')) {
+          $files = @(Get-ChildItem tools/*.ps1)
+          foreach ($f in $files) {
             $err = $null
-            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f).Path, [ref]$null, [ref]$err)
+            [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$err)
             if ($err.Count -gt 0) {
-              Write-Host "::error file=$f::$($err[0].Message)"
+              Write-Host "::error file=$($f.Name)::$($err[0].Message)"
               $bad++
             }
           }
           if ($bad -gt 0) { exit 1 }
-          Write-Host '两个 ps1：0 语法错误'
+          Write-Host "工具脚本 $($files.Count) 个：0 语法错误"
 
       - name: 缺配置能自举
         shell: pwsh
