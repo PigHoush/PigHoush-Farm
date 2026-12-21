@@ -86,6 +86,18 @@ D:\PigHoushFarm\                      ← 整个文件夹拷走即用
 ```
 
 `config.json` 的 `data_root` 写 `"<ROOT>"` 就是单目录形态；想把这堆大体积数据放别的盘，改成 `"D:/PigHoushFarmData"` 即成分离形态——两种形态代码完全一样，只是 token 展开到哪儿。
+### 环境是薄壳
+
+`profiles\<环境名>\` 里**没有 `main.py`**：源码全库只有一份，在 `sources\wt\<commit 前 12 位>\`。环境自己只有四样：
+
+| 项 | 内容 |
+|---|---|
+| `profile.toml` | 清单：引擎、ComfyUI commit、端口、节点与模型归属 |
+| `base\` | 薄壳：`custom_nodes` / `input` / `output` / `user` / `extra_model_paths.yaml` |
+| `deps\` | 这份 ComfyUI 自己的依赖（几百 MB 到 2 GB） |
+| `state\` | 扫描结果、任务、日志 |
+
+启动拼的是 `python <源码快照>\main.py --base-directory profiles\<环境名>\base`，`cwd` 也指向源码。所以新建环境只花**几 MB 加一次 junction**，不是再拷一份 ComfyUI；`base\` 里没有 `main.py` 属于正常。
 
 ---
 
