@@ -23,11 +23,14 @@ import shutil
 import subprocess
 import tarfile
 import time
+from datetime import datetime
 from pathlib import Path
 
 REMOTE = "https://github.com/comfyanonymous/ComfyUI.git"
 TAGS_TTL_DAYS = 1
 VER_RE = re.compile(r'__version__\s*=\s*["\']([^"\']+)')
+# 快照根上的身份标记（v0.11.30 起）。文件名带点，ComfyUI 不 import 它。
+STAMP = ".farm-comfyver.json"
 
 
 def _proxy(cfg: dict) -> str:
@@ -182,12 +185,40 @@ def ensure_mirror(cfg: dict, dirs: dict, progress=None) -> Path:
     return m
 
 
+def _stamp(wt: Path, info: dict, version: str = "") -> None:
+    r"""给快照留一份身份标记，让「这份源码是哪个版本」不依赖目录名去猜。
+
+    为什么必须留：快照是 `git archive` 摊出来的，**不带 .git**（省 170 MB/版）。
+    不带标记的话，下游 `scan.git_info()` 只能判出「不是仓库」——于是
+    `profile` 写成 `comfyui = ""`，`materialize.ensure_source()` 取 head 取空、
+    退化成 `<DATA>\sources\wt\unknown`，把同一份源码又复制一遍（白占 51 MB），
+    多个「空版本」环境还会共用一个 unknown 目录。v0.11.30 在 D 盘冷启动实测抓到。
+
+    只写事实，不猜：sha / commit12 / tag 来自 resolve_ref，version 来自源码里的
+    `comfyui_version.py`（`_ver_of`），读不到就留空。
+    """
+    doc = {
+        "sha": info.get("sha") or "",
+        "commit12": info.get("commit12") or "",
+        "tag": info.get("tag") or "",
+        "version": version or "",
+        "at": datetime.now().isoformat(timespec="seconds"),
+    }
+    try:
+        (wt / STAMP).write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        pass  # 标记只影响版本识别，写不进去不该让拉源码失败
+
+
 def snapshot(cfg: dict, dirs: dict, ref: str, progress=None) -> dict:
     """把 ref 落成 sources\\wt\\<commit12>。已存在就直接返回（幂等）。"""
     info = resolve_ref(cfg, dirs, ref)
     wt = dirs["sources"] / "wt" / info["commit12"]
     if (wt / "main.py").exists():
-        return {**info, "path": str(wt), "created": False, "version": _ver_of(wt)}
+        ver = _ver_of(wt)
+        if not (wt / STAMP).exists():
+            _stamp(wt, info, ver)  # v0.11.29 及以前摊下的老快照，补一份标记
+        return {**info, "path": str(wt), "created": False, "version": ver}
     m = ensure_mirror(cfg, dirs, progress=progress)
     if progress:
         progress(f"从镜像取 {info['tag'] or info['commit12']} 的源码…")
@@ -216,7 +247,9 @@ def snapshot(cfg: dict, dirs: dict, ref: str, progress=None) -> dict:
             pass
     if not (wt / "main.py").exists():
         raise RuntimeError("摊出来的源码里没有 main.py，这个 ref 不对？")
-    return {**info, "path": str(wt), "created": True, "version": _ver_of(wt)}
+    ver = _ver_of(wt)
+    _stamp(wt, info, ver)
+    return {**info, "path": str(wt), "created": True, "version": ver}
 
 
 # ---------------- 换指针 ----------------

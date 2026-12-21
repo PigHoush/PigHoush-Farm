@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -12,6 +13,9 @@ from pathlib import Path
 NODE_MIN_MB = 0.0  # 节点体积全部记录，过滤留给展示层
 
 COMPILED_SUFFIX = (".pyd", ".so", ".dll")
+
+# 快照身份标记：由 comfyver.snapshot() 写在快照根（快照不带 .git，靠它认版本）
+SNAP_STAMP = ".farm-comfyver.json"
 
 
 def _run(cmd: list[str], timeout: int = 20) -> tuple[int, str]:
@@ -80,9 +84,36 @@ def git_info(path: Path) -> dict:
 
     坑：节点目录没有独立 .git 时，`git -C <节点>` 会向上找到 ComfyUI 主仓，
     返回主仓的 HEAD 与 remote —— 数值看着正常，其实张冠李戴。
+
+    例外（v0.11.30）：`comfyver.snapshot()` 摊出的快照按设计**不带 .git**，
+    身份写在根上的 `.farm-comfyver.json` 里。这里读它并标 `pinned=True`：
+    `is_repo` 仍旧 False（它确实不是仓库），但版本是可复现的——只要裸镜像还在，
+    `git archive <sha>` 能把同一份源码原样取回。判「能不能还原版本」的地方
+    应当同时看 `is_repo` 与 `pinned`，只看 `is_repo` 会把快照误判成不可复现。
     """
     marker = path / ".git"
     if not marker.exists():
+        stamp = path / SNAP_STAMP
+        if stamp.is_file():
+            try:
+                doc = json.loads(stamp.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                doc = {}
+            sha = str(doc.get("sha") or "").strip()
+            if sha:
+                # short 必须是 sha 前缀：`serve.py` 的「版本漂移」拿它与 profile 的
+                # comfyui 字段做前缀比对（清单 a75193d vs 当前 a75193d3fb72）。
+                # tag 另放一个字段给展示层用，别拿它冒充 short。
+                return {
+                    "is_repo": False,
+                    "pinned": True,
+                    "head": sha[:40],
+                    "short": sha[:7],
+                    "tag": str(doc.get("tag") or ""),
+                    "url": "",
+                    "dirty": False,
+                    "source": "snapshot",
+                }
         return {"is_repo": False}
     rc, out = _run(["git", "-C", str(path), "rev-parse", "HEAD"])
     head = out.strip() if rc == 0 else ""

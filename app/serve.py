@@ -176,12 +176,17 @@ def _preflight(cfg: dict, dirs: dict, name: str) -> dict:
         "detail": "仍可读" if (src and Path(src).is_dir()) else "不可读（只影响重新物化，已物化的环境仍可启动）",
     })
 
-    # 版本漂移：清单记的 commit 与当前扫描结果不一致时提醒
+    # 版本漂移：清单记的 commit 与当前扫描结果不一致时提醒。
+    # 比 head（完整 sha）而不是 short：short 只有 7 位、且历史清单里可能是 tag
+    # （v0.11.30 修快照身份时踩过——short 一度返回 v0.49.3，这条就误报「清单 a75193d ≠ 当前 v0.49.3」）。
     if scan_doc:
-        cur = (scan_doc.get("comfyui") or {}).get("short", "")
-        pinned = (head.get("comfyui") or "")[: len(cur)] if cur else ""
-        if cur and pinned and cur != pinned:
-            rows.append({"level": "warn", "item": "版本漂移", "detail": f"清单 {pinned} ≠ 当前 {cur}"})
+        _c = scan_doc.get("comfyui") or {}
+        cur = str(_c.get("head") or _c.get("short") or "")
+        pinned = str(head.get("comfyui") or "")
+        n = min(len(cur), len(pinned))
+        if cur and pinned and cur[:n].lower() != pinned[:n].lower():
+            rows.append({"level": "warn", "item": "版本漂移",
+                         "detail": f"清单 {cur[:12]} ≠ 当前 {pinned[:12]}（清单是建环境时记的，改过版本就会不一样）"})
 
     # 节点 import 体检：判据是 ComfyUI 自己上次启动的日志（见 ops/comfylog.py）。
     # 没启动过就只是「没有依据」，不算问题，别把它做成红条吓人。
@@ -954,9 +959,9 @@ class Handler(BaseHTTPRequestHandler):
         cfg = paths.load_config()
         dirs = paths.ensure_dirs(cfg)
         ENGINE_PATHS = ("/api/engine/build", "/api/engine/remove", "/api/engine/staging")
-        GLOBAL_PATHS = ("/api/comfyver/gc", "/api/packqueue/ctl", "/api/download",
+        GLOBAL_PATHS = ("/api/comfyver/gc", "/api/comfyver/pull", "/api/packqueue/ctl", "/api/download",
                         "/api/downloads/ctl", "/api/repo/enqueue", "/api/relib",
-                        "/api/lib/intake", "/api/lib/queue", "/api/lib/queue/ctl")  # 不属于某个环境的全局动作（入库规划/入库是跨环境的）
+                        "/api/lib/intake", "/api/lib/queue", "/api/lib/queue/ctl")  # 不属于某个环境的全局动作（入库规划/入库是跨环境的；拉 ComfyUI 源码是给还没有环境的机器用的）
         if not name and u.path not in GLOBAL_PATHS and u.path not in ENGINE_PATHS:  # gc/引擎池/队列控制是全局的
             self._json({"ok": False, "msg": "缺 name"}, 400)
             return
@@ -1433,6 +1438,30 @@ class Handler(BaseHTTPRequestHandler):
             was = (res.get("was") or "")[:12]
             paths.log(cfg, f"web comfyver {name}: {was} -> {res['now'][:12]} ({res.get('tag') or res.get('version')})")
             self._json(res)
+        elif u.path == "/api/comfyver/pull":
+            # 新机的第一块砖：机器上还没有任何环境时，也要能把一版 ComfyUI 源码拉下来。
+            # 与 POST /api/comfyver 的分界：那个是「给已有环境换版本」，必须先点环境名，
+            # 走 comfyver.apply() 改 profile.toml 指针；这个是「往 sources\wt 落一份快照」，
+            # 只认 ref，落完把路径交回去给「新建环境」当 source 用。
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads((self.rfile.read(length) or b"{}").decode("utf-8"))
+            except ValueError:
+                body = {}
+            ref = str(body.get("ref") or (qs.get("ref") or [""])[0]).strip()
+            if not ref:
+                self._json({"ok": False, "msg": "缺 ref（tag 名或 commit，例如 v0.49.3）"}, 400)
+                return
+            try:
+                res = comfyver.snapshot(cfg, dirs, ref,
+                                        progress=lambda m: paths.log(cfg, f"comfyver pull {ref}: {m}"))
+            except (RuntimeError, ValueError, FileNotFoundError) as exc:
+                paths.log(cfg, f"web comfyver pull {ref} 失败：{exc}")
+                self._json({"ok": False, "msg": str(exc)[:400]}, 400)
+                return
+            paths.log(cfg, f"web comfyver pull {ref}: {res['commit12']} tag={res.get('tag') or '-'} "
+                           f"v{res.get('version') or '-'} created={res['created']} -> {res['path']}")
+            self._json({"ok": True, **res})
         elif u.path == "/api/comfyver/gc":
             length = int(self.headers.get("Content-Length") or 0)
             try:

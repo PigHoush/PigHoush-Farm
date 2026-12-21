@@ -136,6 +136,13 @@
     </div>
     <div id="pickList" class="pick-list"></div>
 
+    <div class="toolbar" style="padding:0 0 4px;gap:8px">
+      <span class="summary" style="margin:0">新机没有整合包？从 GitHub 拉一版 ComfyUI 源码：</span>
+      <select id="cvTagSel" class="inp" style="width:200px"><option value="">点「拉源码」时读远端</option></select>
+      <button class="btn" id="btnPullSrc">拉源码</button>
+      <span id="pullMsg" class="summary" style="margin:0"></span>
+    </div>
+
     <div class="side-title" style="margin:16px 0 8px">② 定名：环境名随便起，端口自动分配</div>
     <dl class="kv" style="margin:0 0 12px">
       <dt>来源包</dt><dd><input id="pkg" class="inp mono" style="width:560px" placeholder="点上面列表，或直接粘路径"></dd>
@@ -2402,6 +2409,7 @@ function renderPicks() {
     el.onclick = () => {
       pickIdx = Number(el.dataset.i);
       const it = picks[pickIdx];
+      pulledSrc = '';          // 选了列表里的包，就别再拿「拉来的源码」当来源
       document.getElementById('pkg').value = it.root;
       const nm = document.getElementById('envName');
       if (!nm.value.trim()) nm.value = suggestName(it.name);
@@ -2477,17 +2485,68 @@ document.getElementById('btnNew').onclick = () => {
   jobRows.innerHTML = '';
   document.getElementById('btnMat').disabled = true;
   if (!picks.length) discover();   // 进来先把包列出来，别让人对着空路径框发呆
+  loadPullTags();                  // 新机没有包时，这条是唯一能开局的路
 };
 document.getElementById('btnDlgClose').onclick = () => { dlg.style.display = 'none'; clearInterval(jobTimer); };
 document.getElementById('btnDiscover').onclick = discover;
 document.getElementById('scanRoot').addEventListener('keydown', e => { if (e.key === 'Enter') discover(); });
 
+// 新机自举：机器上没有整合包也能开张——从 GitHub 拉一版 ComfyUI 源码当 source。
+// 跟「换版本」不是一回事：换版本必须先点环境名（改已有 profile 的指针），
+// 这条路专给「此刻一个环境都没有」的机器用，拉完只是往 sources\wt 落一份快照。
+let pulledSrc = '';   // 拉下来的快照路径；有它就算 source 形态，运行时由用户点名引擎
+let tagsLoaded = false;
+
+async function loadPullTags() {
+  if (tagsLoaded) return;
+  const sel = document.getElementById('cvTagSel');
+  try {
+    const d = await (await fetch('/api/comfyver', { cache: 'no-store' })).json();
+    const tags = d.tags || [];
+    sel.innerHTML = tags.slice(0, 80).map(t =>
+      `<option value="${esc(t.tag)}">${esc(t.tag)}${t.sha ? ' · ' + esc(String(t.sha).slice(0, 7)) : ''}</option>`
+    ).join('') || `<option value="">${esc(d.tags_msg || '远端读不到 tag')}</option>`;
+    tagsLoaded = tags.length > 0;
+  } catch (e) {
+    sel.innerHTML = '<option value="">读不到远端 tag</option>';
+  }
+}
+
+document.getElementById('btnPullSrc').onclick = async () => {
+  const msg = document.getElementById('pullMsg');
+  const btn = document.getElementById('btnPullSrc');
+  const sel = document.getElementById('cvTagSel');
+  if (!sel.value) { msg.textContent = '先选一个版本'; return; }
+  btn.disabled = true; btn.textContent = '拉取中…';
+  msg.textContent = `正在取 ${sel.value}：首次要先建本地镜像（约 25 MB），之后每版只摊源码…`;
+  try {
+    const r = await fetch('/api/comfyver/pull', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ref: sel.value }),
+    });
+    const d = await r.json();
+    if (!d.ok) { msg.textContent = d.msg || '拉取失败'; return; }
+    pulledSrc = d.path;
+    pickIdx = -1;
+    document.getElementById('pkg').value = d.path;
+    const nm = document.getElementById('envName');
+    if (!nm.value.trim()) nm.value = 'ComfyUI-' + String(d.commit12 || '').slice(0, 7);
+    showEngine(true);
+    msg.textContent = `已${d.created ? '新建' : '复用'}快照 ${d.commit12}（${d.tag || '-'} · ComfyUI ${d.version || '?'}）`;
+  } catch (e) {
+    msg.textContent = '拉取失败：' + e.message;
+  } finally {
+    btn.disabled = false; btn.textContent = '拉源码';
+  }
+};
+
 document.getElementById('btnScan').onclick = async () => {
   const pkg = document.getElementById('pkg').value.trim();
   const name = document.getElementById('envName').value.trim();
   if (!pkg || !name) { jobMsg.textContent = '来源包和环境名都要填'; return; }
-  // 只有源码的包走「空白新建」：引擎由用户点名，不从源码里猜运行时
-  const isSrc = pickIdx >= 0 && picks[pickIdx] && picks[pickIdx].kind === 'source';
+  // 只有源码的包走「空白新建」：引擎由用户点名，不从源码里猜运行时。
+  // 拉源码拉来的快照也走这条路——它同样「只有源码」，只不过是 Farm 自己摊的。
+  const isSrc = !!pulledSrc || (pickIdx >= 0 && picks[pickIdx] && picks[pickIdx].kind === 'source');
   if (isSrc) {
     const engine = document.getElementById('engSel').value;
     if (!engine) { jobMsg.textContent = '引擎池是空的：先建一台引擎，或改选一个自带 python 的整合包'; return; }

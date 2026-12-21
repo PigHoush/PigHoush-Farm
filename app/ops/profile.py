@@ -89,6 +89,19 @@ def preflight(scan: dict, cfg: dict) -> list[dict]:
         )
         if comfy.get("dirty"):
             out.append({"level": "warn", "item": "ComfyUI 工作区", "detail": "有未提交改动，快照不可复现"})
+    elif comfy.get("pinned"):
+        # 快照（comfyver.snapshot 摊出来的）按设计不带 .git，版本在 .farm-comfyver.json。
+        # 这不是「不可复现」，恰恰相反：sha 钉死了，裸镜像还在就能原样取回。
+        # v0.11.30 之前这条会误报 block —— 体检说不能还原，启动却照样放行，名不副实。
+        tag = (comfy.get("tag") or "").strip()
+        label = f"{tag} · {comfy.get('short')}" if tag else str(comfy.get("short"))
+        out.append(
+            {
+                "level": "ok",
+                "item": "ComfyUI 源码",
+                "detail": f"{label}（快照·无 .git，版本记在 .farm-comfyver.json，可用裸镜像按 sha 取回）",
+            }
+        )
     else:
         out.append({"level": "block", "item": "ComfyUI 源码", "detail": "不是 git 仓库，无法按 commit 还原"})
 
