@@ -1243,7 +1243,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if u.path == "/api/start":
-            busy = launch.gpu_busy()
+            busy = launch.gpu_busy(cfg)
             if busy:
                 self._json({"ok": False, "msg": f"GPU 状态检查未通过：{busy}"}, 409)
                 return

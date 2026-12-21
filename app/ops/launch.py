@@ -52,8 +52,28 @@ def pid_alive(pid: int) -> bool:
     return str(pid) in (rc.stdout or "")
 
 
-def gpu_busy() -> str | None:
-    """启动前体检：有大任务在跑就先报告，不抢占。"""
+def gpu_busy(cfg: dict | None = None) -> str | None:
+    """启动前体检：有别的程序占着大块显存就先报告，不抢占。
+
+    阈值按卡容量比例算，不用固定 MB：
+
+    - Windows 上桌面合成、浏览器、微信这类窗口会经 WDDM 占掉 2~3 GB。原来写死
+      2048 MB，实测空转时 2329 MB 全来自 dwm / msedge / Weixin，于是「什么都没跑」
+      也会被判成有任务，启动直接被拦。
+    - 默认取「总显存的 25%」，且不低于 6 GB。真的有大任务（另一份 ComfyUI 加载了
+      模型、导演台在生成）会远超这条线，仍然会被拦。
+    - config.json 的 launch.gpu_busy_mb 可写死覆盖；设 0 表示不做这项检查。
+    """
+    cap, ratio = 6144, 0.25
+    try:
+        raw = ((cfg or {}).get("launch") or {}).get("gpu_busy_mb")
+        if raw is not None:
+            fixed = int(raw)
+            if fixed <= 0:
+                return None
+            cap, ratio = fixed, 0.0
+    except (TypeError, ValueError):
+        pass
     try:
         rc = subprocess.run(
             ["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"],
@@ -66,8 +86,13 @@ def gpu_busy() -> str | None:
     if rc.returncode != 0:
         return None
     used, total = (x.strip() for x in rc.stdout.strip().splitlines()[0].split(","))
-    if int(used) > 2048:
-        return f"显存已用 {used}/{total} MB，可能有任务在跑"
+    try:
+        used_i, total_i = int(used), int(total)
+    except ValueError:
+        return None
+    limit = cap if ratio == 0.0 else max(cap, int(total_i * ratio))
+    if used_i > limit:
+        return f"显存已用 {used}/{total} MB（阈值 {limit} MB），可能有任务在跑"
     return None
 
 
@@ -198,6 +223,14 @@ def start(cfg: dict, dirs: dict, name: str, wait_sec: int = 240) -> int:
         print(f"注意：清单里有 Farm 接管的参数，已忽略：{' '.join(dropped)}")
     cmd += user_args
     env.update({k: str(v) for k, v in launch_cfg["env"].items()})
+    # 把真正传给子进程的依赖层路径记进 farm.log：环境级 overlay 有没有前置成功，
+    # 单看 ComfyUI 的「No module named xxx.sub」是判断不出来的——它只报子模块，
+    # 不报 PYTHONPATH 值，也看不出加载的是 deps 版还是引擎 site-packages 版。
+    try:
+        from . import paths as _paths
+        _paths.log(cfg, f"launch {name}: deps={'Y' if deps.is_dir() else 'N'} PYTHONPATH={env.get('PYTHONPATH', '')}")
+    except Exception:  # noqa: BLE001 — 记日志失败不该挡住启动
+        pass
 
     with open(log_file, "wb") as out:
         proc = subprocess.Popen(

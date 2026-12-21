@@ -3,7 +3,7 @@
 **ComfyUI 多环境农场** —— 每个环境对应一份清单，目录由管理器依据清单物化。多环境并行互不冲突：引擎、源码、节点包各存一份共用，模型仅记录路径、不做复制。
 
 <p>
-  <img alt="version" src="https://img.shields.io/badge/version-0.11.40-blue">
+  <img alt="version" src="https://img.shields.io/badge/version-0.11.41-blue">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-lightgrey">
   <img alt="python" src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white">
   <img alt="deps" src="https://img.shields.io/badge/dependencies-0-brightgreen">
@@ -174,6 +174,7 @@ python app\cli.py relink      # 整包迁移至其他磁盘/机器后重挂 junc
 
 | 版本 | 要点 |
 |---|---|
+| v0.11.41 | 真启动验收修三处：显存判定由固定 2048 MB 改为按卡容量 25%（下限 6 GB，可用 `launch.gpu_busy_mb` 覆盖）；启动前把 deps / `PYTHONPATH` 实际值写进 `farm.log`；SUNO-测试 补 `soundfile` 后 68 秒起服务、1605 节点全加载 |
 | v0.11.40 | 自检修复计数口径：引擎池不再把 `.build-*` / `@old-*` 当引擎，源码快照只数 `sources\wt`（曾把 4 报成 2）；README 与概念表对齐现状 |
 | v0.11.39 | 用户可见文案全面改为书面表述（前端 141 处 / 后端 99 处）；新增 `tools\smoke-new-machine.ps1` 新机端到端验收（7 步，实跑全部通过） |
 | v0.11.38 | 预检新增「依赖配套」：读快照 `requirements.txt` 的版本约束与实装逐项比对，静态抓出引擎与快照版本错配 |
