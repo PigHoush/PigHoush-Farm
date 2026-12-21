@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ops import basedeps, catalog, comfyver, comfylog, discover, dlq, engine, enginemgr, engineswap, libintake, librunner, packpin, packrunner, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, repo as repo_mod, scan, smoke, uvboot, wfpacks, workflow  # noqa: E402
+from ops import basedeps, catalog, comfyver, comfylog, discover, dlq, engine, enginemgr, engineswap, libintake, librunner, packpin, packrunner, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, repo as repo_mod, scan, smoke, uvboot, watchdog, wfpacks, workflow  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
@@ -1760,15 +1760,35 @@ def run_engbuild(cfg: dict, dirs: dict, spec: dict) -> None:
 def main() -> int:
     paths.console_safe()  # 英文 Windows 的 cp1252 控制台打中文会抛 UnicodeEncodeError，服务直接起不来
     cfg = paths.load_config()
-    paths.ensure_dirs(cfg)
+    dirs = paths.ensure_dirs(cfg)
     port = int(cfg["app"]["port"])
     srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+
+    # 进程被谁带走时要留下痕迹：启动一条、心跳 30 s 一次、退出时一条。
+    # 记录本身失败不影响服务（ops/watchdog.py 里所有异常都吞掉），所以放在 bind 之后、
+    # serve_forever 之前——端口都占上了，说明这次启动是真成立的。
+    wd = watchdog.install(cfg, dirs, version=str(cfg["app"].get("version") or ""))
+
     print(f"PigHoush Farm {cfg['app']['version']} · http://127.0.0.1:{port}")
     print(f"数据根 {cfg['data_root']}")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         print("\n已退出")
+        wd.bye("Ctrl+C")
+    except SystemExit:
+        wd.bye("信号退出")
+        raise
+    except BaseException as exc:  # noqa: BLE001 — 崩了也要留一条，否则又是一个「凭空消失」
+        wd.bye(f"异常 {type(exc).__name__}: {str(exc)[:160]}")
+        raise
+    else:
+        wd.bye("serve_forever 返回")
+    finally:
+        try:
+            srv.server_close()
+        except Exception:  # noqa: BLE001
+            pass
     return 0
 
 

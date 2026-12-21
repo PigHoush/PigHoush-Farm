@@ -122,6 +122,21 @@ if ($gitExe) {
     Write-Output '没找到 git。ComfyUI-Manager 会起不来（面板打不开、节点装不上）；装 Git for Windows 后重跑本脚本即可，其余功能不受影响。'
 }
 
+# 从「被 Windows 作业对象包裹的宿主」里起 Farm，宿主一退出，Farm 会被一起 TerminateProcess：
+# 不走 atexit、不写日志，事后只能看到「服务凭空没了」。资源管理器双击 bat 通常不在作业里，
+# 而 agent / CI / 部分启动器的 shell 常常在。这里先问一句：问出来才提示，问不出来就当没事。
+$inJob = ''
+try {
+    # 判定逻辑只有一处：ops\watchdog.py --injob（内联 ctypes 版曾因 argtypes 未设而 OverflowError）
+    $probeArgs = @($extra) + @((Join-Path $root 'app\ops\watchdog.py'), '--injob')
+    $probe = "$(& $py @probeArgs 2>$null)".Trim()
+    if ($probe -eq 'Y' -or $probe -eq 'N') { $inJob = $probe }
+} catch { }
+if ($inJob -eq 'Y') {
+    Write-Output '提示：当前 shell 在 Windows 作业对象里，从这里起的 Farm 可能在宿主退出时被一起结束。'
+    Write-Output '      要长期挂着跑，请双击 启动Farm.bat，或在任务计划里建一条（登录与否都运行）。'
+}
+
 $port = [int]$cfg.app.port
 $url = "http://127.0.0.1:$port"
 $probe = $null
