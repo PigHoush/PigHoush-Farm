@@ -138,6 +138,17 @@ def _env_for_uv(cfg: dict, staging: Path, default_index: str) -> dict:
     env.pop("UV_EXTRA_INDEX_URL", None)
     # 引擎目录内的 python 安装位：只在 build 时短暂使用，最终会被搬进引擎
     env["UV_PYTHON_INSTALL_DIR"] = str(staging / "_py")
+    # 代理：config.net.proxy 是「本工具自己的请求」的唯一开关，git（comfyver / packpin）、
+    # urllib（fetch / repo / dlq / wfpacks）都显式读它，只有 uv 这条路原来漏了 ——
+    # 结果是填了代理也白填：git 能拉、模型能下，偏偏装 torch 的 3 GB 轮子不按这个设置走，
+    # 而是继承 Farm 进程启动时的系统环境。新机第一关（建一台引擎）就卡在这。
+    # 留空时不注入任何东西，现在能直连的机器行为一字不变。
+    px = str((cfg.get("net") or {}).get("proxy") or "").strip()
+    if px:
+        for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+            env[k] = px
+        # 本地服务不该被代理：本机踩过「设了 HTTP_PROXY 之后请求 127.0.0.1 被拦成 502」。
+        env["NO_PROXY"] = env["no_proxy"] = "127.0.0.1,localhost,::1"
     return env
 
 
