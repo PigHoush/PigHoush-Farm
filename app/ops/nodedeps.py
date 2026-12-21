@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from datetime import datetime
 from pathlib import Path
 
@@ -208,11 +209,15 @@ def install(cfg: dict, dirs: dict, name: str, node: str, specs: list[str] | None
         n_cons = _write_constraints(eng_py, constraints)
     except SystemExit:
         n_cons = 0
+    before = _deps_dists(deps) if deps.is_dir() else {}
     ok, bad, escaped = _uv_install(uv, eng_py, deps, todo, log_file, env, constraints)
     if ok:
         # 钉版本回压：requirements 里常见 `foo==1.2`，而解析依赖时可能被升到 1.3
         _overlay._pin_pass(uv, eng_py, deps, ok, log_file, env)
     killed = _overlay._shield_clean(deps)
+    # 装之前记一份包清单，装完再看一眼差在哪。装坏了要能回到操作前，但 deps 动辄
+    # 几个 GB，拷目录比装还慢，所以只记「名字 + 版本」，回滚时按清单删新增的那些。
+    rb = _write_rollback(pdir, name, node, before, _deps_dists(deps) if deps.is_dir() else {})
 
     installed = _versions(deps, [s for s in ok])
     smoke = _import_smoke(eng_py, deps, installed)
@@ -233,6 +238,7 @@ def install(cfg: dict, dirs: dict, name: str, node: str, specs: list[str] | None
         "skipped": skipped,
         "smoke": smoke,
         "shadow": shadow,
+        "rollback": rb,
     }
     _merge_manifest(deps, name, node, rec)
     _paths.log(
@@ -498,3 +504,137 @@ def missing(dirs: dict, name: str, max_nodes: int = 200) -> dict:
         "fix": "在对应节点的卡上点「装依赖」，只写进本环境 deps，不动引擎。"
                "这类包多为节点用 try/except 兜住的可选功能：缺了不影响启动，只是那部分功能不可用",
     }
+
+
+def _write_rollback(pdir: Path, name: str, node: str, before: dict, after: dict) -> dict:
+    """把这次装依赖的「前后差」落到 state/deps-rollback.json。
+
+    只保留最近一次：回滚永远只回「上一步」。攒一串历史没人能正确理解——
+    用户说的是「刚才那下别生效」，不是「回到三天前」。
+    """
+    added = {k: v for k, v in after.items() if k not in before}
+    changed = {k: [before[k], after[k]] for k in after if k in before and before[k] != after[k]}
+    gone = sorted(k for k in before if k not in after)
+    doc = {
+        "profile": name,
+        "node": node,
+        "at": datetime.now().isoformat(timespec="seconds"),
+        "before_count": len(before),
+        "after_count": len(after),
+        "added": added,
+        "changed": changed,
+        "gone": gone,
+        "how": "回滚只删 added 里的包；changed 的旧版本文件已被覆盖，没做目录快照就还原不了",
+    }
+    f = pdir / "state" / "deps-rollback.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {"added": len(added), "changed": len(changed), "gone": len(gone), "file": str(f)}
+
+
+def _dist_dir(deps: Path, pkg: str) -> Path | None:
+    """按归一化包名（lower + `_`→`-`）找到 deps 里那个 dist-info。"""
+    for d in deps.glob("*.dist-info"):
+        stem = d.name[: -len(".dist-info")]
+        head = stem.rsplit("-", 1)[0] if "-" in stem else stem
+        if head.lower().replace("_", "-") == pkg:
+            return d
+    return None
+
+
+def _top_levels(dist_dir: Path) -> list[str]:
+    """一个 dist-info 占用的顶层名字（目录或单个模块文件）。
+
+    优先 top_level.txt；没有就退回 RECORD 的第一段。两条路都拿不到就返回空——
+    **不猜**。猜错一个名字，回滚就会删掉别人的包。
+    """
+    tl = dist_dir / "top_level.txt"
+    if tl.is_file():
+        raw = [x.strip() for x in tl.read_text(encoding="utf-8", errors="replace").splitlines() if x.strip()]
+        return [x for x in raw if "/" not in x and "\\" not in x and "." not in x]
+    rec = dist_dir / "RECORD"
+    if not rec.is_file():
+        return []
+    out: set[str] = set()
+    for line in rec.read_text(encoding="utf-8", errors="replace").splitlines():
+        p = line.split(",", 1)[0].strip().replace("\\", "/")
+        if not p or p.startswith(".."):
+            continue
+        first = p.split("/", 1)[0]
+        if not first or first.endswith((".dist-info", ".data", ".pth", ".egg-info")):
+            continue
+        # bin / Scripts 是脚本目录，不是 Python 包：多个包都往同一个目录里扔 exe，
+        # 回滚删掉就是把别人的命令行工具删了（实测 numpy 与 gguf 都声明了 bin）。
+        if first.lower() in {"bin", "scripts"}:
+            continue
+        out.add(first)
+    return sorted(out)
+
+
+def rollback(cfg: dict, dirs: dict, name: str, dry_run: bool = False) -> dict:
+    """回到上一次「装依赖」之前：删掉那一次新增的包。
+
+    能力边界要说清楚，别让人以为是还原点：
+      - 只删 **added**（那次新装的）。版本被顶掉的包（changed）还原不了——旧版本的
+        文件已经被 uv 覆盖掉了，光凭名字和版本号找不回来；
+      - 要真正的字节级还原，得在装之前对 deps 做目录快照，那是几 GB 的拷贝，
+        比装一次还慢，而且写盘高峰期会把环境拖成半残。不做。
+
+    删的时候要先让开「共用顶层目录」：google / backports 这类 namespace 是多个包
+    往同一个目录里放东西，只看一个包的 top_level.txt 就删会把别人带走。
+    """
+    pdir = dirs["profiles"] / name
+    deps = pdir / "deps"
+    f = pdir / "state" / "deps-rollback.json"
+    if not f.is_file():
+        raise SystemExit("没有可回滚的记录：装过一次依赖才会有 state/deps-rollback.json")
+    pid = env_running(dirs, name)
+    if pid:
+        raise SystemExit(f"环境正在运行（pid {pid}），先停再回滚：删到一半被读到就是半残状态")
+    try:
+        doc = json.loads(f.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as exc:
+        raise SystemExit(f"回滚记录读不出来（{exc}）：删掉 state/deps-rollback.json 重装一次即可") from exc
+
+    added: dict = doc.get("added") or {}
+    changed: dict = doc.get("changed") or {}
+    if not added:
+        return {"ok": True, "node": doc.get("node", ""), "dry_run": dry_run,
+                "removed": [], "kept": [], "changed": changed,
+                "msg": "上次操作没有新增包，本来就在操作前"}
+
+    others: set[str] = set()
+    for d in deps.glob("*.dist-info"):
+        stem = d.name[: -len(".dist-info")]
+        pkg = (stem.rsplit("-", 1)[0] if "-" in stem else stem).replace("_", "-").lower()
+        if pkg in added:
+            continue
+        others |= set(_top_levels(d))
+
+    removed: list[str] = []
+    kept: list[str] = []
+    for pkg in sorted(added):
+        dd = _dist_dir(deps, pkg)
+        if dd is None:
+            kept.append(f"{pkg}（dist-info 已不在，跳过）")
+            continue
+        for top in _top_levels(dd):
+            if top in others:
+                kept.append(f"{top} ← {pkg}（还有别的包在用这个目录，保留）")
+                continue
+            p = deps / top
+            if dry_run:
+                continue
+            if p.is_dir():
+                shutil.rmtree(p, ignore_errors=True)
+            elif p.exists():
+                p.unlink()
+        if not dry_run:
+            shutil.rmtree(dd, ignore_errors=True)
+        removed.append(pkg)
+
+    if not dry_run:
+        f.unlink(missing_ok=True)
+        _paths.log(cfg, f"nodedeps rollback {name} <- {doc.get('node', '')}: removed={len(removed)} kept={len(kept)}")
+    return {"ok": True, "node": doc.get("node", ""), "dry_run": dry_run,
+            "removed": removed, "kept": kept, "changed": changed}

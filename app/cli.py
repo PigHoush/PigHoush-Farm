@@ -18,7 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ops import assets, engine, launch, linkpool, materialize, overlay, paths, profile, relink, scan  # noqa: E402
+from ops import assets, engine, launch, linkpool, materialize, nodedeps, overlay, paths, profile, relink, scan  # noqa: E402
 
 
 def cmd_relink(_args: argparse.Namespace) -> int:
@@ -104,6 +104,27 @@ def cmd_stop(args: argparse.Namespace) -> int:
 def cmd_status(args: argparse.Namespace) -> int:
     cfg = paths.load_config()
     return launch.status(cfg, paths.ensure_dirs(cfg), args.name)
+
+
+def cmd_nodedeps_rollback(args: argparse.Namespace) -> int:
+    """回到上一次装依赖之前。只删那次新增的包，被顶过版本的还原不了。"""
+    cfg = paths.load_config()
+    dry = getattr(args, "dry_run", False)
+    res = nodedeps.rollback(cfg, paths.ensure_dirs(cfg), args.name, dry_run=dry)
+    head = f"{'将删' if dry else '已删'} {len(res['removed'])} 个包（节点：{res['node'] or '未知'}）"
+    if res.get("msg"):
+        print(res["msg"])
+    else:
+        print(head)
+    for p in res["removed"]:
+        print(f"  - {p}")
+    for k in res["kept"]:
+        print(f"  保留 {k}")
+    if res["changed"]:
+        print("  被顶过版本（还原不了，需要的话按原版本重装）：")
+        for k, v in res["changed"].items():
+            print(f"    {k}: {v[0]} -> {v[1]}")
+    return 0
 
 
 def cmd_dedupe(args: argparse.Namespace) -> int:
@@ -379,6 +400,11 @@ def main() -> int:
     p6 = sub.add_parser("status", help="进程与端口状态")
     p6.add_argument("--name", required=True)
     p6.set_defaults(func=cmd_status)
+
+    p6b = sub.add_parser("nodedeps-rollback", help="回到上一次装依赖之前（只删那次新增的包）")
+    p6b.add_argument("--name", required=True)
+    p6b.add_argument("--dry-run", action="store_true", help="只列会删什么，不动文件")
+    p6b.set_defaults(func=cmd_nodedeps_rollback)
 
     p7 = sub.add_parser("dedupe", help="侦察模型库内同内容多路径（只读，不动文件）")
     p7.add_argument("--name", help="按已生成的清单取来源包")
