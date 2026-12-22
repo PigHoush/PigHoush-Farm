@@ -15,7 +15,7 @@
     "name": "PigHoush Farm",
     "name_zh": "农场",
     "subtitle": "ComfyUI 多环境农场",
-    "version": "0.11.57",
+    "version": "0.11.58",
     "port": 8819,
     "host": "127.0.0.1",
     "open_browser": true

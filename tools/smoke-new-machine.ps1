@@ -170,10 +170,15 @@ $need = [ordered]@{
     'newWfPullSource' = '就地拉源码的处理函数'
     'noSnap'          = '快照为空的判断'
     'noEng'           = '引擎为空的判断'
+    # 下面三个是脚本自己调用的入口：它们改名时浏览器断言会静默失败（只记一句跳过），
+    # 那样这一步就退化成「什么都不验也全过」，必须在静态层抓住。
+    'newWfUse'        = '灌工作流进 ⓪ 屏的入口（脚本要用）'
+    'newWfBuildForm'  = '渲染建环境表单的入口（脚本要用）'
+    'newWfBuildOpen'  = '建环境表单的展开标志（脚本要用）'
 }
 $miss = @($need.Keys | Where-Object { $html -notmatch [regex]::Escape($_) })
 if ($miss.Count -eq 0) {
-    Pass '前端源码含零资产引导的五个符号'
+    Pass "前端源码含零资产引导的 $($need.Count) 个符号（含脚本依赖的三个入口）"
 } else {
     Fail ('前端缺符号：' + (($miss | ForEach-Object { $need[$_] }) -join '；'))
 }

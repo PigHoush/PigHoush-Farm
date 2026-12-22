@@ -201,7 +201,11 @@ def install(cfg: dict, dirs: dict, name: str) -> dict:
 
     eng_py = _nodedeps.engine_python(dirs, name)
     uv = _engine.uv_bin(cfg)  # 抛 SystemExit 是可接受的：调用方在后台线程里 catch
-    env = _engine._env_for_uv(cfg, deps, _engine.pypi_index(cfg))
+    # 索引从 paths 取，别走 `_engine.pypi_index`：engine 里那个是 `build()` 内的局部 import，
+    # 模块级没有这个名字，写在这里就是 AttributeError（补基础依赖会直接炸）。
+    from . import paths as _paths
+
+    env = _engine._env_for_uv(cfg, deps, _paths.pypi_index(cfg))
 
     constraints = state / "engine-constraints.txt"
     try:
