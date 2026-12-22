@@ -275,6 +275,9 @@ python app\cli.py relink      # 整包迁移至其他磁盘/机器后重挂 junc
 **支持 macOS / Linux 吗？**
 不支持。依赖 Windows 的 junction、盘符与 pwsh，这三样在别的系统上都没有对应物。
 
+**1.0.0 里点预检，报「ComfyUI 源码：不是 git 仓库，无法按 commit 还原」？**
+这是 1.0.0 的误判，1.0.1 已修。`sources\wt\<commit12>` 这类快照本来就不带 `.git`，但目录名本身就是 commit——现在按目录名推定，界面上如实标「推定」，不冒充真 commit。升级后重新扫一次清单即可；那个环境从始至终都是能正常启动的，红字只是误报。
+
 ---
 
 ## 版本要点
