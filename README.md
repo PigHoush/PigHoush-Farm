@@ -3,7 +3,7 @@
 **ComfyUI 多环境农场** —— 每个环境对应一份清单，目录由管理器依据清单物化。多环境并行互不冲突：引擎、源码、节点包各存一份共用，模型仅记录路径、不做复制。
 
 <p>
-  <img alt="version" src="https://img.shields.io/badge/version-0.11.59-blue">
+  <img alt="version" src="https://img.shields.io/badge/version-0.11.60-blue">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-lightgrey">
   <img alt="python" src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white">
   <img alt="deps" src="https://img.shields.io/badge/dependencies-0-brightgreen">
@@ -206,6 +206,7 @@ python app\cli.py relink      # 整包迁移至其他磁盘/机器后重挂 junc
 
 | 版本 | 要点 |
 |---|---|
+| v0.11.60 | 把「Farm 老是自己关掉」这件事从根上修了。日志里每一代 `serve` 的父进程都是 agent 的 `pwsh`，宿主一退出它就消失，间隔 3–30 分钟，留一串「上次没有退出来」。原来的 `start-farm.ps1` 用 `Start-Process` 起，子进程还挂在调用方的进程树上；检测到再危险也只是提示一句「请双击 bat」。现在统一走 `Win32_Process.Create`（由系统服务派生，不挂在当前 shell 的进程树上），环境变量（`PATH`、`GIT_PYTHON_GIT_EXECUTABLE`）通过一份 `cache\_spawn-farm.cmd` 带过去；WMI 起不来时退回 `Start-Process`。原来那个 `watchdog.py --injob` 判据不再参与决策——它只看 `IsProcessInJob`，而用受限令牌 + 主动杀进程树的沙箱里进程根本不在 job 里，永远报 `N`，但服务照样死（实测日志每代都写「作业=N」，然后每 3–30 分钟消失一次）。踩坑记录：函数参数别叫 `$Args`，那是 PowerShell 自动变量，即使写进 `param` 也会被覆盖成空数组，拼出的命令行会丢掉脚本路径，`python.exe` 无参数启动挂在交互式解释器里 |
 | v0.11.59 | 全量验收真跑通了，顺带修掉验收脚本里三处会「自己骗自己」的地方。第一次 `-Full` 卡在建环境 400，`/api/job` 里那句真话被 `Invoke-RestMethod` 丢了，只剩「Bad Request」——补 `Err-Text`，7 处 catch 现在都带服务端 msg。查下去发现三处：① create 的 `source` 要快照**目录绝对路径**（后端 `Path(source)` 直接用），脚本传的是目录名，所以 create 后台线程直接失败；而返回的 `{"ok":true}` 是排队成功，不是建成功。② create 是后台线程，脚本没等 job done 就调 materialize，拿到的「环境不存在」是假错误，把真正的「源码路径不对」盖掉了——现在先等 create job，失败就停。③ 判断物化完成用的是 `$mj.done`，但 `/api/job` 根本没有 `done` 字段，物化成功也会被判失败——改看 `status -eq 'done'`。另外：`-Full` 时缺 uv 会自己走 `POST /api/uvboot` 补（新 clone 的仓里不带 uv.exe），uv 没补上就跳过建引擎不再白等；有失败时临时目录保留供排查（含 `logs\farm.log`），不再连现场一起删。终验 11 步全过：clone 2.6 MB、快照 3 秒、uv 15 MB、引擎 2.85 GB（torch 2.13.0+cu130 / CUDA 13.0）、物化装 75 个依赖、预检 12/15 block 0 |
 | v0.11.58 | 一次纯静态排查，修掉两个「平时跑不到、一跑到就是崩溃」的缺陷。① `app/ops/basedeps.py` 在 v0.11.56 里改用了 `_engine.pypi_index(cfg)`，但 `engine` 模块没导出这个名字（`from .paths import expand` 落在函数体内），装基础依赖时会直接 AttributeError——改走 `paths.pypi_index`。② `app/serve.py` 的 `/api/packupd` 在 `except (subprocess.TimeoutExpired, OSError)` 里用了没导入的 `subprocess`，上游一超时，异常处理自己再抛 NameError——补 `import subprocess`。另把 smoke 脚本的静态契约从 5 个符号扩到 8 个：`newWfUse` / `newWfBuildForm` / `newWfBuildOpen` 是脚本自己调用的入口，前端一改名断言就只记「跳过」，那一步会退化成「什么都不验也全过」 |
 | v0.11.57 | 两处「验不到 / 说不清」补上。① `tools/smoke-new-machine.ps1` 原来只打 API，所以 v0.11.55 那个界面死结它照过——现在加一步「界面路径验收」：在页面里把 `/api/comfyver`、`/api/engines` 的响应改成空（任意机器都能复现零资产那一屏），断言两个出口按钮出现、「开始建」被禁用；优先做不依赖浏览器的静态契约，本机有 Edge + node 才做真渲染断言，缺了只记一笔不判失败。② uv 自举失败不再只回一句「下载失败」：按原因分开说——版本号写错（404）让人去改 `net.uv_version`、连接失败让人配 `net.proxy`、解压坏让人手动下、文件在但跑不起来提示是安全软件拦截，每种都附一条「手动放 uv.exe 到 `tools\bin\`」的兜底 |

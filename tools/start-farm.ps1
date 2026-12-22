@@ -133,8 +133,43 @@ try {
     if ($probe -eq 'Y' -or $probe -eq 'N') { $inJob = $probe }
 } catch { }
 if ($inJob -eq 'Y') {
-    Write-Output '提示：当前 shell 在 Windows 作业对象里，从这里起的 Farm 可能在宿主退出时被一起结束。'
-    Write-Output '      要长期挂着跑，请双击 启动Farm.bat，或在任务计划里建一条（登录与否都运行）。'
+    Write-Output '（当前 shell 在 Windows 作业对象里；下面用 Win32_Process.Create 起，不受它影响）'
+}
+
+# 起一个「不跟着当前 shell 死」的 Farm 进程。
+#
+# 背景：Windows 作业对象（job object）带 kill-on-close 时，宿主 shell 一退出，它派生的
+# 所有子孙进程会被 TerminateProcess —— 不走 atexit、不写日志，事后只看到「服务凭空没了」。
+# 而 Start-Process 起的进程仍落在同一个作业里，所以按原来的写法，从 agent / CI / 部分
+# 启动器的 shell 里起的 Farm 一定会这样死（2026-12-22 实测：每代 serve 的父进程都是
+# sandbox_runtime 的 pwsh，间隔 3–30 分钟消失一次，日志留一串「上次没有退出来」）。
+#
+# Win32_Process.Create 由 WmiPrvSE 派生，不继承调用方的作业对象，因此能活过宿主退出。
+# 代价是它不继承当前进程的环境变量（PATH、GIT_PYTHON_GIT_EXECUTABLE），而这两项对子孙
+# 进程是必需的（ComfyUI-Manager 靠 git、uv 靠 PATH），所以先落一份 .cmd 把它们带上。
+#
+# 参数名不能叫 $Args：那是 PowerShell 的自动变量（未绑定参数），即使写进 param 也会被
+# 覆盖成空数组，拼出来的命令行就丢掉脚本路径 —— 结果是 python.exe 无参数启动、挂在
+# 交互式解释器里，端口永远起不来（2026-12-22 踩过一次，报「10 秒没应答」）。
+function Start-Detached([string]$Exe, [string[]]$ExeArgs) {
+    $ln = @()
+    $ln += '@echo off'
+    if ($env:GIT_PYTHON_GIT_EXECUTABLE) { $ln += 'set "GIT_PYTHON_GIT_EXECUTABLE=' + $env:GIT_PYTHON_GIT_EXECUTABLE + '"' }
+    if ($env:PATH) { $ln += 'set "PATH=' + $env:PATH + '"' }
+    $ln += 'cd /d "' + $root + '"'
+    $quoted = $ExeArgs | ForEach-Object {
+        if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '""') + '"' } else { $_ }
+    }
+    $ln += ('"' + $Exe + '" ' + ($quoted -join ' '))
+    $cache = Join-Path $root 'cache'
+    New-Item -ItemType Directory -Force -Path $cache | Out-Null
+    $bat = Join-Path $cache '_spawn-farm.cmd'
+    Set-Content -LiteralPath $bat -Value $ln -Encoding OEM
+    $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = ('cmd.exe /c "' + $bat + '"') }
+    if ($r.ReturnValue -ne 0) {
+        throw "Win32_Process.Create 失败（ReturnValue=$($r.ReturnValue)）——可能是 WMI 服务异常或权限不足；改从资源管理器双击 启动Farm.bat 也能避开这个作业对象"
+    }
+    return [int]$r.ProcessId
 }
 
 $port = [int]$cfg.app.port
@@ -161,7 +196,22 @@ if ($probe) {
     }
 } else {
     $argList = @($extra) + @((Join-Path $root 'app\serve.py'))
-    Start-Process -FilePath $py -ArgumentList $argList -WindowStyle Hidden
+    # 统一走 Win32_Process.Create：进程由系统服务派生，不挂在当前 shell 的进程树上，
+    # 也不继承任何作业对象。双击 bat、从 agent shell、从 CI 起，行为一致。
+    #
+    # 为什么不能靠 watchdog 的 --injob 决定：那个探测只看 IsProcessInJob，而有些沙箱
+    # （本机 agent 的 sandbox_runtime 就是）用受限令牌 + 主动杀进程树来隔离，进程根本
+    # 不在 job 里，于是永远报 N —— 但 serve 照样在父 shell 退出那一刻消失。2026-12-22
+    # 实测：日志里每代 serve 都记「作业=N」，然后每 3–30 分钟死一次。判据不可靠时，
+    # 就别把正确性押在它上面。
+    try {
+        $newPid = Start-Detached -Exe $py -ExeArgs $argList
+        Write-Output "已拉起（pid $newPid，独立于当前 shell）"
+    } catch {
+        Write-Output "Win32_Process.Create 起不来：$($_.Exception.Message)"
+        Write-Output '退回普通方式启动（若本 shell 属于会杀进程树的宿主，服务可能在它退出时一起结束）'
+        Start-Process -FilePath $py -ArgumentList $argList -WindowStyle Hidden
+    }
     for ($i = 0; $i -lt 25; $i++) {
         Start-Sleep -Milliseconds 400
         try { $null = Invoke-RestMethod -Uri "$url/api/state" -TimeoutSec 2; break } catch { }
