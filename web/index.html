@@ -145,6 +145,7 @@
       <div id="newWfOut" style="display:none;margin-top:10px">
         <div class="summary" id="newWfSum" style="margin:0 0 8px"></div>
         <div id="newWfCmp"></div>
+        <div id="newWfBuild"></div>
         <div id="newWfList"></div>
       </div>
     </div>
@@ -469,6 +470,7 @@ document.getElementById('themeBtn').onclick = e => {
 
 let state = null;
 let selected = null;
+let selectedByUser = false;   // 只有用户自己点过侧栏，才算「他关心的那个环境」；否则参照默认取节点最全的
 
 const fmtGB = n => (n >= 1 ? n.toFixed(1) + ' GB' : Math.round(n * 1024) + ' MB');
 
@@ -493,7 +495,7 @@ function render() {
          <span class="port">${e.port || '—'}</span>
        </div>`).join('');
     list.querySelectorAll('.pf').forEach(el => {
-      el.onclick = () => { selected = el.dataset.name; render(); };
+      el.onclick = () => { selected = el.dataset.name; selectedByUser = true; render(); };
     });
   }
 
@@ -1070,7 +1072,7 @@ function wfRender(d) {
   const pkgHtml = pkgs.length ? `<div class="summary" style="margin:8px 0 4px">缺失的按工作流里记的包线索分组（点下面按钮：先预演，再装）</div>`
     + pkgs.map(([k, v]) => `<div class="pf-row warn"><span class="mk">!</span><span class="dt mono">${esc(k)}</span><span class="it" style="text-align:right">${v.length} 个节点</span></div>`).join('')
     : '';
-  const unkHtml = unknown.length ? `<div class="pf-row warn"><span class="mk">?</span><span class="dt mono">${unknown.map(esc).join('、')}</span><span class="it" style="text-align:right">无包线索</span></div>` : '';
+  const unkHtml = unknown.length ? `<div class="pf-row warn"><span class="mk">?</span><span class="dt mono">${unknown.map(esc).join('、')}</span><span class="it" style="text-align:right">工作流里没写来源</span></div>` : '';
   const rows = d.rows.map(r => {
     const tag = r.found === 'core' ? '<span class="bdg pk">核心</span>'
       : r.found ? `<span class="bdg">${esc(r.found)}</span>`
@@ -2601,6 +2603,9 @@ document.getElementById('btnNew').onclick = () => {
 const newWfBox = document.getElementById('newWfDrop');
 const newWfInput = document.getElementById('newWfFile');
 let newWfName = '';
+let newWfPayload = null;      // {doc} 或 {path}，建环境时原样交给后端
+let newWfBuildOpen = false;
+let newWfTimer = null;
 const MODEL_EXT = /\.(safetensors|ckpt|pt|pth|bin|gguf|sft|onnx)$/i;
 
 function newWfMsg(t, tone) {
@@ -2617,11 +2622,16 @@ async function newWfFillRefs() {
     const raw = d.envs || [];
     // /api/state 的 envs 是数组，每项带 name；兼容对象形态，免得结构一变就空下拉
     const envs = (Array.isArray(raw)
-      ? raw.map(e => (typeof e === 'string' ? e : (e && e.name) || ''))
-      : Object.keys(raw)).filter(Boolean);
+      ? raw.map(e => (typeof e === 'string' ? { name: e } : (e || {})))
+      : Object.keys(raw).map(n => ({ name: n }))).filter(e => e && e.name);
     sel.innerHTML = '<option value="">不比对（只看它要什么）</option>'
-      + envs.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
-    if (selected && envs.includes(selected)) sel.value = selected;
+      + envs.map(e => `<option value="${esc(e.name)}">${esc(e.name)}</option>`).join('');
+    // 默认参照选「节点包最多」的那个：缺得最少，第一屏给的结论才有参考价值；
+    // 用户自己点过侧栏，就以他选的那个为准
+    const best = envs.slice().sort((a, b) =>
+      ((b.nodes_shared || 0) + (b.nodes_private || 0)) - ((a.nodes_shared || 0) + (a.nodes_private || 0)))[0];
+    const prefer = (selectedByUser && envs.some(e => e.name === selected)) ? selected : ((best && best.name) || '');
+    if (prefer) sel.value = prefer;
     sel.dataset.filled = '1';
   } catch (e) { /* 状态没拿到就不比对，不影响前端解析 */ }
 }
@@ -2679,7 +2689,12 @@ function newWfShow(st) {
 }
 
 function newWfClear() {
+  clearInterval(newWfTimer);
+  newWfTimer = null;
+  newWfBuildOpen = false;
+  newWfPayload = null;
   document.getElementById('newWfCmp').innerHTML = '';
+  document.getElementById('newWfBuild').innerHTML = '';
   document.getElementById('newWfOut').style.display = 'none';
 }
 
@@ -2700,14 +2715,14 @@ async function newWfCompare(payload, ref) {
       ? `「${esc(ref)}」里缺 <b>${miss}</b> 个节点（${d.total_types} 种里已有 ${d.ok} 种）`
       : `「${esc(ref)}」全都有，这份工作流直接能开`;
     const pkgHtml = pkgs.length
-      ? `<div class="summary" style="margin:8px 0 4px">缺的按工作流里记的来源包分组。要装的话，去下面环境卡片的「工作流体检」，这里只报不改</div>`
+      ? `<div class="summary" style="margin:8px 0 4px">缺的按工作流里记的来源包分组。真建环境时这些包会自动装，这里只报不改</div>`
         + pkgs.map(([k, v]) => `<div class="pf-row block"><span class="mk">✕</span>`
           + `<span class="dt mono">${esc(k)}</span>`
           + `<span class="it" style="text-align:right;flex:0 0 280px">${esc((v || []).join('、'))}</span></div>`).join('')
       : '';
     const unkHtml = unknown.length
       ? `<div class="pf-row warn"><span class="mk">?</span><span class="dt mono">${esc(unknown.join('、'))}</span>`
-        + `<span class="it" style="text-align:right;flex:0 0 280px">无包线索，装不了也搜不到</span></div>`
+        + `<span class="it" style="text-align:right;flex:0 0 280px">工作流里没写来源包；建环境时会按社区映射表自动猜</span></div>`
       : '';
     cmp.innerHTML = `<div class="summary" style="margin:0 0 8px">${head}</div>${pkgHtml}${unkHtml}`
       + '<div class="summary" style="margin:6px 0 10px">以上为只读结论：没有启动 ComfyUI，也没有改动任何环境</div>';
@@ -2724,9 +2739,130 @@ function newWfUse(doc, label) {
   const st = newWfStat(doc);
   if (!st.nodes) { newWfMsg('这份 JSON 里没有 nodes：不像 ComfyUI 工作流，或者只是提示词文本', 'err'); return; }
   newWfShow(st);
+  newWfPayload = { doc };
+  newWfBuildBar();
   const ref = document.getElementById('newWfRef').value;
   if (ref) newWfCompare({ doc }, ref);
   else newWfMsg('已读出它的形状。想知道现有某个环境缺什么，选个参照环境再点「分析」。');
+}
+
+// ---- 用这份工作流建环境：建 → 物化 → 装缺的包 → 预检（后端串行跑，这里只跟进度） ----
+function newWfDefaultEnvName() {
+  const base = String(newWfName || '工作流').replace(/\.json$/i, '')
+    .replace(/模板|工作流/gi, '').trim() || '工作流';
+  return base.slice(0, 24).replace(/[\\/:*?"<>|]/g, '') + '-新';
+}
+
+function newWfBuildBar() {
+  const box = document.getElementById('newWfBuild');
+  if (!newWfPayload) { box.innerHTML = ''; return; }
+  if (newWfBuildOpen) return;
+  box.innerHTML = `<div class="toolbar" style="padding:8px 0 0">
+      <button class="btn primary" id="btnWfOpen">就用这份工作流建一个环境</button>
+      <span class="summary" style="margin:0">会真的落盘：建清单 → 物化 → 装缺的包 → 预检</span></div>`;
+  document.getElementById('btnWfOpen').onclick = () => { newWfBuildOpen = true; newWfBuildForm(); };
+}
+
+async function newWfBuildForm() {
+  const box = document.getElementById('newWfBuild');
+  box.innerHTML = '<div class="summary" style="margin:10px 0 0">正在读 ComfyUI 快照与引擎池…</div>';
+  let snaps = [], engs = [];
+  try {
+    const [cv, en] = await Promise.all([
+      (await fetch('/api/comfyver', { cache: 'no-store' })).json(),
+      (await fetch('/api/engines', { cache: 'no-store' })).json(),
+    ]);
+    snaps = cv.local || [];
+    engs = en.items || [];
+  } catch (e) {
+    box.innerHTML = `<div class="summary" style="margin:10px 0 0;color:#e5655f">读快照/引擎失败：${esc(e.message)}</div>`;
+    return;
+  }
+  const snapOpts = snaps.map(s => {
+    const who = (s.envs || []).length ? ` · 已被 ${esc(s.envs.join('、'))} 使用` : ' · 没有环境在用';
+    return `<option value="${esc(s.path)}">${esc(String(s.commit || '').slice(0, 7))} · ComfyUI ${esc(s.version || '?')} · ${esc(String(s.mb || '?'))} MB${who}</option>`;
+  }).join('') || '<option value="">没有本地快照</option>';
+  const engOpts = engs.map(e =>
+    `<option value="${esc(e.id)}"${e.exe_ok ? '' : ' disabled'}>${esc(e.id)} · py${esc(e.python || '?')} · torch ${esc(e.torch || '?')}${e.exe_ok ? '' : '（无 python）'}</option>`
+  ).join('') || '<option value="">引擎池是空的</option>';
+  box.innerHTML = `<div style="margin-top:10px;border-top:1px solid var(--dy-hairline);padding-top:10px">
+      <div class="toolbar" style="padding:0 0 8px;gap:8px;flex-wrap:wrap">
+        <input id="newEnvName" class="inp" style="width:210px" value="${esc(newWfDefaultEnvName())}" placeholder="新环境名">
+        <select id="newEnvSrc" class="inp" style="width:390px">${snapOpts}</select>
+        <select id="newEnvEng" class="inp" style="width:330px">${engOpts}</select>
+        <button class="btn primary" id="btnWfStart">开始建</button>
+        <button class="btn" id="btnWfClose">收起</button>
+      </div>
+      <div class="summary" id="newWfBuildMsg" style="margin:0">快照是 ComfyUI 源码，环境从它长出来；引擎决定用哪套 python / torch。建完能直接启动，也可以先看预检。</div>
+      <div id="newWfSteps"></div>
+    </div>`;
+  document.getElementById('btnWfClose').onclick = () => { newWfBuildOpen = false; newWfBuildBar(); };
+  document.getElementById('btnWfStart').onclick = newWfStart;
+}
+
+function newWfStepsHtml(d) {
+  const mk = s => s === 'done' ? '✓' : (s === 'error' ? '✕' : (s === 'running' ? '…' : '·'));
+  const cl = s => s === 'done' ? 'ok' : (s === 'error' ? 'block' : (s === 'running' ? 'warn' : ''));
+  const rows = (d.steps || []).map(s => `<div class="pf-row ${cl(s.status)}">
+      <span class="mk">${mk(s.status)}</span>
+      <span class="dt">${esc(s.label)}</span>
+      <span class="it" style="text-align:right;flex:0 0 420px">${esc(s.msg || '')}</span></div>`).join('');
+  const job = d.job || {};
+  const live = (d.status === 'running' && job.status === 'running')
+    ? `<div class="summary" style="margin:6px 0 0">正在进行：${esc(job.kind || '')}`
+      + `${job.step ? ' · ' + esc(job.step) : ''}${job.current ? ' · ' + esc(job.current) : ''}</div>`
+    : '';
+  return rows + live;
+}
+
+async function newWfStart() {
+  const nameEl = document.getElementById('newEnvName');
+  const srcEl = document.getElementById('newEnvSrc');
+  const engEl = document.getElementById('newEnvEng');
+  const msg = document.getElementById('newWfBuildMsg');
+  const btn = document.getElementById('btnWfStart');
+  const name = (nameEl.value || '').trim();
+  if (!name) { msg.textContent = '先给个环境名'; nameEl.focus(); return; }
+  if (!srcEl.value) { msg.textContent = '没有可用的 ComfyUI 快照，先去「换版本」拉一版'; return; }
+  if (!engEl.value) { msg.textContent = '没有可用的引擎，先去「新建引擎」'; return; }
+  btn.disabled = true;
+  msg.textContent = '已提交，正在建 …';
+  try {
+    const r = await fetch('/api/wfnew?name=' + encodeURIComponent(name), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(Object.assign({}, newWfPayload, { source: srcEl.value, engine: engEl.value })),
+    });
+    const d = await r.json();
+    if (!d.ok) { msg.textContent = d.msg || '没建成'; btn.disabled = false; return; }
+    msg.textContent = '正在建：这一步会真拷目录，几分钟到十几分钟，可以离开这一屏';
+    clearInterval(newWfTimer);
+    newWfTimer = setInterval(() => newWfPoll(name), 1500);
+    newWfPoll(name);
+  } catch (e) {
+    msg.textContent = '请求失败：' + e.message;
+    btn.disabled = false;
+  }
+}
+
+async function newWfPoll(name) {
+  const box = document.getElementById('newWfSteps');
+  const msg = document.getElementById('newWfBuildMsg');
+  try {
+    const r = await fetch('/api/wfnew?name=' + encodeURIComponent(name), { cache: 'no-store' });
+    const d = await r.json();
+    if (!d.ok) return;    // 刚提交、文件还没落地：等下一轮
+    box.innerHTML = newWfStepsHtml(d);
+    if (d.status === 'done' || d.status === 'error') {
+      clearInterval(newWfTimer);
+      newWfTimer = null;
+      if (msg) {
+        msg.textContent = d.status === 'done'
+          ? '建完了：左侧环境列表已刷新，点环境名就能启动'
+          : '停在上面标 ✕ 的那一步，原因写在行尾';
+      }
+      if (d.status === 'done') setTimeout(load, 600);
+    }
+  } catch (e) { /* 网络抖一下就等下一轮 */ }
 }
 
 function newWfReadFile(f) {
@@ -2773,6 +2909,8 @@ document.getElementById('newWfGo').onclick = async () => {
     newWfName = p.split(/[\\/]/).pop();
     newWfClear();
     newWfShow({ nodes: d.nodes, links: d.links, types: d.types, models: d.models || {} });
+    newWfPayload = { path: p };
+    newWfBuildBar();
     const ref = document.getElementById('newWfRef').value;
     if (ref) newWfCompare({ path: p }, ref);
     else newWfMsg('已读出它的形状。选个参照环境可看「现有哪个环境缺什么」。');

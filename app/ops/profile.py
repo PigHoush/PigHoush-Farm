@@ -89,6 +89,17 @@ def preflight(scan: dict, cfg: dict) -> list[dict]:
         )
         if comfy.get("dirty"):
             out.append({"level": "warn", "item": "ComfyUI 工作区", "detail": "有未提交改动，快照不可复现"})
+    elif comfy.get("pinned") and comfy.get("assumed"):
+        # 只有目录名可依（`sources\wt\<commit>` 那条约定）：不冒充真 commit，也不拦启动。
+        # 老快照没带 .farm-comfyver.json，除了目录名没有任何东西能二次核对，所以是 warn。
+        sha = str(comfy.get("head") or comfy.get("short") or "")
+        out.append(
+            {
+                "level": "warn",
+                "item": "ComfyUI 源码",
+                "detail": f"{sha[:12]}（按快照目录名推定：这份快照没有 .git，也没有 .farm-comfyver.json）",
+            }
+        )
     elif comfy.get("pinned"):
         # 快照（comfyver.snapshot 摊出来的）按设计不带 .git，版本在 .farm-comfyver.json。
         # 这不是「不可复现」，恰恰相反：sha 钉死了，裸镜像还在就能原样取回。

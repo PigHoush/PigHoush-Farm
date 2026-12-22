@@ -496,6 +496,158 @@ def run_materialize(cfg: dict, dirs: dict, name: str, package: str) -> None:
         _write_job(dirs, name, {"kind": "materialize", "status": "error", "msg": f"{type(exc).__name__}: {exc}"})
 
 
+def _wfnew_path(dirs: dict, name: str) -> Path:
+    return dirs["profiles"] / name / "state" / "wfnew.json"
+
+
+def _write_wfnew(dirs: dict, name: str, doc: dict) -> None:
+    p = _wfnew_path(dirs, name)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(p)
+
+
+def _read_wfnew(dirs: dict, name: str) -> dict:
+    p = _wfnew_path(dirs, name)
+    if not p.is_file():
+        return {}
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return {}
+
+
+def run_wfnew(cfg: dict, dirs: dict, name: str, source: str, engine: str, doc: dict | None) -> None:
+    """一条链把「一份工作流」变成「一个能跑的环境」。
+
+    create → 物化（内含补基础依赖与一次预检）→ 按工作流算缺包 → 装包 → 再预检。
+    每步都写进 `state/wfnew.json`，前端只读这一个文件就知道走到哪儿。
+    任一失败就停在那一步，后面的不做——半成品环境比明说失败更难收拾。
+    """
+    def stamp() -> str:
+        return datetime.now().isoformat(timespec="seconds")
+
+    st: dict = {"kind": "wfnew", "name": name, "status": "running", "step": "create",
+                "at": stamp(), "msg": "", "port": "", "steps": [], "preflight": None,
+                "missing": None, "install": None}
+
+    def save() -> None:
+        _write_wfnew(dirs, name, st)
+
+    def mark(key: str, label: str, status: str, msg: str = "") -> None:
+        st["step"] = key
+        for s in st["steps"]:
+            if s["key"] == key:
+                s.update(status=status, msg=msg)
+                break
+        else:
+            st["steps"].append({"key": key, "label": label, "status": status, "msg": msg})
+        save()
+
+    def stop_at(key: str, label: str, msg: str) -> None:
+        mark(key, label, "error", msg)
+        st["status"] = "error"
+        st["msg"] = msg
+        save()
+        paths.log(cfg, f"web wfnew {name}: 停在 {key}：{msg}")
+
+    # 1) 建：扫源码 → 清单 → 分配端口
+    mark("create", "扫描源码、生成清单", "running")
+    run_create(cfg, dirs, name, source, engine)
+    job = _read_job(dirs, name)
+    if job.get("status") != "done":
+        stop_at("create", "扫描源码、生成清单", str(job.get("msg") or "建环境失败"))
+        return
+    st["port"] = str(job.get("port") or "")
+    mark("create", "扫描源码、生成清单", "done", f"端口 {st['port']}")
+
+    # 2) 物化（run_materialize 内部会补基础依赖、再做一次预检）
+    mark("materialize", "物化 base、补基础依赖", "running")
+    run_materialize(cfg, dirs, name, source)
+    job = _read_job(dirs, name)
+    if job.get("status") != "done":
+        stop_at("materialize", "物化 base、补基础依赖", str(job.get("msg") or "物化失败"))
+        return
+    mark("materialize", "物化 base、补基础依赖", "done", str(job.get("deps") or ""))
+
+    # 3) 没给工作流就到这儿：环境本身已经能起，缺什么留给工作流体检
+    if not doc:
+        st["status"] = "done"
+        st["msg"] = "环境已建好（没带工作流，缺什么去工作流体检看）"
+        st["preflight"] = job.get("preflight")
+        save()
+        paths.log(cfg, f"web wfnew {name}: done(blank) port={st['port']}")
+        return
+
+    mark("analyze", "按工作流算缺包", "running")
+    try:
+        ana = workflow.analyze(dirs, name, doc)
+    except SystemExit as exc:
+        stop_at("analyze", "按工作流算缺包", str(exc))
+        return
+    keys = list((ana.get("missing_by_package") or {}).keys())
+    need = {k: list(v) for k, v in (ana.get("missing_by_package") or {}).items()}
+    unknown = ana.get("missing_unknown") or []
+    # 工作流没记 cnr_id/aux_id 的那批节点，靠社区映射表猜来源。
+    # 只认「唯一候选」：表会滞后，多候选时挑一个装进去等于把错包写进环境，让人自己点更稳。
+    guessed: dict[str, list[str]] = {}
+    if unknown:
+        try:
+            pl = wfpacks.plan(cfg, dirs, name, [], missing={}, unknown_nodes=unknown)
+        except Exception:  # noqa: BLE001 — 映射表拿不到就当猜不出来，不影响主流程
+            pl = {"rows": []}
+        for r in pl.get("rows") or []:
+            cands = r.get("candidates") or []
+            if r.get("action") != "guess" or len(cands) != 1:
+                continue
+            key = str(cands[0].get("key") or cands[0].get("repo") or "")
+            if key:
+                guessed.setdefault(key, []).extend(r.get("need") or [])
+    for k, v in guessed.items():
+        if k not in keys:
+            keys.append(k)
+        need[k] = list(dict.fromkeys((need.get(k) or []) + list(v)))
+    st["missing"] = {"keys": keys, "unknown": unknown, "guessed": sorted(guessed)}
+    note = f"缺 {len(keys)} 个包"
+    if guessed:
+        note += f"（其中 {len(guessed)} 个按社区映射表推定）"
+    if unknown:
+        covered = sum(len(v) for v in guessed.values())
+        rest = max(0, len(unknown) - covered)
+        if rest:
+            note += f"；另有 {rest} 个节点说不出来源，建好后需手动补"
+    mark("analyze", "按工作流算缺包", "done", note)
+
+    label = f"装 {len(keys)} 个节点包"
+    if keys:
+        mark("install", label, "running")
+        run_wfinstall(cfg, dirs, name, keys, True, need, False)
+        job = _read_job(dirs, name)
+        if job.get("status") != "done":
+            stop_at("install", label, str(job.get("msg") or "装包失败"))
+            return
+        okn = job.get("ok")
+        bad = job.get("failed") or []
+        okn = okn if isinstance(okn, int) else (len(keys) - len(bad))
+        st["install"] = {"ok": okn, "failed": bad}
+        mark("install", label, "done", f"成功 {okn} 个" + (f"，失败 {len(bad)} 个" if bad else ""))
+    else:
+        mark("install", "装节点包", "done", "没有缺的包")
+
+    # 4) 收尾预检：装完包必须重算，否则报的还是装之前的状态
+    mark("preflight", "收尾预检", "running")
+    pf = _preflight(cfg, dirs, name)
+    st["preflight"] = {"block": pf.get("block"), "warn": pf.get("warn"), "ok": pf.get("ok"),
+                       "rows": pf.get("rows") or []}
+    block = pf.get("block") or 0
+    mark("preflight", "收尾预检", "done", "可以直接启动" if not block else f"还有 {block} 项要处理")
+    st["status"] = "done"
+    st["msg"] = "环境建好了，可以直接启动" if not block else f"环境建好了，但预检还有 {block} 项阻塞"
+    save()
+    paths.log(cfg, f"web wfnew {name}: done port={st['port']} keys={len(keys)} block={block}")
+
+
 def _profile_runtime(dirs: dict, name: str) -> tuple[Path, Path]:
     """按清单取「源包 python」和「引擎 python」——overlay 要拿这两个对比/安装。"""
     pdir = dirs["profiles"] / name
@@ -936,6 +1088,18 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/api/job":
             name = (parse_qs(u.query).get("name") or [""])[0]
             self._json(_read_job(dirs, name))
+        elif u.path == "/api/wfnew":
+            # 建环境进度：环境可能还没建好，只读 state/wfnew.json + 当前 job 摘要
+            name = (parse_qs(u.query).get("name") or [""])[0]
+            st = _read_wfnew(dirs, name)
+            if not st:
+                self._json({"ok": False, "msg": "这个环境还没有建环境记录"}, 404)
+                return
+            job = _read_job(dirs, name)
+            self._json({"ok": True, **st,
+                        "job": {"kind": job.get("kind"), "status": job.get("status"),
+                                "msg": job.get("msg"), "step": job.get("step"),
+                                "current": job.get("current")}})
         elif u.path == "/api/launchargs":
             name = (parse_qs(u.query).get("name") or [""])[0]
             if not name or not (dirs["profiles"] / name / "profile.toml").exists():
@@ -1123,7 +1287,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         # propose / create 是「造环境」，此时 profile 还不存在，不能套用「环境必须已存在」的校验。
-        if u.path not in ("/api/propose", "/api/create") + GLOBAL_PATHS + ENGINE_PATHS:
+        if u.path not in ("/api/propose", "/api/create", "/api/wfnew") + GLOBAL_PATHS + ENGINE_PATHS:
             if not (dirs["profiles"] / name / "profile.toml").exists():
                 self._json({"ok": False, "msg": f"环境不存在：{name}"}, 400)
                 return
@@ -1286,6 +1450,41 @@ class Handler(BaseHTTPRequestHandler):
                 return
             threading.Thread(target=run_create, args=(cfg, dirs, name, source, engine), daemon=True).start()
             self._json({"ok": True, "msg": "已开始扫描源码并生成清单"})
+        elif u.path == "/api/wfnew":
+            # 从一份工作流直接长出一个环境：建 → 物化 → 装缺的包 → 预检，后端串行跑
+            if not re.fullmatch(r"[^\\/:*?\"<>|]{1,40}", name):
+                self._json({"ok": False, "msg": f"环境名不能含路径字符，且不超过 40 字：{name}"}, 400)
+                return
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads((self.rfile.read(length) or b"{}").decode("utf-8"))
+            except ValueError:
+                self._json({"ok": False, "msg": "请求体不是合法 JSON"}, 400)
+                return
+            source = str(body.get("source") or "")
+            eng = str(body.get("engine") or "")
+            if not source or not eng:
+                self._json({"ok": False, "msg": "缺少 source 或 engine"}, 400)
+                return
+            if (dirs["profiles"] / name / "profile.toml").exists():
+                self._json({"ok": False, "msg": f"环境已存在：{name}"}, 409)
+                return
+            if _read_job(dirs, name).get("status") == "running":
+                self._json({"ok": False, "msg": f"这个环境已有任务在跑：{_read_job(dirs, name).get('kind')}"}, 409)
+                return
+            doc, err = (None, "")
+            if body.get("doc") or body.get("path"):
+                doc, err = _wf_doc(body)
+            if err:
+                self._json({"ok": False, "msg": err}, 400)
+                return
+            _write_wfnew(dirs, name, {
+                "kind": "wfnew", "name": name, "status": "running", "step": "create",
+                "at": datetime.now().isoformat(timespec="seconds"), "msg": "", "port": "",
+                "steps": [], "preflight": None, "missing": None, "install": None,
+            })
+            threading.Thread(target=run_wfnew, args=(cfg, dirs, name, source, eng, doc), daemon=True).start()
+            self._json({"ok": True, "msg": "已开始：建 → 物化 → 装缺的包 → 预检"})
         elif u.path == "/api/propose":
             package = (qs.get("package") or [""])[0]
             if not package:

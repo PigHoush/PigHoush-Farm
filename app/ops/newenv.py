@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from . import scan
@@ -50,6 +51,14 @@ def describe(src: Path, eng_meta: dict) -> dict:
     """
     comfy = src
     models = scan.scan_models(comfy)
+    # 快照目录名就是 commit 时（`sources\wt\<commit12>` 这条约定由 materialize.source_key 定），
+    # 把名字当版本记下来。这种快照按设计不带 .git，老快照还常常没有 .farm-comfyver.json，
+    # 于是清单里 comfyui 永远空着、预检还多拦一句「不是 git 仓库」——把「没记版本」当成了
+    # 「不可还原」。带 assumed 标记，预检那边按「推定」处理，不冒充真 commit。
+    git = scan.git_info(comfy)
+    if not git.get("head") and re.fullmatch(r"[0-9a-fA-F]{7,40}", comfy.name):
+        git = {**git, "head": comfy.name.lower(), "short": comfy.name.lower()[:7],
+               "pinned": True, "assumed": True}
     return {
         "origin": "blank",
         "package": {"path": str(src.resolve()), "name": src.name, "kind": "source"},
@@ -62,7 +71,7 @@ def describe(src: Path, eng_meta: dict) -> dict:
         },
         "comfyui": {
             "path": str(comfy.resolve()),
-            **scan.git_info(comfy),
+            **git,
             "has_requirements": (comfy / "requirements.txt").exists(),
             "size_mb": round(scan._dir_size(comfy) / 1048576, 1),
         },
