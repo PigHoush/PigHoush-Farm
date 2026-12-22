@@ -2794,6 +2794,7 @@ async function newWfBuildForm() {
         <button class="btn" id="btnWfClose">收起</button>
       </div>
       <div class="summary" id="newWfBuildMsg" style="margin:0">快照是 ComfyUI 源码，环境从它长出来；引擎决定用哪套 python / torch。建完能直接启动，也可以先看预检。</div>
+      <div class="summary" style="margin:2px 0 0;opacity:.72">第一次建这类环境时要现场装的包最多；装过的包会留在节点池里，下一个同类环境直接复用。</div>
       <div id="newWfSteps"></div>
     </div>`;
   document.getElementById('btnWfClose').onclick = () => { newWfBuildOpen = false; newWfBuildBar(); };

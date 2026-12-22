@@ -617,6 +617,11 @@ def run_wfnew(cfg: dict, dirs: dict, name: str, source: str, engine: str, doc: d
         rest = max(0, len(unknown) - covered)
         if rest:
             note += f"；另有 {rest} 个节点说不出来源，建好后需手动补"
+    # 新环境是从零链接节点包的（不会自动继承别的环境装过的东西），缺得多是必然的。
+    # 装过的包会留在共享池 nodepacks 里，下一个环境装同一个包时直接链接，不再重新下载。
+    pool_n = len(ana.get("packages_installed") or [])
+    if pool_n <= 8:
+        note += f"。本环境现有 {pool_n} 个节点包，装过的会留在共享池，下次直接链接"
     mark("analyze", "按工作流算缺包", "done", note)
 
     label = f"装 {len(keys)} 个节点包"

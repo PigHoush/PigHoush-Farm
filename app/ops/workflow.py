@@ -101,16 +101,27 @@ def _source_root(dirs: dict, name: str) -> Path | None:
 
     head = _launch._read_toml_head(dirs["profiles"] / name / "profile.toml")
     commit = str(head.get("comfyui") or "")
-    if not commit:
-        return None
     wt = dirs["sources"] / "wt"
-    cand = wt / commit[:12]
-    if cand.is_dir():
-        return cand
-    if wt.is_dir():
-        for d in wt.iterdir():
-            if d.is_dir() and commit.startswith(d.name):
-                return d
+    if commit:
+        cand = wt / commit[:12]
+        if cand.is_dir():
+            return cand
+        if wt.is_dir():
+            for d in wt.iterdir():
+                if d.is_dir() and commit.startswith(d.name):
+                    return d
+    # profile.toml 里的 comfyui 可能是空串：早期版本创建时拿不到 commit 就照原样写了进去
+    # （2026-12-22 实测 H3-复仇者-测试 就是 `comfyui = ""`）。这时退回物化记录里的
+    # source_worktree——那是真正被这份环境用着的那棵源码树，比空值可靠。
+    # 不兜这一手的后果很具体：core 节点一个都扫不到，整份工作流的 KSampler / UNETLoader /
+    # VAEDecode 全被报成「说不出来源」，让人以为要装一堆包。
+    man = dirs["profiles"] / name / "state" / "materialize.json"
+    try:
+        p = Path(str(json.loads(man.read_text(encoding="utf-8")).get("source_worktree") or ""))
+        if str(p) and p.is_dir():
+            return p
+    except (OSError, ValueError):
+        pass
     return None
 
 
