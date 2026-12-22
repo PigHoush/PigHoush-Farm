@@ -3,7 +3,7 @@
 **ComfyUI 多环境农场** —— 每个环境对应一份清单，目录由管理器依据清单物化。多环境并行互不冲突：引擎、源码、节点包各存一份共用，模型仅记录路径、不做复制。
 
 <p>
-  <img alt="version" src="https://img.shields.io/badge/version-0.11.56-blue">
+  <img alt="version" src="https://img.shields.io/badge/version-0.11.57-blue">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-lightgrey">
   <img alt="python" src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white">
   <img alt="deps" src="https://img.shields.io/badge/dependencies-0-brightgreen">
@@ -206,6 +206,7 @@ python app\cli.py relink      # 整包迁移至其他磁盘/机器后重挂 junc
 
 | 版本 | 要点 |
 |---|---|
+| v0.11.57 | 两处「验不到 / 说不清」补上。① `tools/smoke-new-machine.ps1` 原来只打 API，所以 v0.11.55 那个界面死结它照过——现在加一步「界面路径验收」：在页面里把 `/api/comfyver`、`/api/engines` 的响应改成空（任意机器都能复现零资产那一屏），断言两个出口按钮出现、「开始建」被禁用；优先做不依赖浏览器的静态契约，本机有 Edge + node 才做真渲染断言，缺了只记一笔不判失败。② uv 自举失败不再只回一句「下载失败」：按原因分开说——版本号写错（404）让人去改 `net.uv_version`、连接失败让人配 `net.proxy`、解压坏让人手动下、文件在但跑不起来提示是安全软件拦截，每种都附一条「手动放 uv.exe 到 `tools\bin\`」的兜底 |
 | v0.11.56 | 补上国内网络的第一步：装引擎要装的普通 Python 包（numpy / pillow / ComfyUI requirements / 节点包依赖）原来把 `https://pypi.org/simple` 硬写在 6 个模块 9 处，官方源在国内常常慢到装不完一台引擎。现在收敛成 `config.net.pypi_index` 一个配置项（`paths.pypi_index`），缺省仍是官方源；**torch 三件套不跟着走**，仍固定从 `download.pytorch.org` 装——镜像上的 torch 是 CPU 轮子，混进同一次解析就会把 GPU 版顶掉。「引擎池」标题下多一行显示当前源，换镜像时带「镜像」标记。实测清华源装 `six`：解析 555 ms、下载 71 ms |
 | v0.11.55 | 补掉干净机器上的第一个死结：新建向导弹层（⓪ 屏）在没有任何源码快照、或引擎池为空时，「开始建」直接失败，而原提示指向的「换版本」面板在没有环境时根本打不开（`cvOpen` 里 `if (!selected) return`）。现在这两处就地给出口——没有快照出现「先拉一版 ComfyUI 源码」（走同一个 `/api/comfyver/pull`，拉完自动重建表单），没有引擎出现「去建一个引擎」（收起弹层跳到引擎池卡片）；缺什么就把「开始建」禁用，说明文字跟着换 |
 | v0.11.54 | 把「缺节点」拆成两类：至少有一个**激活**节点用到它（真拦执行），和用到它的节点**全被旁路/静音**（不拦执行，只是界面上标红）。实测同一份 97 节点模板里 70 个是旁路，两个测试环境的「缺 1」其实全是旁路备注节点。顺带修 `/api/wfanalyze` 把命中数覆盖掉信封 `ok` 的问题（一个节点都不命中时会误报「分析失败」） |

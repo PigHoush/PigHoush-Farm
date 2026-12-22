@@ -103,6 +103,36 @@ def _remote_sha(url: str, proxy: str) -> str:
     return m.group(1).lower() if m else ""
 
 
+def _fail_hint(cfg: dict, dest: Path, msg: str, kind: str = "net") -> str:
+    """失败时说人话。
+
+    新机最容易卡在这一步，而「下载失败」四个字等于没说：用户不知道是代理、是防火墙、
+    还是 GitHub 被墙。两条出路都是真能走通的——
+      1. 配 `net.proxy`（uvboot 与 engine 共用这一个开关），重试；
+      2. 手动把 uv.exe 放到目标位置 —— 探针会自己认到，不需要重启 Farm。
+    """
+    proxy = str((cfg.get("net") or {}).get("proxy") or "").strip()
+    where = f"{dest.parent}"
+    if "404" in msg:
+        # 版本号写错会报 404，跟网络无关：别让人去查代理
+        return (f"{msg}。这个版本在 release 里不存在 —— 把 config.json 的 net.uv_version 留空"
+                f"（走 latest），或填一个真实存在的 tag：{RELEASES}")
+    if kind == "blocked":
+        # 文件在、跑不起来：几乎都是被杀软/EDR 拦了执行，跟网络无关，别让人去查代理
+        return (f"{msg}。文件已经放在 {where}，但执行不了 —— 这是安全软件拦截的典型表现："
+                f"把这个目录加进白名单（或临时关掉实时防护）后点「重试」。")
+    if kind == "unzip":
+        return (f"{msg}。下载到的包不完整或不是预期的 zip：把 {RELEASES} 的 "
+                f"{ASSET} 手动下下来解压，uv.exe 放到 {where} 即可。")
+    if proxy:
+        tail = f"当前在走 net.proxy={proxy}，确认代理在线、能连 github.com。"
+    else:
+        tail = ("这台机器如果连不上 github.com：在 config.json 的 net.proxy 填本机代理"
+                "（如 http://127.0.0.1:7890）后点「重试」。")
+    return (f"{msg}。{tail}或者手动下载 {ASSET}（{RELEASES}），"
+            f"解压出 uv.exe 放到 {where} —— 放好点一次「重试」就能认到，不用重启 Farm。")
+
+
 def install(
     cfg: dict,
     *,
@@ -162,8 +192,8 @@ def install(
         if not r.get("ok"):
             if not r.get("canceled"):
                 zp.unlink(missing_ok=True)  # 坏档留着会让下次照样用错文件
-            return {"ok": False, "msg": r.get("msg") or "下载失败", "note": note,
-                    "path": "", "version": "", "cached": False}
+            return {"ok": False, "msg": _fail_hint(cfg, dest, r.get("msg") or "下载失败"),
+                    "note": note, "path": "", "version": "", "cached": False}
 
     step("解压 uv.exe…")
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -186,13 +216,14 @@ def install(
         tmp.unlink(missing_ok=True)
         zp.unlink(missing_ok=True)
         return {"ok": False, "path": "", "version": "", "cached": False,
-                "msg": f"解压失败：{type(exc).__name__} {exc}", "note": note}
+                "msg": _fail_hint(cfg, dest, f"解压失败：{type(exc).__name__} {exc}", "unzip"),
+                "note": note}
 
     got_ver = version_of(dest)
     if not got_ver:
         return {"ok": False, "path": str(dest), "version": "", "cached": False,
                 "bytes": dest.stat().st_size,
-                "msg": f"uv.exe 已放到 {dest}，但无法执行（可能被安全软件拦截）",
+                "msg": _fail_hint(cfg, dest, f"uv.exe 已放到 {dest}，但无法执行", "blocked"),
                 "note": note}
     return {"ok": True, "cached": False, "path": str(dest), "version": got_ver,
             "bytes": dest.stat().st_size, "msg": f"uv 已就位：{got_ver}", "note": note}

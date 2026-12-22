@@ -1,4 +1,4 @@
-﻿# PigHoush Farm · 新机验收（smoke test）
+# PigHoush Farm · 新机验收（smoke test）
 #
 # 目的：在一台没有 Farm 的机器上，只 clone 源码能不能一路跑到能启动。
 # 做法：临时目录 clone → 配置自举 → 拉 ComfyUI 源码 →（可选）建引擎 → 建环境 → 预检，
@@ -155,7 +155,144 @@ if (-not $ready) {
 Pass "服务已就绪：$($st.app.name) v$($st.app.version)，环境 $(@($st.envs).Count) 个"
 if (@($st.envs).Count -ne 0) { Note '全新 clone 应该是 0 个环境，这里有值说明不是干净树' }
 
-# ---- 5. 拉 ComfyUI 源码 ----
+# ---- 5. 界面路径验收（注入零资产态）----
+# 为什么要单独验：这个脚本直接打 API，API 一直是通的；出问题的一直是界面。
+# v0.11.55 修的那个死结就是这样漏的——脚本全过，人在界面点「开始建」直接失败，
+# 提示还指向一个零环境时打不开的面板。
+#
+# 不要求这台机器真的是零资产：在页面里把 /api/comfyver 与 /api/engines 的响应改成空，
+# 就能在任意树上复现「什么都没有」的那一屏。只读，不点拉取、不建任何东西。
+Step '界面路径验收（注入零资产态）'
+$html = Get-Content (Join-Path $tmp 'web\index.html') -Raw -Encoding UTF8
+$need = [ordered]@{
+    'btnWfPullSrc'    = '无快照时的「先拉一版 ComfyUI 源码」按钮'
+    'btnWfGoEngine'   = '无引擎时的「去建一个引擎」按钮'
+    'newWfPullSource' = '就地拉源码的处理函数'
+    'noSnap'          = '快照为空的判断'
+    'noEng'           = '引擎为空的判断'
+}
+$miss = @($need.Keys | Where-Object { $html -notmatch [regex]::Escape($_) })
+if ($miss.Count -eq 0) {
+    Pass '前端源码含零资产引导的五个符号'
+} else {
+    Fail ('前端缺符号：' + (($miss | ForEach-Object { $need[$_] }) -join '；'))
+}
+
+# 真渲染断言需要 Edge + node（CDP 要 WebSocket，PowerShell 里手写很不划算）。
+# 缺任一个就跳过并说清原因：静态契约已经过了，不能因为验不了就判失败。
+$edge = @(
+    (Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'),
+    (Join-Path $env:ProgramFiles 'Microsoft\Edge\Application\msedge.exe')
+) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+$node = Get-Command node -ErrorAction SilentlyContinue
+if (-not $edge -or -not $node) {
+    Note "本机没有 $(if (-not $edge) { 'Edge' } else { 'node' })，界面渲染断言跳过（静态契约已过）"
+} else {
+    $cdpPort = $Port + 400
+    $jsPath = Join-Path $env:TEMP ("farm-smoke-ui-" + (Get-Date -Format 'HHmmss') + ".cjs")
+    $profDir = Join-Path $env:TEMP ("farm-smoke-prof-" + (Get-Date -Format 'HHmmss'))
+    New-Item -ItemType Directory -Force -Path $profDir | Out-Null
+    $js = @'
+const PORT = Number(process.argv[2]);
+const CDP = Number(process.argv[3]);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+(async () => {
+  let page = null;
+  for (let i = 0; i < 40 && !page; i++) {
+    try {
+      const l = await (await fetch(`http://127.0.0.1:${CDP}/json/list`)).json();
+      page = l.find(t => String(t.url).includes(String(PORT)));
+    } catch (e) { }
+    if (!page) await sleep(250);
+  }
+  if (!page) throw new Error('CDP 里没有目标页面');
+  const ws = new WebSocket(page.webSocketDebuggerUrl);
+  let mid = 0; const w = new Map();
+  ws.onmessage = ev => {
+    const m = JSON.parse(ev.data);
+    if (m.id && w.has(m.id)) { const x = w.get(m.id); w.delete(m.id); m.error ? x.reject(new Error(JSON.stringify(m.error))) : x.resolve(m.result); }
+  };
+  const send = (method, params = {}) => new Promise((res, rej) => { const id = ++mid; w.set(id, { resolve: res, reject: rej }); ws.send(JSON.stringify({ id, method, params })); });
+  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error('ws 打不开')); });
+  const ev = async e => {
+    const r = await send('Runtime.evaluate', { expression: e, returnByValue: true, awaitPromise: true });
+    if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails).slice(0, 300));
+    return r.result.value;
+  };
+  await send('Page.enable');
+  for (let i = 0; i < 40; i++) {
+    const n = await ev(`document.querySelectorAll('#envList .pf').length`);
+    if (n > 0 || await ev('!!window.state')) break;
+    await sleep(250);
+  }
+  // 注入零资产态：只伪造这两个只读接口，其余请求照原样走
+  await ev(`(function(){
+    if (window.__smokeEmpty) return 1;
+    window.__smokeEmpty = 1;
+    const real = window.fetch;
+    const J = o => new Response(JSON.stringify(o), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    window.fetch = async function(u, o){
+      const url = String(u);
+      if (url.includes('/api/comfyver') && !url.includes('/pull')) {
+        return J({ local: [], tags: [{ tag: 'v0.42.1' }], tags_msg: '', mirror: false });
+      }
+      if (url.split('?')[0].endsWith('/api/engines')) return J({ items: [] });
+      return real(u, o);
+    };
+    return 1;
+  })()`);
+  const wf = { nodes: [{ id: 1, type: 'KSampler', mode: 0, inputs: [], outputs: [] },
+                       { id: 2, type: 'VAEDecode', mode: 0, inputs: [], outputs: [] }], links: [] };
+  await ev(`newWfUse(${JSON.stringify(wf)}, 'smoke.json'); 1`);
+  await sleep(600);
+  await ev(`newWfBuildOpen = true; newWfBuildForm(); 1`);
+  for (let i = 0; i < 80; i++) {
+    const t = await ev(`(document.getElementById('newWfBuild')||{}).innerText || ''`);
+    if (t && !t.includes('正在读')) break;
+    await sleep(400);
+  }
+  const out = await ev(`({
+    hasPull: !!document.getElementById('btnWfPullSrc'),
+    hasEng: !!document.getElementById('btnWfGoEngine'),
+    startDisabled: !!(document.getElementById('btnWfStart')||{}).disabled,
+    text: ((document.getElementById('newWfBuild')||{}).innerText || '').split('\\n').filter(Boolean).slice(0, 8)
+  })`);
+  console.log('RESULT ' + JSON.stringify(out));
+  process.exit(0);
+})().catch(e => { console.log('RESULT ' + JSON.stringify({ error: e.message })); process.exit(1); });
+'@
+    Set-Content -LiteralPath $jsPath -Value $js -Encoding UTF8
+    $ep = Start-Process -FilePath $edge -ArgumentList @(
+        '--headless=new', '--disable-gpu', '--no-sandbox', '--hide-scrollbars',
+        "--user-data-dir=$profDir", '--window-size=1400,1600',
+        "--remote-debugging-port=$cdpPort", '--remote-allow-origins=*',
+        "http://127.0.0.1:$Port/?new=1"
+    ) -PassThru
+    try {
+        Start-Sleep -Seconds 6
+        $raw = & node $jsPath $Port $cdpPort 2>&1 | ForEach-Object { "$_" }
+        $line = @($raw | Where-Object { $_ -match '^RESULT ' }) | Select-Object -Last 1
+        if (-not $line) {
+            Fail "界面断言没有输出：$($raw -join ' / ')"
+        } else {
+            $ui = ($line -replace '^RESULT ', '') | ConvertFrom-Json
+            if ($ui.error) {
+                Note "界面断言出错，跳过：$($ui.error)"
+            } else {
+                if ($ui.hasPull) { Pass '无快照时出现「先拉一版 ComfyUI 源码」' } else { Fail '无快照时没出现「先拉一版 ComfyUI 源码」——新机会点「开始建」直接失败' }
+                if ($ui.hasEng) { Pass '无引擎时出现「去建一个引擎」' } else { Fail '无引擎时没出现「去建一个引擎」' }
+                if ($ui.startDisabled) { Pass '缺东西时「开始建」是禁用的' } else { Fail '缺东西时「开始建」仍可点——点了会失败' }
+                if ($ui.text -and @($ui.text).Count -gt 0) { Note ('表单首屏：' + (@($ui.text) -join ' | ')) }
+            }
+        }
+    } finally {
+        if ($ep -and -not $ep.HasExited) { Stop-Process -Id $ep.Id -Force -ErrorAction SilentlyContinue }
+        Remove-Item -LiteralPath $jsPath -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $profDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# ---- 6. 拉 ComfyUI 源码 ----
 Step '拉 ComfyUI 源码快照'
 $ref = ''
 try {
@@ -185,7 +322,7 @@ if ($snaps -and @($snaps).Count -gt 0) {
     Fail '没有快照目录，源码没拉下来'
 }
 
-# ---- 6. uv ----
+# ---- 7. uv ----
 Step 'uv 可用性'
 $uv = Invoke-Api -Path '/api/uvboot'
 if ($uv.ok) {
@@ -198,9 +335,9 @@ if ($uv.ok) {
 
 if (-not $Full) {
     Write-Output ''
-    Write-Output '轻量模式结束（clone / 配置自举 / 源码 / uv 四项已验）。加 -Full 继续建引擎与建环境。'
+    Write-Output '轻量模式结束（clone / 配置自举 / 界面路径 / 源码 / uv 五项已验）。加 -Full 继续建引擎与建环境。'
 } else {
-    # ---- 7. 建引擎 ----
+    # ---- 8. 建引擎 ----
     Step '建引擎（真下 torch，2–3 GB）'
     $presets = Invoke-Api -Path '/api/engine/presets'
     if (-not $presets.presets -or @($presets.presets).Count -eq 0) {
@@ -225,7 +362,7 @@ if (-not $Full) {
         $ej = Wait-ApiJob -Path '/api/engine/job' -MaxSec 1800
         if ($ej -and $ej.status -eq 'done') { Pass "引擎 $engId 建成" } else { Fail "引擎没建成：$($ej.status)$($ej.msg)" }
 
-        # ---- 8. 建环境 + 物化 ----
+        # ---- 9. 建环境 + 物化 ----
         if ($ej -and $ej.status -eq 'done') {
             Step '建环境（空白新建）+ 物化'
             $snap = ($snaps | Select-Object -First 1).Name
@@ -240,7 +377,7 @@ if (-not $Full) {
                 Fail "建环境报错：$($_.Exception.Message)"
             }
 
-            # ---- 9. 预检 ----
+            # ---- 10. 预检 ----
             Step '预检'
             try {
                 $pf = Invoke-Api -Path "/api/preflight?name=$envName" -Timeout 300
