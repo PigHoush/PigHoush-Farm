@@ -40,9 +40,9 @@ Farm 将上述各层拆分，每层仅存一份：
 ```mermaid
 flowchart LR
     P["环境清单<br/>profiles/x/profile.toml<br/>用哪份源码 / 哪个引擎 / 开哪些节点"]
-    S["源码<br/>sources/wt/&lt;commit&gt;<br/>同一 commit 只存一份"]
-    G["引擎<br/>engines/&lt;id&gt;<br/>Python + Torch + CUDA"]
-    N["节点包<br/>nodepacks/&lt;repo&gt;/&lt;commit&gt;<br/>按 commit 入池"]
+    S["源码<br/>sources/wt/COMMIT<br/>同一 commit 只存一份"]
+    G["引擎<br/>engines/ID<br/>Python + Torch + CUDA"]
+    N["节点包<br/>nodepacks/REPO/COMMIT<br/>按 commit 入池"]
     M["模型库<br/>原地不动"]
     E["环境目录（薄壳）<br/>extra_model_paths.yaml 指模型"]
 
