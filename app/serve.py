@@ -874,6 +874,13 @@ def _env(cfg: dict, dirs: dict, pdir: Path) -> dict:
             mat = {}
     logs = sorted((pdir / "state" / "logs").glob("comfy-*.log")) if (pdir / "state" / "logs").is_dir() else []
     nodes = mat.get("custom_nodes") or []
+    # profile.toml 里的 comfyui 可能是空串（早期版本创建时拿不到 commit 就写空了）。
+    # 界面直接显示空会让人以为"没装好"，而实际来源就记在物化记录里，取目录名当版本。
+    comfy = (head.get("comfyui", "") or "")
+    if not comfy:
+        wt = str(mat.get("source_worktree") or "")
+        if wt:
+            comfy = Path(wt).name
     ovl = pdir / "deps" / "overlay.json"
     ov = {}
     if ovl.exists():
@@ -884,7 +891,7 @@ def _env(cfg: dict, dirs: dict, pdir: Path) -> dict:
     return {
         "name": head.get("name") or pdir.name,
         "engine": head.get("engine", ""),
-        "comfyui": (head.get("comfyui", "") or "")[:8],
+        "comfyui": comfy[:8],
         "port": port,
         "materialized": head.get("materialized") == "true",
         "source_package": head.get("source_package", ""),

@@ -3,7 +3,7 @@
 **ComfyUI 多环境农场** —— 每个环境对应一份清单，目录由管理器依据清单物化。多环境并行互不冲突：引擎、源码、节点包各存一份共用，模型仅记录路径、不做复制。
 
 <p>
-  <img alt="version" src="https://img.shields.io/badge/version-0.11.52-blue">
+  <img alt="version" src="https://img.shields.io/badge/version-0.11.53-blue">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-lightgrey">
   <img alt="python" src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white">
   <img alt="deps" src="https://img.shields.io/badge/dependencies-0-brightgreen">
@@ -194,6 +194,7 @@ python app\cli.py relink      # 整包迁移至其他磁盘/机器后重挂 junc
 
 | 版本 | 要点 |
 |---|---|
+| v0.11.53 | 复测工作流体检页（与新建向导 ⓪ 屏共用同一个 `analyze`）：修复后明细行里 `BasicGuider`/`KSampler`/`VAEDecode` 全部带「核心」徽章，缺 4 个时「安装缺失包（1）」按钮正常出现、缺 1 个无包线索时正确不出现，没有同类误报。顺带修环境卡片的 `ComfyUI` 一栏：`profile.toml` 字段为空时不再显示成「—」，退回物化记录里的源码目录名 |
 | v0.11.52 | 修掉核心节点被误报成「缺」：`profile.toml` 的 `comfyui` 为空时，节点索引拿不到源码树，`KSampler`/`UNETLoader`/`VAEDecode` 一律被算成「说不出来源」（实测同一份工作流从 6/35 变成 34/35）。现在退回 `materialize.json` 的 `source_worktree` 兜底。另在建环境里补了起点说明：新环境是从零链接节点包的，装过的包留在共享池，下一个环境直接链接不再下载 |
 | v0.11.51 | 从一份工作流长出一个环境：⓪ 屏的分析结果下面多一个「就用这份工作流建一个环境」，选 ComfyUI 快照与引擎、给个环境名，后端 `POST /api/wfnew` 串起建骨架 → 物化补依赖 → 按工作流算缺包 → 装包 → 收尾预检，界面每 1.5 s 轮询显示五步进度。实测一份 97 节点的第三方工作流：第二次建环境 `block=0`、4 个包全装、结论「可以直接启动」。顺带修好两处误判：无 `.git` 的快照按目录名当版本（`pinned+assumed`，降为 warn 不再 block）、无来源节点只认唯一候选才自动装。 |
 | v0.11.50 | 新建环境先看工作流：向导顶部多一屏「⓪ 先看这份工作流要什么」，文件/拖拽/路径三种入口，读完列出节点数、连线数、类型频次和点名的模型文件名；选一个参照环境就顺带告诉你那边缺哪几个包里的哪几个节点。后端新增只读的 `/api/wfpeek`（不需要环境名），装包仍然走环境卡片的工作流体检，这一屏只报不改。另补 `tools/restart-farm.ps1`：先查有没有环境在跑、再核对端口归属，最后才停、才起 |
