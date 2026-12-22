@@ -116,7 +116,7 @@
     <img class="logo-img" id="brandIcon" src="static/brand/icon-white.png" alt="PigHoush">
     <div class="brand">
       <span>PigHoush</span><span class="sub">Farm</span>
-      <span class="ver-tag" id="verTag">v0.11.49</span>
+      <span class="ver-tag" id="verTag">v0.11.50</span>
     </div>
   </div>
   <div class="brand-block">
@@ -130,6 +130,24 @@
   <div style="max-width:920px;margin:6vh auto;background:var(--dy-canvas);border:1px solid var(--dy-hairline);border-radius:3px;padding:20px 22px">
     <h2 style="margin:0 0 4px;font-size:15px;font-weight:700">新建环境</h2>
     <div class="summary">Farm 不复制源包：以只读方式扫描 → 生成清单 → 物化 base（源码快照、节点链接、模型引用）。源包可在物化后删除，不影响环境运行。</div>
+
+    <div class="side-title" style="margin:16px 0 8px">⓪ 先看这份工作流要什么：拖入 .json 做只读分析，不改任何环境、不装任何东西</div>
+    <div id="newWfDrop" style="border:1px dashed var(--dy-hairline);border-radius:3px;padding:12px;margin-bottom:12px">
+      <div class="toolbar" style="padding:0 0 8px;gap:8px;flex-wrap:wrap">
+        <input id="newWfFile" type="file" accept=".json,application/json" style="display:none">
+        <button class="btn" id="newWfPick">选择工作流文件</button>
+        <input id="newWfPath" class="inp mono" style="width:330px" placeholder="或贴本机路径（中文名也行）">
+        <span class="summary" style="margin:0">参照环境</span>
+        <select id="newWfRef" class="inp" style="width:200px"><option value="">不比对（只看它要什么）</option></select>
+        <button class="btn primary" id="newWfGo">分析</button>
+      </div>
+      <div class="summary" id="newWfMsg" style="margin:0">文件可直接拖到这块虚线框里。分析只读：读节点类型、模型文件名，不启动 ComfyUI。</div>
+      <div id="newWfOut" style="display:none;margin-top:10px">
+        <div class="summary" id="newWfSum" style="margin:0 0 8px"></div>
+        <div id="newWfCmp"></div>
+        <div id="newWfList"></div>
+      </div>
+    </div>
 
     <div class="side-title" style="margin:16px 0 8px">① 选择源包：指定根目录并扫描，从列表中选取，无需输入路径</div>
     <div class="toolbar" style="padding:0 0 8px">
@@ -2574,8 +2592,191 @@ document.getElementById('btnNew').onclick = () => {
   jobMsg.textContent = '';
   jobRows.innerHTML = '';
   document.getElementById('btnMat').disabled = true;
+  newWfFillRefs();                 // 参照环境下拉：拿现有环境填充，用来回答「我会缺什么」
   if (!picks.length) discover();   // 进来先把包列出来，别让人对着空路径框发呆
   loadPullTags();                  // 新机没有包时，这条是唯一能开局的路
+};
+
+// ---- ⓪ 工作流预读：还没建环境时，先看这份工作流要什么（只读，不碰任何环境） ----
+const newWfBox = document.getElementById('newWfDrop');
+const newWfInput = document.getElementById('newWfFile');
+let newWfName = '';
+const MODEL_EXT = /\.(safetensors|ckpt|pt|pth|bin|gguf|sft|onnx)$/i;
+
+function newWfMsg(t, tone) {
+  const el = document.getElementById('newWfMsg');
+  el.textContent = t || '';
+  el.style.color = tone === 'warn' ? '#e0b25a' : (tone === 'err' ? '#e5655f' : '');
+}
+
+async function newWfFillRefs() {
+  const sel = document.getElementById('newWfRef');
+  if (sel.dataset.filled) return;
+  try {
+    const d = await (await fetch('/api/state', { cache: 'no-store' })).json();
+    const raw = d.envs || [];
+    // /api/state 的 envs 是数组，每项带 name；兼容对象形态，免得结构一变就空下拉
+    const envs = (Array.isArray(raw)
+      ? raw.map(e => (typeof e === 'string' ? e : (e && e.name) || ''))
+      : Object.keys(raw)).filter(Boolean);
+    sel.innerHTML = '<option value="">不比对（只看它要什么）</option>'
+      + envs.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+    if (selected && envs.includes(selected)) sel.value = selected;
+    sel.dataset.filled = '1';
+  } catch (e) { /* 状态没拿到就不比对，不影响前端解析 */ }
+}
+
+// 节点类型统计与模型名提取：纯前端做，后端不必参与；界面格式 / API 格式都吃
+function newWfNodeList(doc) {
+  const n = doc && doc.nodes;
+  if (Array.isArray(n)) return n;
+  return (n && typeof n === 'object') ? Object.values(n) : [];
+}
+
+function newWfModelMap(list) {
+  const hit = {};
+  for (const n of list) {
+    if (!n || typeof n !== 'object') continue;
+    const w = n.widgets_values;
+    const vals = Array.isArray(w) ? w : (w && typeof w === 'object' ? Object.values(w) : []);
+    for (const v of vals) {
+      if (typeof v === 'string' && MODEL_EXT.test(v)) {
+        const k = v.split(/[\\/]/).pop();
+        hit[k] = (hit[k] || 0) + 1;
+      }
+    }
+  }
+  return hit;
+}
+
+function newWfStat(doc) {
+  const list = newWfNodeList(doc);
+  const types = {};
+  for (const n of list) {
+    const t = (n && (n.type || n.class_type)) || '(无类型)';
+    types[t] = (types[t] || 0) + 1;
+  }
+  const links = Array.isArray(doc && doc.links) ? doc.links.length : 0;
+  return { nodes: list.length, links, types, models: newWfModelMap(list) };
+}
+
+function newWfShow(st) {
+  const entries = Object.entries(st.types).sort((a, b) => b[1] - a[1]);
+  const typeRows = entries.map(([t, c]) =>
+    `<div class="pf-row ok"><span class="mk">·</span><span class="dt mono">${esc(t)}</span>`
+    + `<span class="it" style="text-align:right;flex:0 0 70px">×${c}</span></div>`).join('');
+  const mKeys = Object.keys(st.models).sort();
+  const mHtml = mKeys.length
+    ? `<div class="summary" style="margin:12px 0 6px">这份工作流点名的模型文件（${mKeys.length} 个，只列名、不下载）</div>`
+      + mKeys.map(k => `<div class="pf-row ok"><span class="mk">·</span><span class="dt mono">${esc(k)}</span>`
+        + `<span class="it" style="text-align:right;flex:0 0 110px">出现 ${st.models[k]} 次</span></div>`).join('')
+    : '<div class="summary" style="margin:12px 0 0">没有点名模型文件：loader 大概是空的，或者靠节点默认值</div>';
+  document.getElementById('newWfSum').innerHTML =
+    `${esc(newWfName)} · <b>${st.nodes}</b> 个节点 · ${st.links} 条连线 · ${entries.length} 种类型`;
+  document.getElementById('newWfList').innerHTML =
+    `<div class="summary" style="margin:4px 0 6px">节点类型（按次数排）</div>${typeRows}${mHtml}`;
+  document.getElementById('newWfOut').style.display = 'block';
+}
+
+function newWfClear() {
+  document.getElementById('newWfCmp').innerHTML = '';
+  document.getElementById('newWfOut').style.display = 'none';
+}
+
+// 比对：把这份工作流的节点类型拿到某个已有环境里去对，结论只读
+async function newWfCompare(payload, ref) {
+  const cmp = document.getElementById('newWfCmp');
+  cmp.innerHTML = `<div class="summary" style="margin:0 0 8px">正在和「${esc(ref)}」比对（首次建索引约 2 秒）…</div>`;
+  try {
+    const r = await fetch('/api/wfanalyze?name=' + encodeURIComponent(ref), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    });
+    const d = await r.json();
+    if (!d || !d.rows) { cmp.innerHTML = ''; newWfMsg((d && d.msg) || '比对失败', 'err'); return; }
+    const pkgs = Object.entries(d.missing_by_package || {});
+    const unknown = d.missing_unknown || [];
+    const miss = d.missing || 0;
+    const head = miss
+      ? `「${esc(ref)}」里缺 <b>${miss}</b> 个节点（${d.total_types} 种里已有 ${d.ok} 种）`
+      : `「${esc(ref)}」全都有，这份工作流直接能开`;
+    const pkgHtml = pkgs.length
+      ? `<div class="summary" style="margin:8px 0 4px">缺的按工作流里记的来源包分组。要装的话，去下面环境卡片的「工作流体检」，这里只报不改</div>`
+        + pkgs.map(([k, v]) => `<div class="pf-row block"><span class="mk">✕</span>`
+          + `<span class="dt mono">${esc(k)}</span>`
+          + `<span class="it" style="text-align:right;flex:0 0 280px">${esc((v || []).join('、'))}</span></div>`).join('')
+      : '';
+    const unkHtml = unknown.length
+      ? `<div class="pf-row warn"><span class="mk">?</span><span class="dt mono">${esc(unknown.join('、'))}</span>`
+        + `<span class="it" style="text-align:right;flex:0 0 280px">无包线索，装不了也搜不到</span></div>`
+      : '';
+    cmp.innerHTML = `<div class="summary" style="margin:0 0 8px">${head}</div>${pkgHtml}${unkHtml}`
+      + '<div class="summary" style="margin:6px 0 10px">以上为只读结论：没有启动 ComfyUI，也没有改动任何环境</div>';
+    newWfMsg('分析完成（只读）');
+  } catch (e) {
+    cmp.innerHTML = '';
+    newWfMsg('比对失败：' + e.message, 'err');
+  }
+}
+
+function newWfUse(doc, label) {
+  newWfName = label || '工作流';
+  newWfClear();
+  const st = newWfStat(doc);
+  if (!st.nodes) { newWfMsg('这份 JSON 里没有 nodes：不像 ComfyUI 工作流，或者只是提示词文本', 'err'); return; }
+  newWfShow(st);
+  const ref = document.getElementById('newWfRef').value;
+  if (ref) newWfCompare({ doc }, ref);
+  else newWfMsg('已读出它的形状。想知道现有某个环境缺什么，选个参照环境再点「分析」。');
+}
+
+function newWfReadFile(f) {
+  if (!f) return;
+  const rd = new FileReader();
+  rd.onload = () => {
+    let doc = null;
+    try { doc = JSON.parse(String(rd.result || '')); }
+    catch (e) { newWfMsg('不是合法 JSON：' + e.message, 'err'); return; }
+    newWfUse(doc, f.name);
+  };
+  rd.onerror = () => newWfMsg('读这个文件失败', 'err');
+  rd.readAsText(f);
+}
+
+document.getElementById('newWfPick').onclick = () => newWfInput.click();
+newWfInput.addEventListener('change', () => newWfReadFile(newWfInput.files && newWfInput.files[0]));
+
+// 拖拽：整块虚线区域都接，拖到子元素上也不闪
+['dragenter', 'dragover'].forEach(ev => newWfBox.addEventListener(ev, e => {
+  e.preventDefault(); e.stopPropagation();
+  newWfBox.style.borderColor = '#7aa7ff';
+}));
+['dragleave', 'drop'].forEach(ev => newWfBox.addEventListener(ev, e => {
+  e.preventDefault(); e.stopPropagation();
+  newWfBox.style.borderColor = '';
+}));
+newWfBox.addEventListener('drop', e => {
+  const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  if (f) newWfReadFile(f);
+});
+
+// 贴路径：浏览器读不到本机文件，交给后端只读解析
+document.getElementById('newWfGo').onclick = async () => {
+  const p = document.getElementById('newWfPath').value.trim();
+  if (!p) { newWfInput.click(); return; }
+  newWfMsg('正在读这个文件…');
+  try {
+    const r = await fetch('/api/wfpeek', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: p }),
+    });
+    const d = await r.json();
+    if (!d || !d.types) { newWfMsg((d && d.msg) || '读不出来', 'err'); return; }
+    newWfName = p.split(/[\\/]/).pop();
+    newWfClear();
+    newWfShow({ nodes: d.nodes, links: d.links, types: d.types, models: d.models || {} });
+    const ref = document.getElementById('newWfRef').value;
+    if (ref) newWfCompare({ path: p }, ref);
+    else newWfMsg('已读出它的形状。选个参照环境可看「现有哪个环境缺什么」。');
+  } catch (e) { newWfMsg('读不出来：' + e.message, 'err'); }
 };
 document.getElementById('btnDlgClose').onclick = () => { dlg.style.display = 'none'; clearInterval(jobTimer); };
 document.getElementById('btnDiscover').onclick = discover;

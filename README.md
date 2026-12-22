@@ -3,7 +3,7 @@
 **ComfyUI 多环境农场** —— 每个环境对应一份清单，目录由管理器依据清单物化。多环境并行互不冲突：引擎、源码、节点包各存一份共用，模型仅记录路径、不做复制。
 
 <p>
-  <img alt="version" src="https://img.shields.io/badge/version-0.11.49-blue">
+  <img alt="version" src="https://img.shields.io/badge/version-0.11.50-blue">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-lightgrey">
   <img alt="python" src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white">
   <img alt="deps" src="https://img.shields.io/badge/dependencies-0-brightgreen">
@@ -194,6 +194,7 @@ python app\cli.py relink      # 整包迁移至其他磁盘/机器后重挂 junc
 
 | 版本 | 要点 |
 |---|---|
+| v0.11.50 | 新建环境先看工作流：向导顶部多一屏「⓪ 先看这份工作流要什么」，文件/拖拽/路径三种入口，读完列出节点数、连线数、类型频次和点名的模型文件名；选一个参照环境就顺带告诉你那边缺哪几个包里的哪几个节点。后端新增只读的 `/api/wfpeek`（不需要环境名），装包仍然走环境卡片的工作流体检，这一屏只报不改。另补 `tools/restart-farm.ps1`：先查有没有环境在跑、再核对端口归属，最后才停、才起 |
 | v0.11.49 | 服务的生死有记录：`serve.py` 启动写一条 `serve boot`（父进程 exe、是否在 Windows 作业对象里、命令行），每 30 s 更新 `services/serve.json` 心跳，退出写 `serve bye`；下次启动发现上一条没有 clean 标记就明写「上次没有退出来：最后心跳 …」。`taskkill /F` 一类 TerminateProcess 不会执行任何退出钩子，所以这版不承诺「当场记到」，承诺的是「下一次一定知道上一次没好好退」 |
 | v0.11.48 | 启动脚本自己找 git：ComfyUI-Manager 的 prestartup 走 GitPython，只认 `$PATH` 或 `GIT_PYTHON_GIT_EXECUTABLE`；从计划任务、别的程序或被裁剪过 PATH 的 shell 拉起时子进程看不见 git，Manager 静默起不来（表现只是「面板打不开 / 节点装不上」）。现在 `start-farm.ps1` 先把 git 找出来写进 PATH 与环境变量，找不到时明确报出来 |
 | v0.11.47 | 回滚入口的文案分情况：这次没有包被顶版本时只说「落进 N 个新包」，真顶掉了才补「其中 M 个覆盖了已有版本，撤回后要按原版本重装」。原来这半句无条件输出，等于对着一个干净的现场报损 |

@@ -310,3 +310,61 @@ def analyze(dirs: dict, name: str, doc: dict) -> dict:
         "missing_unknown": unknown,
         "packages_installed": idx["packages"],
     }
+
+
+_MODEL_EXT = (".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf", ".sft", ".onnx")
+
+
+def peek(doc: dict) -> dict:
+    """不碰任何环境，只读一份工作流：多少节点、多少种类型、点名了哪些模型文件。
+
+    给「还没建环境，先看这份工作流要什么」用；只做统计，不判定缺什么
+    （缺什么要拿某个环境当基准，那是 analyze 的活）。
+    """
+    nodes = parse_workflow(doc)
+    if not nodes:
+        raise SystemExit("这份 JSON 里没有 nodes（既不是界面格式也不是 API 格式）")
+
+    types: dict[str, int] = {}
+    for n in nodes:
+        t = n.get("type") or ""
+        if t:
+            types[t] = types.get(t, 0) + 1
+
+    models: dict[str, int] = {}
+
+    def take(v) -> None:
+        if isinstance(v, str) and v.lower().endswith(_MODEL_EXT):
+            name = v.replace("\\", "/").split("/")[-1]
+            models[name] = models.get(name, 0) + 1
+
+    def walk(items) -> None:
+        for n in items or []:
+            if not isinstance(n, dict):
+                continue
+            w = n.get("widgets_values")
+            if isinstance(w, list):
+                for v in w:
+                    take(v)
+            elif isinstance(w, dict):
+                for v in w.values():
+                    take(v)
+
+    if isinstance(doc.get("nodes"), list):
+        walk(doc["nodes"])
+    for sub in (doc.get("definitions") or {}).get("subgraphs") or []:
+        if isinstance(sub, dict):
+            walk(sub.get("nodes"))
+    if isinstance(doc.get("nodes"), dict):   # API 格式：inputs 里的模型名
+        for v in doc.values():
+            if isinstance(v, dict):
+                for val in (v.get("inputs") or {}).values():
+                    take(val)
+
+    links = doc.get("links")
+    return {
+        "nodes": len(nodes),
+        "links": len(links) if isinstance(links, list) else 0,
+        "types": dict(sorted(types.items(), key=lambda kv: (-kv[1], kv[0].lower()))),
+        "models": dict(sorted(models.items())),
+    }

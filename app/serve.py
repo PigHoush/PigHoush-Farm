@@ -1116,7 +1116,8 @@ class Handler(BaseHTTPRequestHandler):
         GLOBAL_PATHS = ("/api/comfyver/gc", "/api/comfyver/pull", "/api/packqueue/ctl", "/api/download",
                         "/api/downloads/ctl", "/api/repo/enqueue", "/api/relib",
                         "/api/lib/intake", "/api/lib/queue", "/api/lib/queue/ctl",
-                        "/api/uvboot")  # 不属于某个环境的全局动作（入库规划/入库是跨环境的；拉 ComfyUI 源码与补 uv 是给还没有环境的机器用的）
+                        "/api/wfpeek",
+                        "/api/uvboot")  # 不属于某个环境的全局动作（入库规划/入库是跨环境的；wfpeek 是还没建环境时先看工作流；拉 ComfyUI 源码与补 uv 是给还没有环境的机器用的）
         if not name and u.path not in GLOBAL_PATHS and u.path not in ENGINE_PATHS:  # gc/引擎池/队列控制是全局的
             self._json({"ok": False, "msg": "缺少 name"}, 400)
             return
@@ -1348,6 +1349,25 @@ class Handler(BaseHTTPRequestHandler):
                 return
             paths.log(cfg, f"web node {name}: {node} -> {'on' if on else 'off'}")
             self._json({"ok": True, "msg": f"{node} 已{'启用' if on else '停用'}，下次启动/重载生效", **res})
+        elif u.path == "/api/wfpeek":
+            # 无环境也能用的只读预览：给「新建环境」向导看这份工作流要什么
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads((self.rfile.read(length) or b"{}").decode("utf-8"))
+            except ValueError:
+                self._json({"ok": False, "msg": "请求体不是合法 JSON"}, 400)
+                return
+            doc, err = _wf_doc(body)
+            if err:
+                self._json({"ok": False, "msg": err}, 400)
+                return
+            try:
+                res = workflow.peek(doc)
+            except SystemExit as exc:
+                self._json({"ok": False, "msg": str(exc)}, 400)
+                return
+            paths.log(cfg, f"web wfpeek: nodes={res['nodes']} types={len(res['types'])}")
+            self._json({"ok": True, **res})
         elif u.path == "/api/wfanalyze":
             length = int(self.headers.get("Content-Length") or 0)
             try:
