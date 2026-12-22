@@ -3,7 +3,7 @@
 **ComfyUI 多环境农场** —— 每个环境对应一份清单，目录由管理器依据清单物化。多环境并行互不冲突：引擎、源码、节点包各存一份共用，模型仅记录路径、不做复制。
 
 <p>
-  <img alt="version" src="https://img.shields.io/badge/version-0.11.54-blue">
+  <img alt="version" src="https://img.shields.io/badge/version-0.11.55-blue">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-lightgrey">
   <img alt="python" src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white">
   <img alt="deps" src="https://img.shields.io/badge/dependencies-0-brightgreen">
@@ -194,6 +194,7 @@ python app\cli.py relink      # 整包迁移至其他磁盘/机器后重挂 junc
 
 | 版本 | 要点 |
 |---|---|
+| v0.11.55 | 补掉干净机器上的第一个死结：新建向导弹层（⓪ 屏）在没有任何源码快照、或引擎池为空时，「开始建」直接失败，而原提示指向的「换版本」面板在没有环境时根本打不开（`cvOpen` 里 `if (!selected) return`）。现在这两处就地给出口——没有快照出现「先拉一版 ComfyUI 源码」（走同一个 `/api/comfyver/pull`，拉完自动重建表单），没有引擎出现「去建一个引擎」（收起弹层跳到引擎池卡片）；缺什么就把「开始建」禁用，说明文字跟着换 |
 | v0.11.54 | 把「缺节点」拆成两类：至少有一个**激活**节点用到它（真拦执行），和用到它的节点**全被旁路/静音**（不拦执行，只是界面上标红）。实测同一份 97 节点模板里 70 个是旁路，两个测试环境的「缺 1」其实全是旁路备注节点。顺带修 `/api/wfanalyze` 把命中数覆盖掉信封 `ok` 的问题（一个节点都不命中时会误报「分析失败」） |
 | v0.11.53 | 复测工作流体检页（与新建向导 ⓪ 屏共用同一个 `analyze`）：修复后明细行里 `BasicGuider`/`KSampler`/`VAEDecode` 全部带「核心」徽章，缺 4 个时「安装缺失包（1）」按钮正常出现、缺 1 个无包线索时正确不出现，没有同类误报。顺带修环境卡片的 `ComfyUI` 一栏：`profile.toml` 字段为空时不再显示成「—」，退回物化记录里的源码目录名 |
 | v0.11.52 | 修掉核心节点被误报成「缺」：`profile.toml` 的 `comfyui` 为空时，节点索引拿不到源码树，`KSampler`/`UNETLoader`/`VAEDecode` 一律被算成「说不出来源」（实测同一份工作流从 6/35 变成 34/35）。现在退回 `materialize.json` 的 `source_worktree` 兜底。另在建环境里补了起点说明：新环境是从零链接节点包的，装过的包留在共享池，下一个环境直接链接不再下载 |

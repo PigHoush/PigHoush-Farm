@@ -2799,6 +2799,8 @@ async function newWfBuildForm() {
     box.innerHTML = `<div class="summary" style="margin:10px 0 0;color:#e5655f">读快照/引擎失败：${esc(e.message)}</div>`;
     return;
   }
+  const noSnap = snaps.length === 0;
+  const noEng = engs.length === 0;
   const snapOpts = snaps.map(s => {
     const who = (s.envs || []).length ? ` · 已被 ${esc(s.envs.join('、'))} 使用` : ' · 没有环境在用';
     return `<option value="${esc(s.path)}">${esc(String(s.commit || '').slice(0, 7))} · ComfyUI ${esc(s.version || '?')} · ${esc(String(s.mb || '?'))} MB${who}</option>`;
@@ -2806,20 +2808,40 @@ async function newWfBuildForm() {
   const engOpts = engs.map(e =>
     `<option value="${esc(e.id)}"${e.exe_ok ? '' : ' disabled'}>${esc(e.id)} · py${esc(e.python || '?')} · torch ${esc(e.torch || '?')}${e.exe_ok ? '' : '（无 python）'}</option>`
   ).join('') || '<option value="">引擎池是空的</option>';
+  // 干净机器上这两样都是空的（源码快照与引擎都在本机，没有就建不了环境）。
+  // 别只把下拉写成「没有本地快照」就完事：新用户会直接点「开始建」撞墙，
+  // 而且原来的提示指向「换版本」——那个面板在没有环境时根本打不开（cvOpen 里 if (!selected) return）。
+  // 所以这里就地给两个能推进的按钮，不要求先去别处。
+  const blocker = noSnap ? '还没有 ComfyUI 源码快照' : (noEng ? '引擎池是空的' : '');
+  const readyBtn = noSnap
+    ? '<button class="btn primary" id="btnWfPullSrc">先拉一版 ComfyUI 源码</button>' : '';
+  const engBtn = noEng ? '<button class="btn" id="btnWfGoEngine">去建一个引擎</button>' : '';
+  const buildHint = blocker
+    ? `${blocker}。这两样都在本机：源码决定 ComfyUI 是哪一版，引擎决定用哪套 python / torch。`
+    : '快照是 ComfyUI 源码，环境从它长出来；引擎决定用哪套 python / torch。建完能直接启动，也可以先看预检。';
   box.innerHTML = `<div style="margin-top:10px;border-top:1px solid var(--dy-hairline);padding-top:10px">
       <div class="toolbar" style="padding:0 0 8px;gap:8px;flex-wrap:wrap">
         <input id="newEnvName" class="inp" style="width:210px" value="${esc(newWfDefaultEnvName())}" placeholder="新环境名">
         <select id="newEnvSrc" class="inp" style="width:390px">${snapOpts}</select>
         <select id="newEnvEng" class="inp" style="width:330px">${engOpts}</select>
-        <button class="btn primary" id="btnWfStart">开始建</button>
+        <button class="btn primary" id="btnWfStart"${blocker ? ' disabled' : ''}>开始建</button>
+        ${readyBtn}${engBtn}
         <button class="btn" id="btnWfClose">收起</button>
       </div>
-      <div class="summary" id="newWfBuildMsg" style="margin:0">快照是 ComfyUI 源码，环境从它长出来；引擎决定用哪套 python / torch。建完能直接启动，也可以先看预检。</div>
+      <div class="summary" id="newWfBuildMsg" style="margin:0">${buildHint}</div>
       <div class="summary" style="margin:2px 0 0;opacity:.72">第一次建这类环境时要现场装的包最多；装过的包会留在节点池里，下一个同类环境直接复用。</div>
       <div id="newWfSteps"></div>
     </div>`;
   document.getElementById('btnWfClose').onclick = () => { newWfBuildOpen = false; newWfBuildBar(); };
-  document.getElementById('btnWfStart').onclick = newWfStart;
+  if (noSnap) document.getElementById('btnWfPullSrc').onclick = newWfPullSource;
+  if (noEng) {
+    document.getElementById('btnWfGoEngine').onclick = () => {
+      document.getElementById('dlg').style.display = 'none';
+      const t = document.getElementById('cardEngines');
+      if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
+  }
+  if (!blocker) document.getElementById('btnWfStart').onclick = newWfStart;
 }
 
 function newWfStepsHtml(d) {
@@ -2837,6 +2859,44 @@ function newWfStepsHtml(d) {
   return rows + live;
 }
 
+// 零资产时在这块就地拉一版 ComfyUI 源码：干净机器上没有快照，环境就没有来源。
+// 走的是同一个 /api/comfyver/pull（和「换版本」面板共用后端），区别只是入口在这里，
+// 不需要先有一个环境才能点（cvOpen 里 if (!selected) return，零环境时打不开）。
+async function newWfPullSource() {
+  const msg = document.getElementById('newWfBuildMsg');
+  const btn = document.getElementById('btnWfPullSrc');
+  if (btn) { btn.disabled = true; btn.textContent = '拉取中…'; }
+  msg.textContent = '正在读远端版本清单…';
+  let ref = '';
+  try {
+    const cv = await (await fetch('/api/comfyver', { cache: 'no-store' })).json();
+    const tags = cv.tags || [];
+    ref = (tags[0] && tags[0].tag) || '';
+    if (!ref) {
+      msg.textContent = `远端版本读不到：${cv.tags_msg || '可能是网络'}。可以先把代理写进 config.json 的 net.proxy 再试。`;
+      if (btn) { btn.disabled = false; btn.textContent = '先拉一版 ComfyUI 源码'; }
+      return;
+    }
+    msg.textContent = `正在取 ${ref}：首次要先建本地镜像（约 25 MB），之后每版只摊源码…`;
+    const r = await fetch('/api/comfyver/pull', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ref }),
+    });
+    const d = await r.json();
+    if (!d.ok) {
+      msg.textContent = d.msg || '拉取失败';
+      if (btn) { btn.disabled = false; btn.textContent = '先拉一版 ComfyUI 源码'; }
+      return;
+    }
+    await newWfBuildForm();   // 重建表单：快照下拉里就会出现它
+    const m2 = document.getElementById('newWfBuildMsg');
+    if (m2) m2.textContent = `快照就绪：${d.commit12}（ComfyUI ${d.version || '?'}）。下一步要有引擎。`;
+  } catch (e) {
+    msg.textContent = '拉取失败：' + e.message;
+    if (btn) { btn.disabled = false; btn.textContent = '先拉一版 ComfyUI 源码'; }
+  }
+}
+
 async function newWfStart() {
   const nameEl = document.getElementById('newEnvName');
   const srcEl = document.getElementById('newEnvSrc');
@@ -2845,8 +2905,8 @@ async function newWfStart() {
   const btn = document.getElementById('btnWfStart');
   const name = (nameEl.value || '').trim();
   if (!name) { msg.textContent = '先给个环境名'; nameEl.focus(); return; }
-  if (!srcEl.value) { msg.textContent = '没有可用的 ComfyUI 快照，先去「换版本」拉一版'; return; }
-  if (!engEl.value) { msg.textContent = '没有可用的引擎，先去「新建引擎」'; return; }
+  if (!srcEl.value) { msg.textContent = '没有可用的 ComfyUI 快照：点「先拉一版 ComfyUI 源码」'; return; }
+  if (!engEl.value) { msg.textContent = '没有可用的引擎：点「去建一个引擎」'; return; }
   btn.disabled = true;
   msg.textContent = '已提交，正在建 …';
   try {
