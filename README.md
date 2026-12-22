@@ -5,7 +5,7 @@
 **手上只有一份工作流、没有整合包，也能开工**：先把这份 json 要哪些节点、哪些模型只读算清楚，再一步建出能跑它的环境——缺的包自动装，缺什么在开跑前就写在脸上。
 
 <p>
-  <img alt="version" src="https://img.shields.io/badge/version-1.0.0-blue">
+  <img alt="version" src="https://img.shields.io/badge/version-1.0.1-blue">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-lightgrey">
   <img alt="python" src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white">
   <img alt="deps" src="https://img.shields.io/badge/dependencies-0-brightgreen">
@@ -101,7 +101,11 @@ Python / Torch / CUDA 的组合集中在一张表中，各引擎的占用环境�
 
 ![预检](docs/images/preflight.png)
 
-*H3-视频的预检：18 项通过、2 项提醒、0 项阻断。截图里的 `D:` 为示例盘位。*
+*H3-复仇者-测试的预检：13 项通过、1 项提醒、0 项阻断。那条提醒来自快照本身——这份快照没有 `.git`、也没有 `.farm-comfyver.json`，版本按目录名推定为 `63be2f9b82ad`，界面如实写明「推定」，不冒充真 commit。*
+
+![环境运行中](docs/images/run.png)
+
+*预检过了就启动：状态变成「运行中 · pid」，端口活着——浏览器打开 `127.0.0.1:8192` 就是这套环境自己的 ComfyUI，与同机其他环境互不干扰。*
 
 ### 装依赖与撤回
 
@@ -279,6 +283,7 @@ python app\cli.py relink      # 整包迁移至其他磁盘/机器后重挂 junc
 
 | 版本 | 要点 |
 |---|---|
+| v1.0.1 | 修一个把「没记版本」当成「不可还原」的假阻断。1.0.0 之前建的快照环境（既无 `.git`、也无 `.farm-comfyver.json`）预检必报一条 `block`：「ComfyUI 源码：不是 git 仓库，无法按 commit 还原」——而 `sources\wt\<commit12>` 的目录名本身就是 commit，版本完全够推定。`scan.git_info()` 新增 `allow_name_hint`：目录名匹配 7~40 位 hex 时返回 `pinned/assumed`，预检改走「提醒」并如实写「按快照目录名推定」，不冒充真 commit。这个开关**只对 ComfyUI 主源码开启**——`scan_nodes()` 也走同一个函数，一并开启会把碰巧像哈希的节点目录误认成快照。六个环境实测全部 `block=0` |
 | v1.0.0 | 第一个正式版。承诺的是同一件事：**一台干净的 Windows 机器，只有这一份工具加一份工作流，也能把环境建起来跑**。这一版把三件事收了尾——① 手上只有一份 `.json` 也能开工：先只读算清它要哪些节点、哪些模型（不启动 ComfyUI、不改环境），缺口按来源包分组，没写来源包的按社区映射表猜，再从零建出能跑它的环境；② 服务不再跟着调用它的终端一起退出（改用系统服务派生进程，此前每 3–30 分钟被宿主带走一次）；③ 验收脚本不再往系统盘扔垃圾——全量验收要占 13~14 GB，工作根与 uv/pip 缓存默认改到仓库所在盘。发版前在干净目录 clone 跑完 11 步全量验收（真下 2.85 GB 引擎、预检 12/15 阻断 0），CI 全绿 |
 | v0.11.60 | 把「Farm 老是自己关掉」这件事从根上修了。日志里每一代 `serve` 的父进程都是 agent 的 `pwsh`，宿主一退出它就消失，间隔 3–30 分钟，留一串「上次没有退出来」。原来的 `start-farm.ps1` 用 `Start-Process` 起，子进程还挂在调用方的进程树上；检测到再危险也只是提示一句「请双击 bat」。现在统一走 `Win32_Process.Create`（由系统服务派生，不挂在当前 shell 的进程树上），环境变量（`PATH`、`GIT_PYTHON_GIT_EXECUTABLE`）通过一份 `cache\_spawn-farm.cmd` 带过去；WMI 起不来时退回 `Start-Process`。原来那个 `watchdog.py --injob` 判据不再参与决策——它只看 `IsProcessInJob`，而用受限令牌 + 主动杀进程树的沙箱里进程根本不在 job 里，永远报 `N`，但服务照样死（实测日志每代都写「作业=N」，然后每 3–30 分钟消失一次）。踩坑记录：函数参数别叫 `$Args`，那是 PowerShell 自动变量，即使写进 `param` 也会被覆盖成空数组，拼出的命令行会丢掉脚本路径，`python.exe` 无参数启动挂在交互式解释器里 |
 | v0.11.59 | 全量验收真跑通了，顺带修掉验收脚本里三处会「自己骗自己」的地方。第一次 `-Full` 卡在建环境 400，`/api/job` 里那句真话被 `Invoke-RestMethod` 丢了，只剩「Bad Request」——补 `Err-Text`，7 处 catch 现在都带服务端 msg。查下去发现三处：① create 的 `source` 要快照**目录绝对路径**（后端 `Path(source)` 直接用），脚本传的是目录名，所以 create 后台线程直接失败；而返回的 `{"ok":true}` 是排队成功，不是建成功。② create 是后台线程，脚本没等 job done 就调 materialize，拿到的「环境不存在」是假错误，把真正的「源码路径不对」盖掉了——现在先等 create job，失败就停。③ 判断物化完成用的是 `$mj.done`，但 `/api/job` 根本没有 `done` 字段，物化成功也会被判失败——改看 `status -eq 'done'`。另外：`-Full` 时缺 uv 会自己走 `POST /api/uvboot` 补（新 clone 的仓里不带 uv.exe），uv 没补上就跳过建引擎不再白等；有失败时临时目录保留供排查（含 `logs\farm.log`），不再连现场一起删。终验 11 步全过：clone 2.6 MB、快照 3 秒、uv 15 MB、引擎 2.85 GB（torch 2.13.0+cu130 / CUDA 13.0）、物化装 75 个依赖、预检 12/15 block 0 |
