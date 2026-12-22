@@ -3,7 +3,7 @@
 **ComfyUI 多环境农场** —— 每个环境对应一份清单，目录由管理器依据清单物化。多环境并行互不冲突：引擎、源码、节点包各存一份共用，模型仅记录路径、不做复制。
 
 <p>
-  <img alt="version" src="https://img.shields.io/badge/version-0.11.55-blue">
+  <img alt="version" src="https://img.shields.io/badge/version-0.11.56-blue">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-lightgrey">
   <img alt="python" src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white">
   <img alt="deps" src="https://img.shields.io/badge/dependencies-0-brightgreen">
@@ -89,6 +89,18 @@ Python / Torch / CUDA 的组合集中在一张表中，各引擎的占用环境�
 6. 物化 → 完成后自动体检并安装基础依赖 → 启动。
 
 > 界面本身零第三方依赖，本机存在 **Python 3.11+** 即可启动；引擎可在界面内创建，不存在「必须先有引擎才能打开界面」的阻塞。
+
+### 国内网络：换 Python 包源
+
+装引擎要装一批普通 Python 包（numpy、pillow、ComfyUI 的 requirements、节点包依赖），默认走 `pypi.org`，国内常常慢到装不完一台引擎。改 `config.json` 一行即可：
+
+```json
+"net": { "pypi_index": "https://pypi.tuna.tsinghua.edu.cn/simple" }
+```
+
+留空 = 官方源。界面上「引擎池」标题下面会显示当前用的源，换成镜像后会带一个「镜像」标记。其他可用镜像：阿里 `https://mirrors.aliyun.com/pypi/simple`、腾讯 `https://mirrors.cloud.tencent.com/pypi/simple`、中科大 `https://pypi.mirrors.ustc.edu.cn/simple`。
+
+**torch 三件套不受这项影响**，固定从 `download.pytorch.org` 装：镜像上的 torch 是 CPU 轮子，混进同一次解析就会把 GPU 版顶掉，装完 `torch.version.cuda` 是 `None`，界面上全绿、跑图才发现没卡。
 
 ---
 
@@ -194,6 +206,7 @@ python app\cli.py relink      # 整包迁移至其他磁盘/机器后重挂 junc
 
 | 版本 | 要点 |
 |---|---|
+| v0.11.56 | 补上国内网络的第一步：装引擎要装的普通 Python 包（numpy / pillow / ComfyUI requirements / 节点包依赖）原来把 `https://pypi.org/simple` 硬写在 6 个模块 9 处，官方源在国内常常慢到装不完一台引擎。现在收敛成 `config.net.pypi_index` 一个配置项（`paths.pypi_index`），缺省仍是官方源；**torch 三件套不跟着走**，仍固定从 `download.pytorch.org` 装——镜像上的 torch 是 CPU 轮子，混进同一次解析就会把 GPU 版顶掉。「引擎池」标题下多一行显示当前源，换镜像时带「镜像」标记。实测清华源装 `six`：解析 555 ms、下载 71 ms |
 | v0.11.55 | 补掉干净机器上的第一个死结：新建向导弹层（⓪ 屏）在没有任何源码快照、或引擎池为空时，「开始建」直接失败，而原提示指向的「换版本」面板在没有环境时根本打不开（`cvOpen` 里 `if (!selected) return`）。现在这两处就地给出口——没有快照出现「先拉一版 ComfyUI 源码」（走同一个 `/api/comfyver/pull`，拉完自动重建表单），没有引擎出现「去建一个引擎」（收起弹层跳到引擎池卡片）；缺什么就把「开始建」禁用，说明文字跟着换 |
 | v0.11.54 | 把「缺节点」拆成两类：至少有一个**激活**节点用到它（真拦执行），和用到它的节点**全被旁路/静音**（不拦执行，只是界面上标红）。实测同一份 97 节点模板里 70 个是旁路，两个测试环境的「缺 1」其实全是旁路备注节点。顺带修 `/api/wfanalyze` 把命中数覆盖掉信封 `ok` 的问题（一个节点都不命中时会误报「分析失败」） |
 | v0.11.53 | 复测工作流体检页（与新建向导 ⓪ 屏共用同一个 `analyze`）：修复后明细行里 `BasicGuider`/`KSampler`/`VAEDecode` 全部带「核心」徽章，缺 4 个时「安装缺失包（1）」按钮正常出现、缺 1 个无包线索时正确不出现，没有同类误报。顺带修环境卡片的 `ComfyUI` 一栏：`profile.toml` 字段为空时不再显示成「—」，退回物化记录里的源码目录名 |

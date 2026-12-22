@@ -81,6 +81,16 @@ def plan(source_py: Path, engine_py: Path) -> dict:
     }
 
 
+def _idx(env: dict) -> str:
+    """本批安装该走哪个索引。
+
+    env 是 `_engine._env_for_uv` 造的，里面的 `UV_INDEX_URL` 已经是 `config.net.pypi_index`
+    （缺省 pypi 官方）。命令行的 `--index-url` 以前写死 pypi.org，换镜像时就漏了这几处；
+    从 env 读可以保证两处永远一致。
+    """
+    return env.get("UV_INDEX_URL") or _paths.DEFAULT_PYPI
+
+
 def _uv_install_target(uv: Path, pyexe: Path, target: Path, specs: list[str], log_file: Path, env: dict) -> tuple[list[str], list[str]]:
     """一批一批装进 --target；失败的退回逐个试，确认到底是哪几个装不上。"""
     ok: list[str] = []
@@ -92,7 +102,7 @@ def _uv_install_target(uv: Path, pyexe: Path, target: Path, specs: list[str], lo
             str(uv), "pip", "install",
             "--target", str(target),
             "--python", str(pyexe),
-            "--index-url", "https://pypi.org/simple",
+            "--index-url", _idx(env),
             "--link-mode", "copy",
             *batch,
         ]
@@ -105,7 +115,7 @@ def _uv_install_target(uv: Path, pyexe: Path, target: Path, specs: list[str], lo
                 str(uv), "pip", "install",
                 "--target", str(target),
                 "--python", str(pyexe),
-                "--index-url", "https://pypi.org/simple",
+                "--index-url", _idx(env),
                 "--link-mode", "copy",
                 one,
             ]
@@ -159,7 +169,7 @@ def _pin_pass(uv: Path, pyexe: Path, target: Path, specs: list[str], log_file: P
             str(uv), "pip", "install",
             "--target", str(target),
             "--python", str(pyexe),
-            "--index-url", "https://pypi.org/simple",
+            "--index-url", _idx(env),
             "--link-mode", "copy",
             "--no-deps",
             *specs[i : i + CHUNK],
@@ -200,7 +210,7 @@ def build(cfg: dict, dirs: dict, name: str, source_py: Path, engine_py: Path, dr
         return {"plan": p, "dry_run": True}
 
     uv = _engine.uv_bin(cfg)
-    env = _engine._env_for_uv(cfg, deps, "https://pypi.org/simple")
+    env = _engine._env_for_uv(cfg, deps, _paths.pypi_index(cfg))
     shielded = [r["name"] for r in p["missing"] if r["name"].lower() in SHIELD]
     specs = [
         f"{r['name']}=={r['version']}"

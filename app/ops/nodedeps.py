@@ -136,8 +136,11 @@ def _uv_install(uv: Path, eng_py: Path, deps: Path, specs: list[str], log_file: 
     deps.mkdir(parents=True, exist_ok=True)
 
     def _run(batch: list[str], pinned: bool) -> int:
+        # 索引从 env 里读，不再写死 pypi.org：env 由 `_engine._env_for_uv` 造，其中的
+        # UV_INDEX_URL 已经是 `config.net.pypi_index`（缺省官方源），两处各写一份会不同步。
+        index = env.get("UV_INDEX_URL") or _paths.DEFAULT_PYPI
         cmd = [str(uv), "pip", "install", "--target", str(deps), "--python", str(eng_py),
-               "--index-url", "https://pypi.org/simple", "--link-mode", "copy"]
+               "--index-url", index, "--link-mode", "copy"]
         if pinned and constraints and constraints.exists():
             cmd += ["-c", str(constraints)]
         return _engine._run(cmd + batch, log_file, env=env)
@@ -201,7 +204,7 @@ def install(cfg: dict, dirs: dict, name: str, node: str, specs: list[str] | None
     shielded = [s for s in specs if _shielded(s)]
     todo = [s for s in specs if not _shielded(s)]
     uv = _engine.uv_bin(cfg)
-    env = _engine._env_for_uv(cfg, deps, "https://pypi.org/simple")
+    env = _engine._env_for_uv(cfg, deps, _paths.pypi_index(cfg))
 
     # uv 装进已有 --target 会告警「target 已存在」，这是正常现象，不是失败
     constraints = pdir / "state" / "engine-constraints.txt"

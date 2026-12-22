@@ -984,6 +984,13 @@ def collect(cfg: dict, dirs: dict) -> dict:
         },
         "envs": envs,
         "shared": shared,
+        # 装包走哪个源：界面拿这个在引擎池旁边显示一行，国内用户看得出该改哪里。
+        # torch 索引不在这里——它固定 pytorch 官方，改 pypi 镜像不影响它。
+        "net": {
+            "pypi_index": paths.pypi_index(cfg),
+            "pypi_mirror": paths.is_mirror_index(cfg),
+            "proxy": bool(str((cfg.get("net") or {}).get("proxy") or "").strip()),
+        },
         "gpu": _gpu(),
         "now": datetime.now().strftime("%H:%M:%S"),
         "farm_log": _tail(dirs["logs"] / "farm.log", 10),

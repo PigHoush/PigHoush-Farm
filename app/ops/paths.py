@@ -61,6 +61,29 @@ def cfg_path(cfg: dict, *keys: str, default: str = "") -> Path:
     return Path(expand(raw, cfg)) if raw else Path("")
 
 
+DEFAULT_PYPI = "https://pypi.org/simple"
+
+
+def pypi_index(cfg: dict) -> str:
+    """pip / uv 装普通 Python 包用的索引，唯一来源。
+
+    torch 三件套**不**走这里：它在 `engine.build` 里单独 `--index-url <torch 官方> --no-deps`
+    装，再回来补依赖。两源都能给 2.13.0，混在一次解析里 uv 会挑 pypi 那个 CPU 轮子
+    （装完 `torch.version.cuda` 是 None，界面上全绿、跑图才发现没卡）。所以这里换镜像
+    只影响 numpy / pillow / 节点包依赖这类普通包，不会把 torch 拽成 CPU 版。
+
+    国内网络下 `pypi.org` 常常几十 KB/s 甚至连不上，装一台引擎要几十分钟：
+    改 `config.json` 的 `net.pypi_index` 即可（如 `https://pypi.tuna.tsinghua.edu.cn/simple`）。
+    """
+    raw = str(((cfg.get("net") or {}).get("pypi_index")) or "").strip()
+    return (raw or DEFAULT_PYPI).rstrip("/")
+
+
+def is_mirror_index(cfg: dict) -> bool:
+    """当前 pypi 索引是不是换了非官方源——界面拿它决定要不要提示一句。"""
+    return pypi_index(cfg).lower().rstrip("/") != DEFAULT_PYPI
+
+
 def expand(value: str, cfg: dict) -> str:
     return (
         str(value)

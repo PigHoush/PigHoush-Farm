@@ -192,7 +192,11 @@ def build(
     staging = dirs["engines"] / f".build-{eng_id}"
     log_file = staging / "install.log"
 
-    env_py = _env_for_uv(cfg, staging, "https://pypi.org/simple")
+    # 普通 Python 包的索引（numpy / pillow / ComfyUI 基础依赖 / 额外依赖）统一走 config.net.pypi_index，
+    # 缺省是 pypi 官方。torch 三件套不在这里：它下面单独用 torch_index 装。
+    from .paths import pypi_index
+
+    env_py = _env_for_uv(cfg, staging, pypi_index(cfg))
     env_torch = _env_for_uv(cfg, staging, torch_index)
     def step(msg: str) -> None:
         # 装一台引擎要好几分钟，界面得看得见走到哪一步：每步都往回调里塞一行
@@ -294,7 +298,7 @@ def build(
         [
             str(uv), "pip", "install",
             "--python", str(pyexe),
-            "--index-url", "https://pypi.org/simple",
+            "--index-url", pypi_index(cfg),
             "--link-mode", "copy",
             "--break-system-packages",
             *torch_deps,
@@ -314,7 +318,7 @@ def build(
             [
                 str(uv), "pip", "install",
                 "--python", str(pyexe),
-                "--index-url", "https://pypi.org/simple",
+                "--index-url", pypi_index(cfg),
                 "--link-mode", "copy",
                 "--break-system-packages",
                 "-r", str(base_req),
@@ -330,7 +334,7 @@ def build(
             [
                 str(uv), "pip", "install",
                 "--python", str(pyexe),
-                "--index-url", "https://pypi.org/simple",
+                "--index-url", pypi_index(cfg),
                 "--link-mode", "copy",
                 "--break-system-packages",
                 *extra,

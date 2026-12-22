@@ -400,6 +400,7 @@
       <h2>引擎池 <span class="summary" style="font-weight:400">python + torch + cu 的组合；多环境共用同一份，不复制</span>
         <button class="btn xs" id="btnEngNew" style="margin-left:8px">新建引擎</button></h2>
       <div class="summary" id="engJob" style="margin:0 0 8px"></div>
+      <div class="summary" id="engSource" style="margin:0 0 8px;opacity:.72">装包源：—</div>
       <div id="engList" class="empty" style="padding:6px 0">—</div>
     </section>
 
@@ -558,6 +559,19 @@ function render() {
     if (pre.dataset.for !== env.name) { pre.style.display = 'none'; pre.dataset.for = ''; }
     const ov = document.getElementById('ovl');
     if (ov.dataset.for !== env.name) { ov.style.display = 'none'; ov.dataset.for = ''; }
+  }
+
+  // 装包源：换过镜像就标出来（国内网络下官方 pypi 常常慢到装不完一台引擎）。
+  // torch 不跟着它走，所以这里明说一句「torch 固定 pytorch 官方」，免得有人以为换镜像会把 torch 也换掉。
+  const net = state.net || {};
+  const srcEl = document.getElementById('engSource');
+  if (srcEl) {
+    if (net.pypi_index) {
+      srcEl.innerHTML = `装包源：${esc(net.pypi_index)}${net.pypi_mirror ? ' <span class="bdg">镜像</span>' : ''}`
+        + '<span style="opacity:.72"> · torch 三件套固定从 download.pytorch.org 装，不受这项影响</span>';
+    } else {
+      srcEl.textContent = '装包源：—';
+    }
   }
 
   document.getElementById('shareKv').innerHTML = `

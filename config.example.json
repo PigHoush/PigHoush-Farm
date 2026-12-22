@@ -15,7 +15,7 @@
     "name": "PigHoush Farm",
     "name_zh": "农场",
     "subtitle": "ComfyUI 多环境农场",
-    "version": "0.11.55",
+    "version": "0.11.56",
     "port": 8819,
     "host": "127.0.0.1",
     "open_browser": true
@@ -62,8 +62,18 @@
     "torch_wheels": "<ROOT>/cache/torch-wheels"
   },
   "net": {
-    "_readme": "装缺失节点包要访问 Comfy Registry 与 GitHub。proxy 留空=不走代理。",
+    "_readme": [
+      "装缺失节点包要访问 Comfy Registry 与 GitHub；装 Python 包（numpy / pillow / ComfyUI 依赖 / 节点包依赖）走 pypi_index。",
+      "proxy 留空=不走代理；只影响本工具自己的请求与 git clone，不改系统设置。",
+      "pypi_index 留空 = https://pypi.org/simple（官方）。国内网络下官方源常常几十 KB/s 甚至连不上，装一台引擎要几十分钟，可改成镜像：",
+      "  清华  https://pypi.tuna.tsinghua.edu.cn/simple",
+      "  阿里  https://mirrors.aliyun.com/pypi/simple",
+      "  腾讯  https://mirrors.cloud.tencent.com/pypi/simple",
+      "  中科大 https://pypi.mirrors.ustc.edu.cn/simple",
+      "注意：镜像只用于普通 Python 包。torch 三件套固定从 download.pytorch.org 装（镜像上的 torch 是 CPU 轮子，装上去跑图才发现没有 CUDA），这一项不控制它。"
+    ],
     "registry": "https://api.comfy.org",
+    "pypi_index": "",
     "proxy": ""
   }
 }

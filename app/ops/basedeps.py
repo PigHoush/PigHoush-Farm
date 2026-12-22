@@ -201,7 +201,7 @@ def install(cfg: dict, dirs: dict, name: str) -> dict:
 
     eng_py = _nodedeps.engine_python(dirs, name)
     uv = _engine.uv_bin(cfg)  # 抛 SystemExit 是可接受的：调用方在后台线程里 catch
-    env = _engine._env_for_uv(cfg, deps, "https://pypi.org/simple")
+    env = _engine._env_for_uv(cfg, deps, _engine.pypi_index(cfg))
 
     constraints = state / "engine-constraints.txt"
     try:
