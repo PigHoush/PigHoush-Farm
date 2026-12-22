@@ -1064,29 +1064,45 @@ let wfLast = null;  // 上一次分析用的入参，安装完成包要拿它重
 
 function wfRender(d) {
   const sum = document.getElementById('wfSum');
-  sum.innerHTML = `${d.total_types} 种节点 · 命中 <b>${d.ok}</b>`
-    + (d.missing ? ` · <span style="color:#e0b25a">缺 ${d.missing}</span>` : ' · 一个不缺')
+  const hit = (d.hit != null ? d.hit : d.ok);
+  const blocking = d.missing_blocking || 0;
+  const parked = d.missing_parked || 0;
+  sum.innerHTML = `${d.total_types} 种节点 · 命中 <b>${hit}</b>`
+    + (blocking ? ` · <span style="color:#e0b25a">缺 ${blocking}（拦执行）</span>`
+                : ' · <span style="color:#4caf7d">激活节点全齐</span>')
+    + (parked ? ` · <span style="color:#8a93a3">另有 ${parked} 种只出现在被旁路/静音的节点上，不影响运行</span>` : '')
     + (d.ui_only ? ` · ${d.ui_only} 个为界面节点/子图，无需安装` : '');
   const pkgs = Object.entries(d.missing_by_package || {});
   const unknown = d.missing_unknown || [];
-  const pkgHtml = pkgs.length ? `<div class="summary" style="margin:8px 0 4px">缺失的按工作流里记的包线索分组（点下面按钮：先预演，再装）</div>`
+  const pkgHtml = pkgs.length ? `<div class="summary" style="margin:8px 0 4px">缺的按工作流里记的包线索分组（点下面按钮：先预演，再装）</div>`
     + pkgs.map(([k, v]) => `<div class="pf-row warn"><span class="mk">!</span><span class="dt mono">${esc(k)}</span><span class="it" style="text-align:right">${v.length} 个节点</span></div>`).join('')
     : '';
   const unkHtml = unknown.length ? `<div class="pf-row warn"><span class="mk">?</span><span class="dt mono">${unknown.map(esc).join('、')}</span><span class="it" style="text-align:right">工作流里没写来源</span></div>` : '';
+  const parkedPkgs = Object.entries(d.parked_by_package || {});
+  const parkedUnknown = d.parked_unknown || [];
+  const parkedHtml = (parkedPkgs.length || parkedUnknown.length)
+    ? `<div class="summary" style="margin:12px 0 4px;color:#8a93a3">以下只在被旁路/静音的节点上用到，装不装都不影响这次运行</div>`
+      + parkedPkgs.map(([k, v]) => `<div class="pf-row"><span class="mk" style="color:#8a93a3">·</span><span class="dt mono" style="color:#8a93a3">${esc(k)}</span><span class="it" style="text-align:right;color:#8a93a3">${v.length} 个节点</span></div>`).join('')
+      + (parkedUnknown.length ? `<div class="pf-row"><span class="mk" style="color:#8a93a3">·</span><span class="dt mono" style="color:#8a93a3">${parkedUnknown.map(esc).join('、')}</span><span class="it" style="text-align:right;color:#8a93a3">工作流里没写来源</span></div>` : '')
+    : '';
   const rows = d.rows.map(r => {
     const tag = r.found === 'core' ? '<span class="bdg pk">核心</span>'
       : r.found ? `<span class="bdg">${esc(r.found)}</span>`
-      : r.ui_only ? '<span class="bdg">界面节点</span>' : '<span class="bdg src">缺</span>';
-    return `<div class="pf-row ${r.missing ? 'block' : 'ok'}">
-      <span class="mk">${r.missing ? '✕' : '✓'}</span>
+      : r.ui_only ? '<span class="bdg">界面节点</span>'
+      : r.blocking ? '<span class="bdg src">缺</span>' : '<span class="bdg">仅旁路</span>';
+    // 只报「这一种是不是还有节点在跑」。逐行标「旁路 N」在旁路占多数的模板工作流上会满屏噪音，
+    // 而且那是工作流自身的结构，不是这个环境缺什么 —— 体检页只回答后者。
+    const cnt = r.count > 1 ? ` <span class="summary" style="margin:0">×${r.count}</span>` : '';
+    return `<div class="pf-row ${r.blocking ? 'block' : 'ok'}"${r.missing && !r.blocking ? ' style="opacity:.62"' : ''}>
+      <span class="mk">${r.blocking ? '✕' : '✓'}</span>
       <span class="dt mono">${esc(r.type)}</span>
-      <span class="it" style="text-align:right;flex:0 0 320px">${tag}${r.count > 1 ? ` <span class="summary" style="margin:0">×${r.count}</span>` : ''}</span></div>`;
+      <span class="it" style="text-align:right;flex:0 0 320px">${tag}${cnt}</span></div>`;
   }).join('');
   const installBtn = pkgs.length
     ? `<div class="toolbar" style="padding:12px 0 0"><button class="btn primary" id="btnWfInstall">安装缺失包（${pkgs.length}）</button>
         <span class="summary" style="margin:0">先预演：哪些池子里已有（直接复用）、哪些要 clone</span></div>`
     : '';
-  document.getElementById('wfList').innerHTML = pkgHtml + unkHtml + `<div style="margin-top:10px">${rows}</div>` + installBtn;
+  document.getElementById('wfList').innerHTML = pkgHtml + unkHtml + parkedHtml + `<div style="margin-top:10px">${rows}</div>` + installBtn;
   const bi = document.getElementById('btnWfInstall');
   if (bi) bi.onclick = wfPlan;
 }
@@ -2710,10 +2726,15 @@ async function newWfCompare(payload, ref) {
     if (!d || !d.rows) { cmp.innerHTML = ''; newWfMsg((d && d.msg) || '比对失败', 'err'); return; }
     const pkgs = Object.entries(d.missing_by_package || {});
     const unknown = d.missing_unknown || [];
-    const miss = d.missing || 0;
+    const parked = d.missing_parked || 0;
+    const miss = (d.missing_blocking != null ? d.missing_blocking : d.missing) || 0;
+    const hit = (d.hit != null ? d.hit : d.ok);
     const head = miss
-      ? `「${esc(ref)}」里缺 <b>${miss}</b> 个节点（${d.total_types} 种里已有 ${d.ok} 种）`
-      : `「${esc(ref)}」全都有，这份工作流直接能开`;
+      ? `「${esc(ref)}」里缺 <b>${miss}</b> 个节点（${d.total_types} 种里已有 ${hit} 种）`
+      : `「${esc(ref)}」的激活节点全都有，这份工作流直接能开`;
+    const parkedNote = parked
+      ? `<div class="summary" style="margin:2px 0 8px;color:#8a93a3">另有 ${parked} 种只出现在被旁路/静音的节点上，不影响这次运行</div>`
+      : '';
     const pkgHtml = pkgs.length
       ? `<div class="summary" style="margin:8px 0 4px">缺的按工作流里记的来源包分组。真建环境时这些包会自动装，这里只报不改</div>`
         + pkgs.map(([k, v]) => `<div class="pf-row block"><span class="mk">✕</span>`
@@ -2724,7 +2745,7 @@ async function newWfCompare(payload, ref) {
       ? `<div class="pf-row warn"><span class="mk">?</span><span class="dt mono">${esc(unknown.join('、'))}</span>`
         + `<span class="it" style="text-align:right;flex:0 0 280px">工作流里没写来源包；建环境时会按社区映射表自动猜</span></div>`
       : '';
-    cmp.innerHTML = `<div class="summary" style="margin:0 0 8px">${head}</div>${pkgHtml}${unkHtml}`
+    cmp.innerHTML = `<div class="summary" style="margin:0 0 8px">${head}</div>${parkedNote}${pkgHtml}${unkHtml}`
       + '<div class="summary" style="margin:6px 0 10px">以上为只读结论：没有启动 ComfyUI，也没有改动任何环境</div>';
     newWfMsg('分析完成（只读）');
   } catch (e) {

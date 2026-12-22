@@ -1595,13 +1595,16 @@ class Handler(BaseHTTPRequestHandler):
             except SystemExit as exc:
                 self._json({"ok": False, "msg": str(exc)}, 400)
                 return
-            paths.log(cfg, f"web wfanalyze {name}: types={res['total_types']} missing={res['missing']}")
+            paths.log(cfg, f"web wfanalyze {name}: types={res['total_types']} "
+                           f"blocking={res['missing_blocking']} parked={res['missing_parked']}")
             if str(body.get("path") or ""):
                 try:
                     overview.record_check(dirs, name, str(body["path"]), res)
                 except OSError:
                     pass
-            self._json({"ok": True, **res})
+            # res 里的 ok 是「命中几种」，会和信封的 ok（成功与否）撞名 —— 展开时把命中数换名 hit，
+            # 否则命中 0 种时前端会把它当失败（v0.11.54 修）。
+            self._json({"ok": True, **{k: v for k, v in res.items() if k != "ok"}, "hit": res["ok"]})
         elif u.path == "/api/wfplan":
             length = int(self.headers.get("Content-Length") or 0)
             try:

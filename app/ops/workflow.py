@@ -49,6 +49,9 @@ UI_NODES = {
     "GetNode", "SetNode",
 }
 
+# 节点上的 mode：2 = 静音（mute），4 = 旁路（bypass）。这两种都不进执行队列。
+BYPASS_MODES = {2, 4}
+
 
 def _keys_in(files: list[Path]) -> set[str]:
     out: set[str] = set()
@@ -183,12 +186,19 @@ def env_index(dirs: dict, name: str) -> dict:
 
 
 def parse_workflow(doc: dict) -> list[dict]:
-    """取出节点清单：类型 + 工作流自带的包线索（cnr_id / aux_id / ver）。"""
+    """取出节点清单：类型 + 工作流自带的包线索（cnr_id / aux_id / ver）+ 是否被旁路。
+
+    `mode` 是界面上右键节点选的那个开关：0 正常、2 静音（mute）、4 旁路（bypass）。
+    被静音/旁路的节点**不进执行队列**，缺了也不拦着工作流跑起来；但界面上仍要画出这个节点，
+    所以前端加载时缺了会标红。这两个后果不一样，必须分开报，否则会出现「两个环境同样装了
+    四个包，一个报缺 1 个、一个报一个不缺，实际差别只在一个旁路备注节点」这种结论
+    （v0.11.54 实测：97 个节点里 70 个是旁路，凑出来的「缺 1」全落在旁路节点上）。
+    """
     nodes = doc.get("nodes")
     if nodes is None:
-        # API 格式（prompt）：{id: {"class_type": ...}}
+        # API 格式（prompt）：{id: {"class_type": ...}}，这种格式只含真正要执行的节点
         if isinstance(doc, dict) and all(isinstance(v, dict) and "class_type" in v for v in doc.values()):
-            return [{"id": k, "type": v.get("class_type"), "cnr_id": "", "aux_id": "", "ver": ""}
+            return [{"id": k, "type": v.get("class_type"), "cnr_id": "", "aux_id": "", "ver": "", "mode": 0}
                     for k, v in doc.items()]
         return []
     out: list[dict] = []
@@ -196,21 +206,30 @@ def parse_workflow(doc: dict) -> list[dict]:
         if not isinstance(n, dict):
             continue
         props = n.get("properties") or {}
+        try:
+            mode = int(n.get("mode") or 0)
+        except (TypeError, ValueError):
+            mode = 0
         out.append({
             "id": n.get("id"),
             "type": str(n.get("type") or ""),
             "cnr_id": str(props.get("cnr_id") or ""),
             "aux_id": str(props.get("aux_id") or ""),
             "ver": str(props.get("ver") or ""),
+            "mode": mode,
         })
     # 子图内部的节点也要算（type 形如 "xxx" 的自定义子图本身不需要装）
     for sub in (doc.get("definitions") or {}).get("subgraphs") or []:
         for n in sub.get("nodes") or []:
             if isinstance(n, dict):
                 props = n.get("properties") or {}
+                try:
+                    mode = int(n.get("mode") or 0)
+                except (TypeError, ValueError):
+                    mode = 0
                 out.append({"id": n.get("id"), "type": str(n.get("type") or ""),
                             "cnr_id": str(props.get("cnr_id") or ""), "aux_id": str(props.get("aux_id") or ""),
-                            "ver": str(props.get("ver") or "")})
+                            "ver": str(props.get("ver") or ""), "mode": mode})
     return out
 
 
@@ -283,8 +302,13 @@ def analyze(dirs: dict, name: str, doc: dict) -> dict:
         if not t:
             continue
         if t not in seen:
-            seen[t] = {"type": t, "count": 0, "cnr_id": n["cnr_id"], "aux_id": n["aux_id"], "ver": n["ver"]}
+            seen[t] = {"type": t, "count": 0, "active": 0, "bypass": 0,
+                       "cnr_id": n["cnr_id"], "aux_id": n["aux_id"], "ver": n["ver"]}
         seen[t]["count"] += 1
+        if n.get("mode") in BYPASS_MODES:
+            seen[t]["bypass"] += 1
+        else:
+            seen[t]["active"] += 1
         seen[t]["cnr_id"] = seen[t]["cnr_id"] or n["cnr_id"]
         seen[t]["aux_id"] = seen[t]["aux_id"] or n["aux_id"]
 
@@ -299,26 +323,44 @@ def analyze(dirs: dict, name: str, doc: dict) -> dict:
         )
         if not where and not subgraph:
             where = _frontend_hit(cn, idx["packages"], t) if cn.is_dir() else ""
-        rows.append({**row, "found": where, "missing": not where and not subgraph, "ui_only": subgraph})
+        missing = not where and not subgraph
+        # 只有「还有节点是激活状态」的缺失才会拦住执行；全组都被旁路/静音的，缺了也能跑，
+        # 只是界面上会把这个节点标红。两者分开报，见 parse_workflow 的说明。
+        rows.append({**row, "found": where, "missing": missing, "ui_only": subgraph,
+                     "blocking": missing and row["active"] > 0})
 
     missing = [r for r in rows if r["missing"]]
-    by_pkg: dict[str, list[str]] = {}
-    unknown: list[str] = []
-    for r in missing:
-        key = r["cnr_id"] or r["aux_id"]
-        if key and key != "comfy-core":
-            by_pkg.setdefault(key, []).append(r["type"])
-        else:
-            unknown.append(r["type"])
+    blocking = [r for r in missing if r["blocking"]]
+    parked = [r for r in missing if not r["blocking"]]
+
+    def _group(items: list[dict]) -> tuple[dict, list[str]]:
+        by_pkg: dict[str, list[str]] = {}
+        unknown: list[str] = []
+        for r in items:
+            key = r["cnr_id"] or r["aux_id"]
+            if key and key != "comfy-core":
+                by_pkg.setdefault(key, []).append(r["type"])
+            else:
+                unknown.append(r["type"])
+        return by_pkg, unknown
+
+    by_pkg, unknown = _group(blocking)
+    parked_by_pkg, parked_unknown = _group(parked)
     return {
         "env": name,
         "total_types": len(rows),
         "ok": sum(1 for r in rows if r["found"]),
         "missing": len(missing),
+        # 真正拦执行的缺失（有激活节点用到了它）
+        "missing_blocking": len(blocking),
+        # 只在被旁路/静音的节点上出现，不拦执行
+        "missing_parked": len(parked),
         "ui_only": sum(1 for r in rows if r["ui_only"]),
         "rows": rows,
         "missing_by_package": by_pkg,
         "missing_unknown": unknown,
+        "parked_by_package": parked_by_pkg,
+        "parked_unknown": parked_unknown,
         "packages_installed": idx["packages"],
     }
 
