@@ -33,8 +33,27 @@
   .la-group{margin-top:8px;border-top:1px solid var(--dy-hairline);padding-top:6px}
   .la-group > summary{cursor:pointer;font-size:12.5px;font-weight:600;padding:2px 0}
   .la-preset{display:inline-block;margin:0 6px 6px 0}
-  /* 日志条是 sticky 贴底的，页面变长后必须给主区留出尾部空间，否则最后一段永远被它压住 */
-  .layout .main{padding-bottom:320px}
+  /* 右侧一次只显示一块：左栏点哪个，右边只出哪个，不再把十来张卡堆成一页 */
+  .main > section.card{display:none}
+  .main > section.card.on{display:block}
+
+  /* 日志改成按需浮层：顶栏「日志」按钮开关，吸底、超高自己滚。
+     以前是常驻 sticky 贴底条，还得给主区留 320px 尾部空间，正文永远看不全 */
+  /* z-index 要压过沉浸层（.uilayer 9000）：界面铺满时点「日志」也得弹得出来 */
+  /* 尺寸按基座第十节对齐：height 280 / max-height 44vh / 头 padding 8px 16px / 投影 .35 */
+  .logbar{position:fixed;left:0;right:0;bottom:0;z-index:9500;display:none;
+    height:280px;max-height:44vh;overflow:auto;margin:0;padding:8px 16px;
+    border-top:1px solid var(--dy-hairline-strong);background:var(--dy-panel);
+    font-family:var(--mono);font-size:12px;line-height:1.65;color:var(--dy-text-mid);
+    white-space:pre-wrap;box-shadow:0 -8px 22px rgba(0,0,0,.35)}
+  .logbar.open{display:block}
+
+  .main{padding-bottom:24px}
+
+  /* 删除 / 清理弹层：深色主题下原生勾选框的白底太跳，跟着强调色走 */
+  #dlgEnvDel input[type=checkbox]{accent-color:#4E9BE8;width:14px;height:14px;vertical-align:middle;cursor:pointer}
+  #dlgEnvDel input[type=checkbox][disabled]{cursor:default}
+  #dlgEnvDel .nd-go{color:var(--dy-accent,#4a9eff);cursor:pointer;border-bottom:1px dotted currentColor;font-size:11.5px}
 
   /* 新建环境向导 */
   .inp{background:transparent;border:1px solid var(--dy-hairline);border-radius:3px;color:var(--dy-text);font-size:12px;padding:5px 8px}
@@ -111,6 +130,33 @@
 </head>
 <body>
 
+<!-- 内嵌工作流界面：整块铺满视口，里面就是该环境的 ComfyUI。
+     必须放在 body 最前——后面脚本一进来就要绑这里的按钮，放末尾会拿到 null。
+     它挂在 body 直属、render() 从不碰这里，所以每 5 秒刷新不会把画布冲掉。 -->
+<div id="uiLayer" class="uilayer" hidden>
+  <div class="uilayer-bar">
+    <div class="brand-block">
+      <b id="uiName">—</b>
+      <span class="mono" id="uiAddr"></span>
+    </div>
+    <span class="summary" id="uiMsg" style="margin:0"></span>
+    <span class="uilayer-gap"></span>
+    <div class="layer-actions">
+      <button class="btn" id="uiLog" title="看农场日志（吸底浮层，再点一次收起）">日志</button>
+      <button class="btn" id="uiReload" title="重新加载当前这个界面">重新加载</button>
+      <button class="btn" id="uiNew" title="用浏览器标签页打开当前这个地址">新窗口</button>
+      <button class="btn danger" id="uiClose" title="收起界面回 Farm —— 已经打开的界面都留着，随时能回来">回 Farm</button>
+    </div>
+  </div>
+  <!-- 标签栏：每开一个环境的工作流就多一个标签，各自一个 iframe 常驻，切标签不重载、
+       画布和排队任务都在。这点是「生图 → 把图丢进生视频」这种跨环境搬素材的前提。 -->
+  <div class="uilayer-tabs" id="uiTabs">
+    <button class="btn xs ghost" id="uiAddTab" title="再开一个环境的工作流，多个界面并存">＋ 打开其他工作流</button>
+    <div class="uilayer-tabmenu" id="uiTabMenu" hidden></div>
+  </div>
+  <div class="uilayer-body" id="uiBody"></div>
+</div>
+
 <header class="topbar">
   <div class="brand-block">
     <img class="logo-img" id="brandIcon" src="static/brand/icon-white.png" alt="PigHoush">
@@ -120,11 +166,42 @@
     </div>
   </div>
   <div class="brand-block">
-    <span class="tag" id="gpuTag">GPU —</span>
+    <button class="btn danger" id="btnBackUi" hidden title="回到上次的工作流界面，已经打开的都还在">回到工作流</button>
+    <button class="btn" id="btnLog" title="查看农场日志（吸底浮层，再点一次收起）">日志</button>
     <button class="btn" id="themeBtn">浅色</button>
     <button class="btn primary" id="btnNew">新建环境</button>
   </div>
 </header>
+
+<!-- 系统监控行：直接沿用 _PigHoush UI 基座的 monitor.js 与五项结构（CPU / GPU温度·功耗 / 显存 / 内存 / 页面文件）。
+     放在顶栏之下、内容之上，sticky 跟着顶栏走；侧栏与主区的 top/height 由 --mon-h 跟着它的实际高度算。
+     跑 ComfyUI 工作流时这五项是同一屏必须能看见的，所以不做折叠。 -->
+<div class="mon-row" id="monRow">
+  <div class="sys-monitor">
+    <div class="mon-item" data-mon="cpu">
+      <span class="pill-fill" id="monCpuBar" style="background:#4E9BE8"></span>
+      <span class="pill-body"><b>CPU</b><span class="pill-val" id="monCpu">—</span></span>
+    </div>
+    <div class="mon-item" data-mon="gpu">
+      <span class="pill-fill" id="monGpuBar" style="background:#4ade80"></span>
+      <span class="pill-body"><b>GPU</b><span class="pill-val" id="monGpu">—</span></span>
+      <span class="pill-fill" id="monTempBar" style="display:none"></span>
+      <span class="pill-fill" id="monPowerBar" style="display:none"></span>
+    </div>
+    <div class="mon-item" data-mon="vram">
+      <span class="pill-fill" id="monVramBar" style="background:#4E9BE8"></span>
+      <span class="pill-body"><b>显存</b><span class="pill-val" id="monVram">—</span></span>
+    </div>
+    <div class="mon-item" data-mon="mem">
+      <span class="pill-fill" id="monMemBar" style="background:#fbbf24"></span>
+      <span class="pill-body"><b>内存</b><span class="pill-val" id="monMem">—</span></span>
+    </div>
+    <div class="mon-item" data-mon="swap">
+      <span class="pill-fill" id="monSwapBar" style="background:#9aa1ad"></span>
+      <span class="pill-body"><b>页面文件</b><span class="pill-val" id="monSwap">—</span></span>
+    </div>
+  </div>
+</div>
 
 <div id="dlg" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:40;overflow:auto">
   <div style="max-width:920px;margin:6vh auto;background:var(--dy-canvas);border:1px solid var(--dy-hairline);border-radius:3px;padding:20px 22px">
@@ -312,21 +389,33 @@
 
 <div class="layout">
   <aside class="sidebar">
-    <div class="side-title">环境 · PROFILES</div>
+    <div class="side-title">视图 · VIEW</div>
+    <div class="nav" id="navList">
+      <div class="pf" data-view="ovw"><span><span class="dot"></span> 总览</span><span class="port" id="navOvw"></span></div>
+    </div>
+
+    <div class="side-title" style="margin-top:16px">环境 · PROFILES</div>
     <div id="envList"><div class="empty">加载中 …</div></div>
-    <div class="side-title" style="margin-top:18px">共享 · SHARED</div>
-    <div id="sharedList"><div class="empty">加载中 …</div></div>
+
+    <div class="side-title" style="margin-top:16px">共享 · SHARED</div>
+    <div class="nav" id="sharedList"></div>
+
+    <div class="side-title" style="margin-top:16px">运行 · RUN</div>
+    <div class="nav" id="runList">
+      <div class="pf" data-view="queue"><span><span class="dot"></span> 安装队列</span><span class="port" id="navQ"></span></div>
+      <div class="pf" data-view="dl"><span><span class="dot"></span> 模型下载</span><span class="port" id="navDl"></span></div>
+    </div>
   </aside>
 
   <main class="main">
-    <section class="card" id="cardOverview">
+    <section class="card" id="cardOverview" data-view="ovw">
       <h2>总览 <span class="summary" style="font-weight:400" id="ovwSub">正在收集 …</span>
         <button class="btn xs" id="btnOvRefresh" style="margin-left:8px">刷新</button></h2>
       <div class="kpis" id="ovwKpi">—</div>
       <div id="ovwTodo"><div class="empty" style="padding:6px 0">—</div></div>
     </section>
 
-    <section class="card">
+    <section class="card" id="cardEnv" data-view="env">
       <h2 id="envTitle">当前环境</h2>
       <dl class="kv" id="envKv">
         <dt>状态</dt><dd>—</dd>
@@ -338,14 +427,16 @@
         <button class="btn" id="btnOvPlan" disabled title="只读：算出「来源包 - 引擎」还缺哪些包">依赖预览</button>
         <button class="btn" id="btnOvBuild" disabled title="真装：写进本环境 deps，可删目录回滚">安装依赖</button>
         <button class="btn" id="btnBaseDeps" disabled title="把这份 ComfyUI 源码的 requirements 安装至当前环境 deps。空白新建的环境必须装一次，否则启动就缺 yaml / torchsde">装基础依赖</button>
+        <button class="btn" id="btnOpenUi" disabled title="在浏览器里打开这个环境的 ComfyUI 界面">打开界面</button>
         <button class="btn" id="btnRefresh">刷新</button>
+        <button class="btn" id="btnEnvDel" disabled title="整个环境目录送回收站（可捞回）；引擎、节点包、源码快照这些共享池不动" style="margin-left:auto;color:#c0392b;border-color:#e2b8b2">删除环境</button>
       </div>
       <div id="envHint" class="empty" style="padding:10px 0 0"></div>
       <div id="ovl" class="empty" style="display:none;padding:8px 0 0"></div>
       <div id="preflight" style="display:none;padding-top:10px"></div>
     </section>
 
-    <section class="card">
+    <section class="card" id="cardLaunch" data-view="env">
       <h2>启动参数</h2>
       <div class="summary" id="launchSrc">选择环境后加载 —— 开关清单来自该版本 ComfyUI 的 comfy\cli_args.py，跟着版本变，不是我硬编的。</div>
       <div id="launchPresets" class="toolbar" style="display:none"></div>
@@ -366,16 +457,17 @@
       </div>
     </section>
 
-    <section class="card" id="cardNodes">
+    <section class="card" id="cardNodes" data-view="env">
       <h2>节点 <span class="summary" style="font-weight:400" id="nodeSum">选择环境后加载</span></h2>
       <div id="nodeList" class="empty" style="padding:6px 0">—</div>
     </section>
 
-    <section class="card" id="cardWf">
+    <section class="card" id="cardWf" data-view="env">
       <h2>工作流体检 <span class="summary" style="font-weight:400">导入工作流文件以检查该环境缺失的节点（离线判断，无需启动 ComfyUI）</span></h2>
       <div class="toolbar" style="padding:0 0 8px">
         <input id="wfPath" class="inp mono" style="width:520px" placeholder="工作流 JSON 的路径，例如 D:\...\工作流.json">
         <button class="btn" id="btnWfFile">分析这个文件</button>
+        <button class="btn" id="btnWfOpenUi" title="把这个工作流复制进当前环境的工作流目录，再打开它的 ComfyUI 界面（只复制文件，不改内容、不装节点）">送进界面并打开</button>
         <button class="btn" id="btnWfPaste">粘贴 JSON</button>
       </div>
       <div id="wfPasteBox" style="display:none;margin-bottom:8px">
@@ -389,14 +481,14 @@
       <div id="wfList"></div>
     </section>
 
-    <section class="card" id="cardShared">
+    <section class="card" id="cardShared" data-view="ovw">
       <h2>共享池</h2>
       <dl class="kv" id="shareKv">
         <dt>引擎池</dt><dd>—</dd>
       </dl>
     </section>
 
-    <section class="card" id="cardEngines">
+    <section class="card" id="cardEngines" data-view="engines">
       <h2>引擎池 <span class="summary" style="font-weight:400">python + torch + cu 的组合；多环境共用同一份，不复制</span>
         <button class="btn xs" id="btnEngNew" style="margin-left:8px">新建引擎</button></h2>
       <div class="summary" id="engJob" style="margin:0 0 8px"></div>
@@ -404,12 +496,12 @@
       <div id="engList" class="empty" style="padding:6px 0">—</div>
     </section>
 
-    <section class="card" id="cardPacks">
+    <section class="card" id="cardPacks" data-view="packs">
       <h2>节点包池 <span class="summary" style="font-weight:400">节点源码按 commit 入池，环境中以 junction 链接，多环境共用同一份</span></h2>
       <div id="npList" class="empty" style="padding:6px 0">—</div>
     </section>
 
-    <section class="card" id="cardQueue">
+    <section class="card" id="cardQueue" data-view="queue">
       <h2>安装队列 <span class="summary" style="font-weight:400">跨环境排队：单个 worker 串行执行，执行期间请勿停止</span>
         <button class="btn xs" id="btnQRefresh" style="margin-left:8px">刷新</button></h2>
       <div class="toolbar" style="padding:0 0 8px">
@@ -421,7 +513,7 @@
       <div id="qList" class="empty" style="padding:6px 0">—</div>
     </section>
 
-    <section class="card" id="cardDl">
+    <section class="card" id="cardDl" data-view="dl">
       <h2>模型下载 <span class="summary" style="font-weight:400">通过直链下载至中央库，支持断点续传；仅写入文件，不修改任何环境</span>
         <button class="btn xs" id="btnDlRefresh" style="margin-left:8px">刷新</button></h2>
       <div class="summary" id="dlLib" style="margin:0 0 8px">—</div>
@@ -442,7 +534,7 @@
       <div id="dlList" class="empty" style="padding:6px 0">—</div>
     </section>
 
-    <section class="card" id="cardAssets">
+    <section class="card" id="cardAssets" data-view="assets">
       <h2>资产库 <span class="summary" style="font-weight:400">同一份字节多环境引用；hardlink 摊平后按物理占用记账</span>
         <button class="btn xs" id="btnAssetsScan" style="margin-left:8px">重扫</button>
         <button class="btn xs" id="btnRelib" style="margin-left:6px" title="把库根和分类重写进每个环境的 extra_model_paths.yaml。只改 yaml，不复制不移动任何模型；已在 yaml 里的分类，新文件重启 ComfyUI 就能看见，不必重挂">重挂库到环境</button>
@@ -453,6 +545,12 @@
       <div id="libqOut" style="margin:0 0 10px"></div>
       <div id="assetDups"></div>
       <div id="assetList" class="empty" style="padding:6px 0">—</div>
+    </section>
+
+    <section class="card" id="cardSources" data-view="sources">
+      <h2>源码快照 <span class="summary" style="font-weight:400">ComfyUI 源码按 commit 落成快照，环境里以 junction 指过去；删目录即删快照</span></h2>
+      <div class="summary" id="srcSum" style="margin:0 0 8px">—</div>
+      <div id="srcList" class="empty" style="padding:6px 0">—</div>
     </section>
 
     <div class="logbar" id="log">正在连接 Farm 服务 …</div>
@@ -469,21 +567,69 @@ document.getElementById('themeBtn').onclick = e => {
   e.target.textContent = dark ? '深色' : '浅色';
 };
 
+// 日志：不再常驻贴底，顶栏「日志」按钮按需弹吸底浮层，再点一次收起
+const logEl = document.getElementById('log');
+const btnLog = document.getElementById('btnLog');
+function toggleLog() {
+  const open = logEl.classList.toggle('open');
+  btnLog.classList.toggle('primary', open);
+  document.getElementById('uiLog').classList.toggle('primary', open);
+  if (open) logEl.scrollTop = logEl.scrollHeight;
+}
+btnLog.onclick = toggleLog;
+// 沉浸层顶条也留一个：界面铺满时基座被盖住，日志浮层仍要能叫出来
+document.getElementById('uiLog').onclick = toggleLog;
+
 let state = null;
 let selected = null;
 let selectedByUser = false;   // 只有用户自己点过侧栏，才算「他关心的那个环境」；否则参照默认取节点最全的
+let curView = 'ovw';          // 右侧当前显示哪一块：左栏点哪个就切哪个，一次只显示一块
+
+/* 会话记忆：只记「上次在看哪一块 + 哪个环境」，关掉重开回到原处（基座第十二节的等价做法）。
+   为什么不连 selectedByUser 一起恢复：那个标记只决定「新建环境」向导里源环境的默认首选，
+   恢复它会把向导的默认值也改掉，属于用户没要求的连带行为。 */
+const SESS_KEY = 'farm_session_v1';
+function saveSess() {
+  try { localStorage.setItem(SESS_KEY, JSON.stringify({ view: curView, env: selected })); } catch (e) {}
+}
+(function restoreSess() {
+  try {
+    const s = JSON.parse(localStorage.getItem(SESS_KEY) || '{}');
+    if (s.view) curView = s.view;
+    if (s.env) selected = s.env;        // 环境已被删时 render() 会落回 envs[0]，不用在这里防
+  } catch (e) { /* 存档坏了就当第一次打开 */ }
+})();
+
+// 右视图切换：curView 决定哪些 card 带 .on，侧栏同名的 .pf 跟着高亮；
+// 本视图最后一张卡再带 .fill，让它吃满剩余高度（内容少的视图不会在下面留一块底色）
+function applyView() {
+  const cards = [...document.querySelectorAll('.main > section.card')];
+  const shown = cards.filter(c => c.dataset.view === curView);
+  cards.forEach(c => {
+    c.classList.toggle('on', c.dataset.view === curView);
+    c.classList.remove('fill');
+  });
+  if (shown.length) shown[shown.length - 1].classList.add('fill');
+  document.querySelectorAll('.sidebar .nav .pf').forEach(el => {
+    el.classList.toggle('on', el.dataset.view === curView);
+  });
+}
+
+function switchView(v, name) {
+  curView = v;
+  if (name) { selected = name; selectedByUser = true; }
+  saveSess();
+  render();
+  window.scrollTo({ top: 0 });
+}
 
 const fmtGB = n => (n >= 1 ? n.toFixed(1) + ' GB' : Math.round(n * 1024) + ' MB');
 
 function render() {
   if (!state) return;
   document.getElementById('verTag').textContent = 'v' + state.app.version;
-  const g = state.gpu || {};
-  document.getElementById('gpuTag').textContent = g.name
-    ? `GPU ${(g.used / 1024).toFixed(1)}/${Math.round(g.total / 1024)} GB · ${g.util}%`
-    : 'GPU —';
 
-  // 侧栏：环境
+  // 侧栏：环境（点一下 = 切到「环境」视图并选中它）
   const list = document.getElementById('envList');
   if (!state.envs.length) {
     list.innerHTML = '<div class="empty">尚未有环境。<b>用 CLI 建第一个：</b><br>'
@@ -491,29 +637,29 @@ function render() {
   } else {
     if (!selected || !state.envs.some(e => e.name === selected)) selected = state.envs[0].name;
     list.innerHTML = state.envs.map(e =>
-      `<div class="pf ${e.name === selected ? 'on' : ''}" data-name="${e.name}">
+      `<div class="pf ${curView === 'env' && e.name === selected ? 'on' : ''}" data-name="${e.name}">
          <span><span class="dot ${e.running ? 'run' : ''}"></span> ${e.name}</span>
          <span class="port">${e.port || '—'}</span>
        </div>`).join('');
     list.querySelectorAll('.pf').forEach(el => {
-      el.onclick = () => { selected = el.dataset.name; selectedByUser = true; render(); };
+      el.onclick = () => switchView('env', el.dataset.name);
     });
   }
 
-  // 侧栏：共享池（单击滚到对应卡片，不做二级页面——单页里滚比跳页快）
+  // 侧栏：共享池 / 运行 —— 都是「点一下换右侧视图」，不再滚到某张卡
   const s = state.shared;
+  const running = state.envs.filter(e => e.running).length;
+  document.getElementById('navOvw').textContent = running ? `${running} 运行中` : '';
   document.getElementById('sharedList').innerHTML = `
-    <div class="pf" data-go="cardEngines"><span><span class="dot"></span> 引擎池</span><span class="port">${s.engines}</span></div>
-    <div class="pf" data-go="cardPacks"><span><span class="dot"></span> 节点包</span><span class="port">${s.nodepacks}</span></div>
-    <div class="pf" data-go="cardAssets"><span><span class="dot"></span> 库本体</span><span class="port">${fmtGB(s.assets_bytes / 1073741824)}</span></div>
-    <div class="pf"><span><span class="dot"></span> 源码快照</span><span class="port">${s.sources}</span></div>`;
-  document.querySelectorAll('#sharedList .pf[data-go]').forEach(el => {
+    <div class="pf" data-view="engines"><span><span class="dot"></span> 引擎池</span><span class="port">${s.engines}</span></div>
+    <div class="pf" data-view="packs"><span><span class="dot"></span> 节点包</span><span class="port">${s.nodepacks}</span></div>
+    <div class="pf" data-view="assets"><span><span class="dot"></span> 库本体</span><span class="port">${fmtGB(s.assets_bytes / 1073741824)}</span></div>
+    <div class="pf" data-view="sources"><span><span class="dot"></span> 源码快照</span><span class="port">${s.sources}</span></div>`;
+  document.querySelectorAll('.sidebar .nav .pf[data-view]').forEach(el => {
     el.style.cursor = 'pointer';
-    el.onclick = () => {
-      const t = document.getElementById(el.dataset.go);
-      if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    };
+    el.onclick = () => switchView(el.dataset.view);
   });
+  applyView();
 
   const env = state.envs.find(e => e.name === selected);
   const kv = document.getElementById('envKv');
@@ -527,6 +673,7 @@ function render() {
     document.getElementById('envTitle').textContent = '当前环境';
     kv.innerHTML = '<dt>状态</dt><dd>尚未有环境</dd>';
     bStart.disabled = bStop.disabled = bPre.disabled = true;
+    document.getElementById('btnEnvDel').disabled = true;
     hint.textContent = '';
     pre.style.display = 'none';
   } else {
@@ -541,18 +688,43 @@ function render() {
       <dt>节点</dt><dd>${env.nodes_shared} 链接 / ${env.nodes_private} 私有副本</dd>
       <dt>依赖层</dt><dd>${env.overlay_pkgs ? `${env.overlay_pkgs} 包 · ${env.overlay_gb.toFixed(2)} GB${env.overlay_unresolved ? ' · ' + env.overlay_unresolved + ' 未解决' : ''}` : '无（全部由引擎提供）'}</dd>
       <dt>模型</dt><dd>${env.models_gb ? env.models_gb.toFixed(1) + ' GB 引用，不复制' : '—'}</dd>
+      <dt>工作流</dt><dd>${env.wf_count ? `界面里有 ${env.wf_count} 份（base\\user\\default\\workflows）` : '还没有；用下面的「送进界面并打开」放一份'}</dd>
       <dt>来源包</dt><dd class="mono">${env.source_package || '—'}</dd>`;
     const bcv = document.getElementById('btnComfyVer');
     if (bcv) bcv.onclick = () => cvOpen();
     const bes = document.getElementById('btnEngSwap');
     if (bes) bes.onclick = () => egOpen();
-    bStart.disabled = env.running || !env.materialized;
+    // 启动按钮为什么会是灰的，必须写在 title 里：灰着不给理由，人只会觉得「点了没反应」
+    bStart.disabled = env.running || !env.materialized
+      || (window.startBusy && window.startEnv === env.name);
+    bStart.title = env.running
+      ? `这个环境已经在跑（端口 ${env.port}）：先「停止」再启动`
+      : (!env.materialized ? '还没物化：先物化，再启动' : '启动（依赖探测 + 加载，1–4 分钟）');
+    bStart.textContent = (window.startBusy && window.startEnv === env.name) ? '启动中…' : '启动';
     bStop.disabled = !env.running;
     bPre.disabled = false;
+    // 删环境永远可点（在跑会被后端拦下并说明原因），不能因为「没物化」就无处可删；
+    // 但盘点过程中要保持禁用——页面每 5 秒自动刷新，不挡住会被连点出两个弹层
+    document.getElementById('btnEnvDel').disabled = !!window.envDelBusy;
     document.getElementById('btnOvPlan').disabled = false;
     document.getElementById('btnOvBuild').disabled = !env.materialized;
     document.getElementById('btnBaseDeps').disabled = !env.materialized;  // 要源码的 requirements.txt，没物化尚未源码
-    hint.textContent = env.materialized ? '' : '尚未物化：先运行 materialize，或在 CLI 里生成 base。';
+    // 打开界面：只有在这个环境真的在跑（端口通了）时才可用，端口写进 dataset 供 onclick 读
+    const bOpenUi = document.getElementById('btnOpenUi');
+    bOpenUi.disabled = !env.running;
+    bOpenUi.dataset.port = env.running ? String(env.port || '') : '';
+    bOpenUi.dataset.name = env.name;
+    bOpenUi.title = env.running
+      ? `在 Farm 里直接打开 http://127.0.0.1:${env.port}/（ComfyUI 界面）`
+      : '环境启动后才能打开界面';
+    // 界面开着的时候环境被停了：压暗并说明原因，别让人对着连接失败的白页。
+// 多标签之后要按「每个标签对应的环境」判，所以交给 refreshDead() 统一处理
+refreshDead();
+    // 启动过程每 5 秒会被 render 重刷一次：正在启动的这个环境不许把进度文字冲掉，
+    // 否则人看到的就是「提示闪一下就没了」，等于没反应。
+    if (!(window.startBusy && window.startEnv === env.name)) {
+      hint.textContent = env.materialized ? '' : '尚未物化：先运行 materialize，或在 CLI 里生成 base。';
+    }
     const lines = env.log_tail.length ? env.log_tail : state.farm_log;
     document.getElementById('log').textContent = lines.join('\n') || '暂无日志';
     // 切换环境时收起上一次的预检 / 依赖结果，避免把 A 的结论看成 B 的
@@ -579,6 +751,16 @@ function render() {
     <dt>节点包</dt><dd>${s.nodepacks} 个（有独立仓才入池）</dd>
     <dt>资产库</dt><dd>${fmtGB(s.assets_bytes / 1073741824)} · hardlink 摊平后实际占用</dd>
     <dt>源码快照</dt><dd>${s.sources} 份（只读，按 commit 定格）</dd>`;
+
+  // 源码快照页：只列 id 与目录，不扫体积（源码树几万文件，为一个列表去遍历不值）
+  const srcIds = s.source_ids || [];
+  document.getElementById('srcSum').innerHTML = srcIds.length
+    ? `${srcIds.length} 份，目录在 <span class="mono">sources\\wt\\&lt;commit 前 12 位&gt;</span>；环境里以 junction 指过去，共享同一份，删目录就是删快照`
+    : '还没有快照。建环境时会按 commit 落一份，之后可复用。';
+  document.getElementById('srcList').innerHTML = srcIds.length
+    ? srcIds.map(id => `<div class="pf-row"><span class="mk">·</span><span class="it mono">${esc(id)}</span>`
+        + `<span class="dt mono">sources\\wt\\${esc(id)}</span></div>`).join('')
+    : '<div class="empty" style="padding:6px 0">—</div>';
 
   // 切换环境才重新拉启动参数：轮询每 5 秒一次，不能把用户没保存的编辑冲掉
   if (env) loadLaunch();
@@ -2263,7 +2445,17 @@ async function loadOverview() {
   ovwRender();
 }
 
+// 卡片 → 视图：原先「去处理」是滚到某张卡，现在一次只显示一块，必须先把那块切出来，
+// 否则滚到一张 display:none 的卡上等于点了没反应
+const VIEW_OF_CARD = {
+  cardOverview: 'ovw', cardShared: 'ovw', cardEnv: 'env', cardLaunch: 'env',
+  cardNodes: 'env', cardWf: 'env', cardEngines: 'engines', cardPacks: 'packs',
+  cardQueue: 'queue', cardDl: 'dl', cardAssets: 'assets', cardSources: 'sources',
+};
+
 function ovwGo(id) {
+  const v = VIEW_OF_CARD[id];
+  if (v) { switchView(v); return; }
   const t = document.getElementById(id);
   if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
@@ -2309,7 +2501,7 @@ function ovwRender() {
         }
       } else if (act.type === 'packs') ovwGo('cardPacks');
       else if (act.type === 'assets') { ovwGo('cardAssets'); loadAssets(true); }
-      else if (act.type === 'deps') { ovwGo('cardOverview'); overlayRun('plan'); }
+      else if (act.type === 'deps') { switchView('env'); overlayRun('plan'); }
       else if (act.type === 'comfyver') cvOpen();
     };
   });
@@ -2334,37 +2526,515 @@ function act(kind) {
   if (!selected) return;
   const btn = document.getElementById(kind === 'start' ? 'btnStart' : 'btnStop');
   btn.disabled = true;
+  // 记着「哪个环境正在启动」：render 每 5 秒跑一次，靠这个标记保住进度文字和按钮文案
+  window.startBusy = kind === 'start';
+  window.startEnv = kind === 'start' ? selected : '';
   const hint = document.getElementById('envHint');
+  hint.style.color = '';
   hint.textContent =
-    kind === 'start' ? '已提交启动，就绪约 100–160 秒，页面每 5 秒刷新 …' : '正在停止 …';
+    kind === 'start' ? '已提交启动：依赖探测约 20 秒 → 拉起进程 → 等待就绪（共 1–4 分钟）' : '正在停止 …';
   const who = selected;
   fetch(`/api/${kind}?name=${encodeURIComponent(who)}`, { method: 'POST' })
     .then(r => r.json())
     .then(d => { hint.textContent = d.msg || ''; if (kind === 'start' && d.ok) watchStart(who); })
-    .catch(e => { hint.textContent = '请求失败：' + e.message; })
+    .catch(e => { hint.textContent = '请求失败：' + e.message; window.startBusy = false; })
     .finally(() => setTimeout(load, 1200));
 }
 
-// 启动被前置检查拦下时（比如依赖层缺 yaml/torchsde），后端会把那句话写进 job。
-// 这里盯 30 秒，把它端到界面上——否则界面上只看到「转一圈还是没起来」，原因埋在 farm.log 里。
+// 启动是后台线程跑的，1–4 分钟都可能：后端每 2 秒把「现在走到哪一步」刷进 start job，
+// 这里把它一句句端到界面上。以前盯 30 秒就放弃、而且只在出错时才显示，
+// 结果人看到的就是「点了启动没反应」。现在阶段文字会一路走：依赖探测 → 拉起进程 → 等待就绪。
 async function watchStart(name) {
+  const hint = document.getElementById('envHint');
   const t0 = Date.now();
-  while (Date.now() - t0 < 30 * 1000) {
+  const startedAt = new Date(t0 - 5000).getTime();
+  const done = (text, bad) => {
+    window.startBusy = false;
+    window.startEnv = '';
+    hint.style.color = bad ? '#f87171' : '';
+    hint.textContent = text;
+  };
+  while (Date.now() - t0 < 260 * 1000) {
     await new Promise(s => setTimeout(s, 2000));
     let job = {};
-    try { job = await (await fetch(`/api/job?name=${encodeURIComponent(name)}`, { cache: 'no-store' })).json(); } catch (e) { continue; }
-    if (job.kind === 'start' && job.status === 'error') {
-      document.getElementById('envHint').textContent = job.msg || '启动失败';
+    try {
+      job = await (await fetch(`/api/job?name=${encodeURIComponent(name)}`, { cache: 'no-store' })).json();
+    } catch (e) { continue; }
+    const st = job.start;
+    if (!st || st.kind !== 'start') continue;
+    const at = st.at ? new Date(st.at).getTime() : 0;
+    if (at && at < startedAt) continue;          // 上一次启动的旧结果，不认
+    if (st.status === 'running') {
+      hint.style.color = '';
+      hint.textContent = '启动中：' + (st.msg || '已开始启动');
+      continue;
+    }
+    if (st.status === 'error') {
+      done(st.msg || '启动失败', true);
       load();
       return;
     }
+    done(st.msg || '已就绪', false);
+    load();
+    // 就绪即进界面：省掉「启动完成 → 再点一次打开界面」这一手。
+    // 只在 rc==0 时后端才写 done（launch.start 里等 /system_stats 返回 200 才算就绪），
+    // 所以这里拿到 done = 端口真通了，打开不会是一张连不上的白页。
+    autoOpenAfterStart(name);
+    return;
   }
+  done('等了 4 分多钟还没结果：点「刷新」看状态，日志在顶栏「日志」里', false);
+}
+
+// 启动成功后直接进这个环境的工作流界面。
+// 标签已经开着的（比如刚停过又重启），旧 iframe 里是一条已经断掉的连接，先重载一次再切过去。
+function autoOpenAfterStart(name) {
+  if (!state) return;
+  const e = state.envs.find(x => x.name === name);
+  if (!e || !e.port) return;
+  const port = String(e.port);
+  const had = uiTabs.get(port);
+  if (had) had.frame.setAttribute('src', `http://127.0.0.1:${port}/?t=${Date.now()}`);
+  openUi(port, name);
 }
 
 document.getElementById('btnStart').onclick = () => act('start');
+// 内嵌界面：把 ComfyUI 直接铺进 Farm，而不是开新标签页。
+// 只在环境真在跑时调用；关掉时把 src 清空，免得留着一条 WS 连接在后台空转。
+window.uiOpen = null;
+/* ---------------- 沉浸层：多工作流标签 ----------------
+   一个环境一个 iframe，全部常驻、只有激活的那个 display:block。
+   为什么不在同一个 iframe 里换 src：换 src 等于整页重载，前一个的画布、排队任务、
+   已经生成还没拖走的图全没了——而「生图 → 把图丢进生视频」恰恰要两个界面同时活着。
+   标签数量上限 6：每个 ComfyUI 界面都驻留内存，开太多本机扛不住。 */
+const UI_TAB_MAX = 6;
+const uiTabs = new Map();     // port(string) -> { name, frame, tabEl }
+let uiActive = null;
+
+function uiStateOf(name) {
+  return (state && state.envs.find(e => e.name === name)) || null;
+}
+
+function activateTab(port) {
+  port = String(port);
+  const t = uiTabs.get(port);
+  if (!t) return;
+  uiActive = port;
+  window.uiOpen = { port, name: t.name || '' };   // 兼容旧引用
+  for (const [p, x] of uiTabs) {
+    const on = p === port;
+    x.frame.style.display = on ? 'block' : 'none';
+    x.tabEl.classList.toggle('on', on);
+  }
+  document.getElementById('uiName').textContent = t.name || `端口 ${port}`;
+  document.getElementById('uiAddr').textContent = `127.0.0.1:${port}`;
+  document.getElementById('uiMsg').textContent = '';
+  refreshDead();
+}
+
+// Farm 顶栏那颗「回到工作流」：只有「有界面 + 层已收起」时才出现
+function syncUiEntry() {
+  const layer = document.getElementById('uiLayer');
+  const btn = document.getElementById('btnBackUi');
+  const n = uiTabs.size;
+  btn.hidden = !(n > 0 && layer.hidden);
+  btn.textContent = n > 1 ? `回到工作流 (${n})` : '回到工作流';
+}
+
+// 某个环境被停了 → 标签标灰、正在看的那个压暗并说明
+function refreshDead() {
+  const layer = document.getElementById('uiLayer');
+  let dead = false;
+  for (const [p, x] of uiTabs) {
+    const e = uiStateOf(x.name);
+    const stopped = !!(e && !e.running);
+    x.tabEl.classList.toggle('stopped', stopped);
+    if (p === uiActive) dead = stopped;
+  }
+  layer.classList.toggle('dead', dead);
+  if (dead) document.getElementById('uiMsg').textContent = '';
+}
+
+function ensureTab(port, name) {
+  port = String(port);
+  let t = uiTabs.get(port);
+  if (!t) {
+    const frame = document.createElement('iframe');
+    frame.className = 'ui-frame';
+    frame.title = `${name || 'ComfyUI'} · ${port}`;
+    frame.setAttribute('allow', 'clipboard-read; clipboard-write; fullscreen');
+    frame.dataset.port = port;
+    frame.style.display = 'none';
+    frame.setAttribute('src', `http://127.0.0.1:${port}/`);
+    document.getElementById('uiBody').appendChild(frame);
+
+    const tabEl = document.createElement('button');
+    tabEl.type = 'button';
+    tabEl.className = 'ui-tab';
+    tabEl.dataset.port = port;
+    tabEl.title = `127.0.0.1:${port}`;
+    tabEl.innerHTML = '<span class="dot"></span><span class="nm"></span><span class="port"></span>'
+      + '<span class="x" title="关掉这个界面（只关这个，别的照留）">×</span>';
+    tabEl.querySelector('.nm').textContent = name || `端口 ${port}`;
+    tabEl.querySelector('.port').textContent = port;
+    tabEl.onclick = (e) => {
+      if (e.target.classList.contains('x')) closeTab(port);
+      else activateTab(port);
+    };
+    document.getElementById('uiTabs').insertBefore(tabEl, document.getElementById('uiAddTab'));
+    t = { name: name || '', frame, tabEl };
+    uiTabs.set(port, t);
+  }
+  return t;
+}
+
+function closeTab(port) {
+  port = String(port);
+  const t = uiTabs.get(port);
+  if (!t) return;
+  t.frame.remove();
+  t.tabEl.remove();
+  uiTabs.delete(port);
+  if (uiActive === port) {
+    uiActive = null;
+    const rest = [...uiTabs.keys()];
+    if (rest.length) activateTab(rest[rest.length - 1]);
+    else hideUi();
+  }
+  syncUiEntry();
+}
+
+function openUi(port, name) {
+  if (!port) return;
+  port = String(port);
+  if (!uiTabs.has(port) && uiTabs.size >= UI_TAB_MAX) {
+    document.getElementById('uiMsg').textContent = `最多同时开 ${UI_TAB_MAX} 个界面，先关掉一个`;
+    return;
+  }
+  const t = ensureTab(port, name);
+  if (name && t.name !== name) {
+    t.name = name;
+    t.tabEl.querySelector('.nm').textContent = name;
+  }
+  const layer = document.getElementById('uiLayer');
+  layer.hidden = false;
+  document.getElementById('uiTabMenu').hidden = true;
+  activateTab(port);
+  syncUiEntry();
+}
+
+// 「回 Farm」：只收起、不卸载。每个 iframe 都留着 src，回来就是原画布原进度。
+function hideUi() {
+  document.getElementById('uiLayer').hidden = true;
+  document.getElementById('uiTabMenu').hidden = true;
+  syncUiEntry();
+}
+
+document.getElementById('uiClose').onclick = hideUi;
+document.getElementById('uiReload').onclick = () => {
+  if (!uiActive) return;
+  const t = uiTabs.get(uiActive);
+  if (!t) return;
+  t.frame.setAttribute('src', `http://127.0.0.1:${uiActive}/?t=${Date.now()}`);
+  document.getElementById('uiMsg').textContent = '已重新加载';
+};
+document.getElementById('uiNew').onclick = () => {
+  if (uiActive) window.open(`http://127.0.0.1:${uiActive}/`, '_blank');
+};
+
+// Farm 顶栏回到工作流
+document.getElementById('btnBackUi').onclick = () => {
+  const layer = document.getElementById('uiLayer');
+  layer.hidden = false;
+  if (uiActive && uiTabs.has(uiActive)) activateTab(uiActive);
+  else {
+    const rest = [...uiTabs.keys()];
+    if (rest.length) activateTab(rest[rest.length - 1]);
+  }
+  syncUiEntry();
+};
+
+// 沉浸层里直接再开一个环境：列出所有在跑的环境，已经开着的标「已打开」
+const uiAddTab = document.getElementById('uiAddTab');
+const uiTabMenu = document.getElementById('uiTabMenu');
+function renderTabMenu() {
+  const envs = ((state && state.envs) || []).filter(e => e.running && e.port);
+  uiTabMenu.innerHTML = '';
+  if (!envs.length) {
+    const d = document.createElement('div');
+    d.className = 'tm-empty';
+    d.textContent = '现在没有在跑的环境。先回 Farm 启动一个。';
+    uiTabMenu.appendChild(d);
+    return;
+  }
+  for (const e of envs) {
+    const open = uiTabs.has(String(e.port));
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'tm-item' + (open ? ' open' : '');
+    b.dataset.port = String(e.port);
+    b.dataset.name = e.name;
+    const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = e.name;
+    const pt = document.createElement('span'); pt.className = 'port'; pt.textContent = e.port;
+    const st = document.createElement('span'); st.className = 'st'; st.textContent = open ? '已打开' : '打开';
+    b.append(nm, pt, st);
+    b.onclick = () => { uiTabMenu.hidden = true; openUi(b.dataset.port, b.dataset.name); };
+    uiTabMenu.appendChild(b);
+  }
+}
+uiAddTab.onclick = (e) => {
+  e.stopPropagation();
+  if (uiTabMenu.hidden) {
+    renderTabMenu();
+    // 菜单是 position:fixed：按「＋」按钮的位置摆，避开 .uilayer-tabs 的 overflow 裁切
+    const r = uiAddTab.getBoundingClientRect();
+    uiTabMenu.style.left = Math.round(r.left) + 'px';
+    uiTabMenu.style.top = Math.round(r.bottom + 4) + 'px';
+    uiTabMenu.hidden = false;
+  } else uiTabMenu.hidden = true;
+};
+document.addEventListener('click', (e) => {
+  if (uiTabMenu.hidden) return;
+  if (uiTabMenu.contains(e.target) || e.target === uiAddTab) return;
+  uiTabMenu.hidden = true;
+});
+// 开始运行时菜单常开着，托盘/换环境后要重新取一次
+syncUiEntry();
+// 打开界面：ComfyUI 起来了才有用，端口从当前选中的环境读（render 里刷进 dataset）
+document.getElementById('btnOpenUi').onclick = () => {
+  const port = document.getElementById('btnOpenUi').dataset.port;
+  const name = document.getElementById('btnOpenUi').dataset.name;
+  if (port) openUi(port, name);
+};
+// 送进界面并打开：把这份工作流复制到该环境的 base\user\default\workflows，
+// 界面左侧「工作流」里就能点开。只复制文件——不改内容、不装节点、不跑片。
+document.getElementById('btnWfOpenUi').onclick = async () => {
+  const sum = document.getElementById('wfSum');
+  if (!selected) { sum.textContent = '先选一个环境'; return; }
+  const p = document.getElementById('wfPath').value.trim();
+  if (!p) { sum.textContent = '把工作流 JSON 的路径填在左边输入框，再点这个'; return; }
+  sum.textContent = '正在把工作流复制进这个环境的界面 …';
+  try {
+    const r = await fetch('/api/wfopen?name=' + encodeURIComponent(selected), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: p }),
+    });
+    const d = await r.json();
+    sum.textContent = d.msg || (d.ok ? '完成' : '失败');
+    if (d.ok && d.url) openUi(d.port, selected);   // 就在 Farm 里开，不再弹新标签页
+  } catch (e) { sum.textContent = '请求失败：' + e.message; }
+};
 document.getElementById('btnStop').onclick = () => act('stop');
 document.getElementById('btnRefresh').onclick = load;
 
+// ---- 删除环境：先盘点代价，再要求手打环境名，最后整个目录进回收站 ----
+// 为什么不给「一键删」：环境里混着三种东西——指向共享池的 junction（只该删链接）、
+// 本环境私有的节点副本与 deps（删了就真没了）、output/input 里的素材（可能是跑了几小时的活）。
+// 所以先把这三样摆出来给人看，再让人亲手确认。
+let envDelBusy = false;   // 同时挂到 window 上：render() 也要读它，避免 TDZ
+window.envDelBusy = false;
+document.getElementById('btnEnvDel').onclick = async () => {
+  if (!selected || envDelBusy) return;
+  const name = selected;
+  const b = document.getElementById('btnEnvDel');
+  envDelBusy = true;
+  window.envDelBusy = true;
+  b.disabled = true;
+  b.textContent = '正在盘点 …';
+  let info;
+  try {
+    const r = await fetch(`/api/env/survey?name=${encodeURIComponent(name)}`, { cache: 'no-store' });
+    info = await r.json();
+    if (!info.exists) throw new Error(info.msg || '这个环境已经不在了，刷新看看');
+  } catch (e) {
+    envDelBusy = false;
+    window.envDelBusy = false;
+    b.disabled = false;
+    b.textContent = '删除环境';
+    alert('盘点失败：' + e.message);
+    return;
+  }
+  envDelBusy = false;
+  window.envDelBusy = false;
+  b.disabled = false;
+  b.textContent = '删除环境';
+  envDelOpen(info);
+};
+
+function envDelOpen(info) {
+  // 一张表 + 一个范围开关。勾「整个环境一起删」= 删环境；取下 = 只清勾中的那几项，环境留着。
+  // 于是「只想清掉 1.6 GB 的 deps」「只想删某个私有节点」都有落点；共享池永远不动。
+  const rows = info.rows || [];
+  const name = info.name;
+  const indexRow = rows.find(r => r.kind === 'index') || { gb: 0, files: 0, note: '' };
+  const privRows = rows.filter(r => r.kind === 'private');
+  const sharedRows = rows.filter(r => r.kind === 'shared');
+  const C = { g: '#2e7d32', r: '#c0392b', w: '#b8860b' };
+  const gbh = g => g == null ? '共享池' : (g >= 1 ? g.toFixed(2) + ' GB' : (g > 0.005 ? Math.round(g * 1024) + ' MB' : '<1 MB'));
+  const who = r => r.kind === 'shared'
+    ? ((r.others || []).length
+      ? `<span style="color:${C.g}">${r.others.length + 1} 个环境在用</span>`
+      : `<span style="color:${C.w}">只剩它 → 删完变孤儿</span>`)
+    : (r.kind === 'index'
+      ? '<span style="opacity:.7">删了它，环境就没了</span>'
+      : `<span style="opacity:.7">本环境私有${r.can_purge ? '' : '（空）'}</span>`);
+
+  const mask = document.createElement('div');
+  mask.id = 'dlgEnvDel';
+  mask.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:60;overflow:auto';
+  mask.innerHTML = `
+    <div style="width:min(860px,96vw);margin:5vh auto 8vh;background:var(--dy-canvas);border:1px solid var(--dy-hairline);border-radius:3px">
+      <div style="padding:16px 20px 8px">
+        <h2 style="margin:0 0 4px;font-size:15px;font-weight:700">删除 / 清理　<span style="color:${C.r}">${esc(name)}</span></h2>
+        <div class="summary" style="margin:0">这一页账只算 <b>这个环境自己占的盘</b>：合计 ${info.total_gb} GB / ${info.files} 个文件。共享池的引擎、快照、节点包不在这里删，它们各自有入口。</div>
+      </div>
+
+      <label style="display:flex;gap:9px;align-items:flex-start;margin:6px 20px 0;padding:9px 11px;border:1px solid var(--dy-hairline);border-radius:3px;cursor:pointer">
+        <input type="checkbox" id="dlgWhole" checked style="margin-top:3px">
+        <span style="font-size:12.5px;line-height:1.65"><b>整个环境一起删</b><br>
+          <span style="color:var(--dy-text-dim);font-size:11.5px">勾上：整目录进回收站，这个环境就没了。取下：只清下面勾中的项，环境保留。</span></span>
+      </label>
+
+      <table style="width:calc(100% - 40px);margin:10px 20px 0;border-collapse:collapse;font-size:12.5px">
+        <thead><tr style="color:var(--dy-text-dim);font-size:11px;text-align:left">
+          <th style="padding:0 8px 6px;font-weight:500">内容</th>
+          <th style="padding:0 8px 6px;font-weight:500;text-align:right;width:104px">体积</th>
+          <th style="padding:0 8px 6px;font-weight:500;width:150px">谁在用</th>
+          <th style="padding:0 8px 6px;font-weight:500;text-align:center;width:92px">处置</th>
+        </tr></thead>
+        <tbody id="dlgRows"></tbody>
+      </table>
+
+      <div id="dlgSum" class="summary" style="margin:8px 20px 0"></div>
+      <div class="summary" id="dlgBlock" style="margin:6px 20px 0;color:${C.r}">${esc(info.block_reason || '')}</div>
+
+      <div style="margin:14px 20px 0">
+        <div class="summary" style="margin-bottom:4px">确认无误请手打环境名：<b>${esc(name)}</b></div>
+        <input id="dlgDelName" class="inp mono" style="width:100%" placeholder="${esc(name)}" autocomplete="off">
+      </div>
+      <div class="toolbar" style="justify-content:flex-end;margin:0;padding:12px 20px 18px">
+        <span id="dlgDelMsg" class="summary" style="margin:0 auto 0 0;color:${C.r}"></span>
+        <button class="btn" id="dlgDelNo">取消</button>
+        <button class="btn" id="dlgDelYes" disabled style="background:${C.r};border-color:${C.r};color:#fff">删除环境</button>
+      </div>
+    </div>`;
+  document.body.appendChild(mask);
+  // 弹层期间锁住背后的页面：否则滚轮会带着下面的页跑，弹层却不动
+  document.body.style.overflow = 'hidden';
+
+  const tbody = mask.querySelector('#dlgRows');
+  const wholeEl = mask.querySelector('#dlgWhole');
+  const inpEl = mask.querySelector('#dlgDelName');
+  const yes = mask.querySelector('#dlgDelYes');
+  const msg = mask.querySelector('#dlgDelMsg');
+  const sumEl = mask.querySelector('#dlgSum');
+  const close = () => { mask.remove(); document.body.style.overflow = ''; };
+
+  const td = 'padding:7px 8px;border-bottom:1px dashed var(--dy-hairline);vertical-align:top';
+  const row = (r, ctrl) => `<tr>
+    <td style="${td}"><div>${esc(r.label)}</div>
+      <div style="font-size:11px;color:var(--dy-text-dim);margin-top:1px">${esc(r.note || '')}</div></td>
+    <td style="${td};text-align:right;white-space:nowrap">${gbh(r.gb)}${r.files ? `<div style="font-size:11px;color:var(--dy-text-dim)">${r.files} 文件</div>` : ''}</td>
+    <td style="${td}">${who(r)}</td>
+    <td style="${td};text-align:center">${ctrl}</td></tr>`;
+
+  tbody.innerHTML =
+    row(indexRow, `<span id="dlgIdxMark" style="font-size:11.5px;color:${C.r}">删除</span>`)
+    + privRows.map(r => row(r, `<input type="checkbox" class="dlgPriv" data-t="${esc(r.key)}" data-can="${r.can_purge ? 1 : 0}"${r.can_purge ? '' : ' disabled'}>`)).join('')
+    + sharedRows.map(r => row(r, '<span style="font-size:11.5px;color:var(--dy-text-dim)">不动</span>'
+      + (r.go ? `<div><span class="nd-go" data-go2="${esc(r.go)}">去这里删</span></div>` : ''))).join('');
+
+  const boxes = [...tbody.querySelectorAll('.dlgPriv')];
+  const chosen = () => privRows.filter(r => boxes.some(b => b.dataset.t === r.key && b.checked && !b.disabled));
+
+  const refreshYes = () => {
+    const whole = wholeEl.checked;
+    const n = chosen().length;
+    if (!whole && !n) { yes.disabled = true; return; }
+    yes.disabled = inpEl.value.trim() !== name || !!info.block_reason;
+  };
+  const renderSum = () => {
+    const whole = wholeEl.checked;
+    if (whole) {
+      sumEl.innerHTML = `执行内容：整个环境 <b>${info.total_gb} GB</b> 进回收站（可捞回）；共享池 ${sharedRows.length} 项一律不动。`;
+      yes.textContent = '删除环境';
+    } else {
+      const c = chosen();
+      const gb = Math.round(c.reduce((s, r) => s + (r.gb || 0), 0) * 100) / 100;
+      sumEl.innerHTML = c.length
+        ? `执行内容：只清这 ${c.length} 项、约 <b>${gb} GB</b> 进回收站，<b>环境保留</b>（清了 deps 的话，下次启动前要重新装依赖）。`
+        : `<span style="color:${C.w}">还没选要清的东西：勾上面任意一行，或者把「整个环境一起删」重新勾上。</span>`;
+      yes.textContent = c.length ? `清理所选（${c.length}）` : '清理所选';
+    }
+    refreshYes();
+  };
+  const applyMode = () => {
+    const whole = wholeEl.checked;
+    boxes.forEach(b => {
+      b.disabled = whole || b.dataset.can !== '1';
+      // 整删时全勾上：空目录也随环境一起走，勾选状态要如实反映「这些都要删」
+      b.checked = whole;
+    });
+    const mk = mask.querySelector('#dlgIdxMark');
+    if (mk) { mk.textContent = whole ? '删除' : '保留'; mk.style.color = whole ? C.r : C.g; }
+    renderSum();
+  };
+
+  wholeEl.onchange = applyMode;
+  boxes.forEach(b => { b.onchange = renderSum; });
+  // 共享行只给「去哪删」的指路，点了关弹层并滚到那张卡片——不在这个弹层里动共享池
+  tbody.querySelectorAll('[data-go2]').forEach(el => {
+    el.onclick = () => {
+      // 卡片现在是「一次只显示一块」，滚动到隐藏的卡等于没反应，改成切视图
+      const map = { cardEngines: 'engines', cardPacks: 'packs', cardAssets: 'assets' };
+      close();
+      switchView(map[el.dataset.go2] || 'ovw');
+    };
+  });
+  inpEl.oninput = refreshYes;
+  mask.querySelector('#dlgDelNo').onclick = close;
+  mask.onclick = (e) => { if (e.target === mask) close(); };
+  applyMode();
+  inpEl.focus();
+
+  yes.onclick = async () => {
+    const whole = wholeEl.checked;
+    const targets = chosen().map(r => r.key);
+    yes.disabled = true;
+    yes.textContent = whole ? '正在删除 …' : '正在清理 …';
+    msg.textContent = '';
+    try {
+      const url = whole
+        ? `/api/env/remove?name=${encodeURIComponent(name)}`
+        : `/api/env/purge?name=${encodeURIComponent(name)}&targets=${encodeURIComponent(targets.join(','))}`;
+      const d = await (await fetch(url, { method: 'POST' })).json();
+      if (!d.ok) {
+        msg.textContent = d.msg || '操作失败';
+        yes.disabled = false;
+        yes.textContent = whole ? '删除环境' : '清理所选';
+        return;
+      }
+      close();
+      const lg = document.getElementById('log');
+      if (whole) {
+        const orph = (d.orphans && d.orphans.length)
+          ? `\n\n这些共享资产现在没人用了（不会自动删，去对应入口清）：\n· ` + d.orphans.join('\n· ')
+          : '';
+        if (lg) lg.textContent = `已删除环境 ${name}：${d.freed_gb} GB / ${d.files} 个文件进回收站，共享池一个字节没动${orph}`;
+        selected = null;
+      } else {
+        const done = (d.items || []).filter(i => !i.skipped)
+          .map(i => `${i.target} ${i.freed_gb} GB`).join('、');
+        if (lg) lg.textContent = `已清理 ${name}：${done || '没有可清的'}，合计 ${d.total_gb} GB 进回收站；环境保留`
+          + (targets.includes('deps') ? '（deps 已清，下次启动前要重新装依赖）' : '');
+      }
+      load();
+    } catch (e) {
+      msg.textContent = '请求失败：' + e.message;
+      yes.disabled = false;
+      yes.textContent = whole ? '删除环境' : '清理所选';
+    }
+  };
+}
 // 依赖层：plan 只读算差异，build 真装（长任务，走 /api/job 轮询）
 async function overlayRun(mode) {
   if (!selected) return;
@@ -2851,8 +3521,7 @@ async function newWfBuildForm() {
   if (noEng) {
     document.getElementById('btnWfGoEngine').onclick = () => {
       document.getElementById('dlg').style.display = 'none';
-      const t = document.getElementById('cardEngines');
-      if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      switchView('engines');
     };
   }
   if (!blocker) document.getElementById('btnWfStart').onclick = newWfStart;
@@ -3288,9 +3957,12 @@ if (wantEnv) {
   }, 1200);
 }
 
-// 深链接：?only=cardAssets 只留一张卡片（截图/排障用，无需整页几千像素找一张）
+// 深链接：?only=cardAssets 只留一张卡片（截图/排障用，无需整页几千像素找一张）。
+// 卡片现在默认 display:none、只显示当前视图那几块，所以得先把视图切到这张卡所属的那一块
 const onlyCard = new URLSearchParams(location.search).get('only');
 if (onlyCard) {
+  const v = VIEW_OF_CARD[onlyCard];
+  if (v) curView = v;
   document.querySelectorAll('main > .card').forEach(el => {
     if (el.id !== onlyCard) el.style.display = 'none';
   });
@@ -3389,6 +4061,37 @@ if (newParams.get('new') === '1') {
     }
   }, 600);
 }
+</script>
+
+<!-- 系统监控：直接用基座原版 monitor.js（只换偏好键与接口路径），不另写一份。
+     它的 refreshStats() 每 500ms 打 /api/stats；后端做了 1s 缓存，nvidia-smi 实际最多 1s 一次。 -->
+<script>
+  window.PigUI_CONFIG = {
+    prefKey: 'farm_monitor_v1',
+    statsPath: '/api/stats',
+    logoDark: 'static/brand/icon-white.png',
+    logoLight: 'static/brand/icon.png'
+  };
+</script>
+<script src="static/monitor.js"></script>
+
+<!-- 监控行高度不写死：量出实际高度写进 --mon-h，侧栏与主区的 top/height 都跟着它算，
+     这样字号/缩放进阶变了也不会错位。
+     两个细节：①用 Math.ceil 而不是 offsetHeight，否则小数像素被截断，侧栏会压在监控行下面 1px；
+     ②用 ResizeObserver 而不是只听 resize——窗口没变但行高变了（字体加载完成、放缩）也要跟着更新。 -->
+<script>
+  (function () {
+    const row = document.getElementById('monRow');
+    const root = document.documentElement;
+    function syncMonH() {
+      if (!row) return;
+      root.style.setProperty('--mon-h', Math.round(row.getBoundingClientRect().height) + 'px');
+    }
+    syncMonH();
+    if (window.ResizeObserver && row) new ResizeObserver(syncMonH).observe(row);
+    window.addEventListener('resize', syncMonH);
+    window.addEventListener('load', syncMonH);
+  })();
 </script>
 </body>
 </html>

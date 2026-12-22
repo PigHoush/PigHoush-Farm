@@ -7,11 +7,13 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import socket
 import subprocess
 import sys
 import threading
+import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -19,7 +21,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ops import basedeps, catalog, comfyver, comfylog, discover, dlq, engine, enginemgr, engineswap, libintake, librunner, packpin, packrunner, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, repo as repo_mod, scan, smoke, uvboot, watchdog, wfpacks, workflow  # noqa: E402
+from ops import basedeps, catalog, comfyver, comfylog, discover, dlq, engine, enginemgr, engineswap, envmgr, libintake, librunner, packpin, packrunner, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, repo as repo_mod, scan, smoke, uvboot, watchdog, wfpacks, workflow  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
@@ -63,6 +65,162 @@ def _gpu() -> dict:
         return {"name": name, "used": int(used), "total": int(total), "util": int(util)}
     except Exception:
         return {}
+
+
+# ---------------- 系统监控（基座 /api/stats 契约，纯标准库） ----------------
+# 字段与 _PigHoush UI 基座\template\monitor.js 的 refreshStats() 严格对齐：
+#   cpu / gpu_util / gpu_temp / gpu_power / gpu_name / vram_used|total /
+#   mem_used|total / swap_used|total / proc_ram（百分比与 MB）
+_STATS_CACHE: dict = {"t": 0.0, "doc": None}
+_STATS_TTL = 1.0          # monitor.js 默认 500ms 一刷，这里压到 1s 一次真采样
+_CPU_PREV: list = []      # [(idle, total)]，GetSystemTimes 差分用
+
+
+def _cpu_pct() -> float:
+    """Windows GetSystemTimes 差分算 CPU 占用；首次调用无基线，返回 0.0。"""
+    if os.name != "nt":
+        return 0.0
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _FT(ctypes.Structure):
+            _fields_ = [("low", wintypes.DWORD), ("high", wintypes.DWORD)]
+
+        idle, kern, user = _FT(), _FT(), _FT()
+        if not ctypes.windll.kernel32.GetSystemTimes(
+            ctypes.byref(idle), ctypes.byref(kern), ctypes.byref(user)
+        ):
+            return 0.0
+
+        def _v(ft):
+            return (ft.high << 32) | ft.low
+
+        cur = (_v(idle), _v(kern) + _v(user))   # kernel 含 idle，故 total = kernel + user
+        prev = _CPU_PREV[0] if _CPU_PREV else None
+        _CPU_PREV[:] = [cur]
+        if not prev:
+            return 0.0
+        d_idle, d_total = cur[0] - prev[0], cur[1] - prev[1]
+        if d_total <= 0:
+            return 0.0
+        return round(max(0.0, min(100.0, (1 - d_idle / d_total) * 100)), 1)
+    except Exception:
+        return 0.0
+
+
+def _mem_swap() -> dict:
+    """物理内存与页面文件（与 psutil 在 Windows 上同源：GlobalMemoryStatusEx）。"""
+    if os.name != "nt":
+        return {}
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _MS(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", wintypes.DWORD), ("dwMemoryLoad", wintypes.DWORD),
+                ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        m = _MS()
+        m.dwLength = ctypes.sizeof(_MS)
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+            return {}
+        mb = 1024 * 1024
+        return {
+            "mem_used": (m.ullTotalPhys - m.ullAvailPhys) // mb,
+            "mem_total": m.ullTotalPhys // mb,
+            "swap_used": (m.ullTotalPageFile - m.ullAvailPageFile) // mb,
+            "swap_total": m.ullTotalPageFile // mb,
+        }
+    except Exception:
+        return {}
+
+
+def _proc_ram() -> int:
+    """本进程工作集 MB（基座详情行用法）。"""
+    if os.name != "nt":
+        return 0
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _PMC(ctypes.Structure):
+            _fields_ = [
+                ("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+                ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t),
+            ]
+
+        c = _PMC()
+        c.cb = ctypes.sizeof(_PMC)
+        ctypes.windll.kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        fn = getattr(ctypes.windll.kernel32, "K32GetProcessMemoryInfo", None)
+        if fn is None:
+            fn = ctypes.windll.psapi.GetProcessMemoryInfo
+        fn.restype = wintypes.BOOL
+        fn.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PMC), wintypes.DWORD]
+        if fn(ctypes.windll.kernel32.GetCurrentProcess(), ctypes.byref(c), c.cb):
+            return c.WorkingSetSize // (1024 * 1024)
+    except Exception:
+        pass
+    return 0
+
+
+def _gpu_full() -> dict:
+    """一条 nvidia-smi 拿全 GPU：利用率/温度/功耗/名称/显存。"""
+    try:
+        import subprocess
+
+        rc = subprocess.run(
+            ["nvidia-smi",
+             "--query-gpu=utilization.gpu,temperature.gpu,power.draw,name,memory.used,memory.total",
+             "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=6,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if rc.returncode != 0:
+            return {}
+        cols = [x.strip() for x in rc.stdout.strip().splitlines()[0].split(",")]
+
+        def _num(s, default=0):
+            try:
+                return float(s)
+            except Exception:
+                return default        # 空载时 power.draw 常回 [N/A]
+
+        return {
+            "gpu_util": int(_num(cols[0])),
+            "gpu_temp": int(_num(cols[1])),
+            "gpu_power": round(_num(cols[2]), 1),
+            "gpu_name": cols[3],
+            "vram_used": int(_num(cols[4])),
+            "vram_total": int(_num(cols[5])),
+        }
+    except Exception:
+        return {}
+
+
+def _stats() -> dict:
+    now = time.time()
+    if _STATS_CACHE["doc"] is not None and now - _STATS_CACHE["t"] < _STATS_TTL:
+        return _STATS_CACHE["doc"]
+    doc = {
+        "cpu": _cpu_pct(), "gpu_util": 0, "gpu_temp": 0, "gpu_power": 0.0,
+        "gpu_name": "—", "vram_used": 0, "vram_total": 0,
+        "mem_used": 0, "mem_total": 0, "swap_used": 0, "swap_total": 0,
+        "proc_ram": _proc_ram(), "ts": now,
+    }
+    doc.update(_gpu_full())
+    doc.update(_mem_swap())
+    _STATS_CACHE["t"], _STATS_CACHE["doc"] = now, doc
+    return doc
 
 
 def _listening(port: int) -> bool:
@@ -342,6 +500,30 @@ def _read_job(dirs: dict, name: str) -> dict:
         return json.loads(p.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
         return {"status": "idle"}
+
+
+# 启动单独一本账：启动是「一次性动作 + 结果」，不是装包那种带 rows 的批次任务。
+# 混进 web_job.json 会把上一次「工作流安装结果」的 rows 冲掉（前端那个面板就直接空了），
+# 所以另放 state\start_job.json，由 /api/job 作为 start 字段附送给界面。
+def _start_job_path(dirs: dict, name: str) -> Path:
+    d = dirs["profiles"] / name / "state"
+    d.mkdir(parents=True, exist_ok=True)
+    return d / "start_job.json"
+
+
+def _write_start_job(dirs: dict, name: str, doc: dict) -> None:
+    _start_job_path(dirs, name).write_text(
+        json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _read_start_job(dirs: dict, name: str) -> dict:
+    p = _start_job_path(dirs, name)
+    if not p.exists():
+        return {}
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return {}
 
 
 def run_propose(cfg: dict, dirs: dict, name: str, package: str) -> None:
@@ -854,6 +1036,14 @@ def _engines(dirs: dict) -> list[dict]:
     return rows
 
 
+def _wf_count(wfdir: Path) -> int:
+    """这个环境界面左侧「工作流」里能看到几份。目录不存在就 0，不为了数数去建目录。"""
+    try:
+        return sum(1 for p in wfdir.iterdir() if p.is_file() and p.suffix.lower() == ".json")
+    except OSError:
+        return 0
+
+
 def _env(cfg: dict, dirs: dict, pdir: Path) -> dict:
     toml = pdir / "profile.toml"
     head = launch._read_toml_head(toml)
@@ -908,6 +1098,8 @@ def _env(cfg: dict, dirs: dict, pdir: Path) -> dict:
         "log_file": str(logs[-1]) if logs else "",
         "log_tail": _tail(logs[-1], 16) if logs else [],
         "base": str(pdir / "base"),
+        # 本环境 ComfyUI 界面「工作流」面板里有多少份（就是 base\user\default\workflows 下的 .json）
+        "wf_count": _wf_count(pdir / "base" / "user" / "default" / "workflows"),
     }
 
 
@@ -975,6 +1167,11 @@ def collect(cfg: dict, dirs: dict) -> dict:
         "nodepacks": len(list(dirs["nodepacks"].iterdir())) if dirs["nodepacks"].is_dir() else 0,
         "assets_bytes": _dir_bytes(dirs["assets"]),
         "sources": _count_sources(dirs),
+        # 只给快照 id（目录名），不扫体积：源码树几万文件，为了一个列表去遍历不值
+        "source_ids": sorted(
+            d.name for d in (dirs["sources"] / "wt").iterdir()
+            if d.is_dir() and not d.name.startswith(".")
+        ) if (dirs["sources"] / "wt").is_dir() else [],
     }
     return {
         "app": {
@@ -1038,6 +1235,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(403)
         elif u.path == "/api/state":
             self._json(collect(cfg, dirs))
+        elif u.path == "/api/stats":
+            self._json(_stats())
         elif u.path == "/api/overview":
             base = collect(cfg, dirs)
             self._json({"ok": True, **overview.build(cfg, dirs, base["envs"]),
@@ -1092,6 +1291,27 @@ class Handler(BaseHTTPRequestHandler):
                 return
             paths.log(cfg, f"packupd {repo}/{ver}: behind={res.get('behind')} ok={res.get('ok')}")
             self._json(res)
+        elif u.path == "/api/env/survey":
+            # 删环境前的代价清单：体积、私有节点、junction、素材、有没有在跑
+            nm = (parse_qs(u.query).get("name") or [""])[0]
+            if not nm or not (dirs["profiles"] / nm / "profile.toml").exists():
+                self._json({"ok": False, "msg": f"环境不存在：{nm}"}, 400)
+                return
+            info = envmgr.survey(dirs, nm)
+            port = info.get("port") or 0
+            owner = launch.port_owner(port) if port else None
+            job = (_read_job(dirs, nm) or {}).get("status", "")
+            info["running"] = bool(owner)
+            info["owner"] = {"pid": owner[0], "proc": owner[1]} if owner else None
+            info["job"] = job
+            info["can_remove"] = not owner and job != "running"
+            if owner:
+                info["block_reason"] = f"环境还在跑（pid {owner[0]} {owner[1]}），先点「停止」"
+            elif job == "running":
+                info["block_reason"] = "这个环境正在跑后台任务（构建/装依赖），等它结束再来"
+            else:
+                info["block_reason"] = ""
+            self._json(info)
         elif u.path == "/api/preflight":
             name = (parse_qs(u.query).get("name") or [""])[0]
             if not name or not (dirs["profiles"] / name / "profile.toml").exists():
@@ -1107,7 +1327,14 @@ class Handler(BaseHTTPRequestHandler):
             self._json(smoke.last(dirs, name) or smoke.check(cfg, dirs, name))
         elif u.path == "/api/job":
             name = (parse_qs(u.query).get("name") or [""])[0]
-            self._json(_read_job(dirs, name))
+            doc = _read_job(dirs, name)
+            # 启动进度单独附一份：web_job.json 是「装包/物化」的账，
+            # 启动不能覆盖它，否则上一次工作流安装结果的 rows 会当场消失。
+            if isinstance(doc, dict):
+                sj = _read_start_job(dirs, name)
+                if sj:
+                    doc = {**doc, "start": sj}
+            self._json(doc)
         elif u.path == "/api/wfnew":
             # 建环境进度：环境可能还没建好，只读 state/wfnew.json + 当前 job 摘要
             name = (parse_qs(u.query).get("name") or [""])[0]
@@ -1312,6 +1539,53 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "msg": f"环境不存在：{name}"}, 400)
                 return
 
+        if u.path == "/api/env/remove":
+            # 整个环境目录送回收站。共享池一个字节都不动——回收站删除不跟随 junction
+            # （2026-12-22 用假目标实测过，见 ops/envmgr.py 的模块说明）。
+            info = envmgr.survey(dirs, name)
+            port = info.get("port") or 0
+            owner = launch.port_owner(port) if port else None
+            if owner:
+                self._json({"ok": False, "msg": f"环境还在跑（pid {owner[0]} {owner[1]}），先停止再删"}, 409)
+                return
+            if (_read_job(dirs, name) or {}).get("status") == "running":
+                self._json({"ok": False, "msg": "这个环境正在跑后台任务，等它结束再删"}, 409)
+                return
+            try:
+                res = envmgr.remove(cfg, dirs, name)
+            except (ValueError, FileNotFoundError) as exc:
+                self._json({"ok": False, "msg": str(exc)}, 400)
+                return
+            except Exception as exc:  # noqa: BLE001 — 占用中/权限/回收站都可能炸
+                self._json({"ok": False, "msg": f"{type(exc).__name__} {exc}"}, 500)
+                return
+            self._json({"ok": True, **res})
+            return
+
+        if u.path == "/api/env/purge":
+            # 只清本环境私有的东西（deps / 私有节点 / 素材），环境本身留着。
+            # 共享池的引擎、快照、节点包不在白名单里——那是各自入口的事，从这边删会拆坏别人的环境。
+            head = envmgr._toml_head(dirs["profiles"] / name / "profile.toml")
+            port = head.get("port") or 0
+            owner = launch.port_owner(port) if port else None
+            if owner:
+                self._json({"ok": False, "msg": f"环境还在跑（pid {owner[0]} {owner[1]}），先停止再清"}, 409)
+                return
+            if (_read_job(dirs, name) or {}).get("status") == "running":
+                self._json({"ok": False, "msg": "这个环境正在跑后台任务，等它结束再清"}, 409)
+                return
+            tg = (parse_qs(u.query).get("targets") or [""])[0]
+            try:
+                res = envmgr.purge(cfg, dirs, name, [x for x in tg.split(",") if x])
+            except (ValueError, FileNotFoundError) as exc:
+                self._json({"ok": False, "msg": str(exc)}, 400)
+                return
+            except Exception as exc:  # noqa: BLE001 — 占用中/权限/回收站都可能炸
+                self._json({"ok": False, "msg": f"{type(exc).__name__} {exc}"}, 500)
+                return
+            self._json({"ok": True, **res})
+            return
+
         if u.path == "/api/importcheck":
             # 重新解析最近一份启动日志（纯读文件，毫秒级）
             self._json(smoke.check(cfg, dirs, name))
@@ -1441,23 +1715,50 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             def run() -> None:
+                notes: list[str] = []
+                stop = threading.Event()
+
+                def snap(msg: str, status: str, **extra) -> None:
+                    _write_start_job(dirs, name, {
+                        "kind": "start", "status": status,
+                        "at": datetime.now().isoformat(timespec="seconds"),
+                        "msg": msg, "notes": list(notes), **extra,
+                    })
+
+                def tick() -> None:
+                    # 启动要 1–4 分钟（依赖探测 20s、ComfyUI 加载几十秒到几分钟）。
+                    # 每 2 秒把「现在走到哪一步」刷进 start job：否则界面只有一句
+                    # 「已提交启动」，跟点了没反应一样——这正是人报的那个毛病。
+                    while not stop.wait(2):
+                        snap(notes[-1] if notes else "已开始启动", "running")
+
+                snap("已开始启动", "running")
+                threading.Thread(target=tick, daemon=True).start()
                 try:
-                    launch.start(cfg, dirs, name)
+                    rc = launch.start(cfg, dirs, name, notes=notes)
                 except SystemExit as exc:
                     # 只写日志的话，前端只会看到「转了一圈还是没起来」，原因藏在 farm.log 里。
                     # 启动前的依赖探测（缺 yaml/torchsde）就是靠这条把人话送到界面上。
-                    paths.log(cfg, f"web start {name} 失败：{exc}")
-                    _write_job(dirs, name, {
-                        "kind": "start", "status": "error",
-                        "at": datetime.now().isoformat(timespec="seconds"), "msg": str(exc),
-                    })
+                    msg = str(exc)
+                    paths.log(cfg, f"web start {name} 失败：{msg}")
+                    snap(msg, "error", rc=1)
                 except Exception as exc:  # noqa: BLE001
-                    paths.log(cfg, f"web start {name} 崩了：{type(exc).__name__}: {exc}")
-                    _write_job(dirs, name, {
-                        "kind": "start", "status": "error",
-                        "at": datetime.now().isoformat(timespec="seconds"),
-                        "msg": f"{type(exc).__name__}: {exc}",
-                    })
+                    msg = f"{type(exc).__name__}: {exc}"
+                    paths.log(cfg, f"web start {name} 崩了：{msg}")
+                    snap(msg, "error", rc=1)
+                else:
+                    # 返回码语义（launch.start）：0 就绪或本来就在跑、2 起来就退出、
+                    # 3 等超时没开端口。以前这些只 print 到控制台，界面一片沉默；
+                    # 现在把最后一步的原话随 job 送回，人能直接看到卡在哪。
+                    tail = notes[-1] if notes else ""
+                    if rc == 2:
+                        snap(f"启动失败：进程起来就退出了 —— {tail}", "error", rc=rc)
+                    elif rc == 3:
+                        snap(f"还没开端口：{tail}", "error", rc=rc)
+                    else:
+                        snap(tail or "已就绪", "done", rc=rc)
+                finally:
+                    stop.set()
 
             threading.Thread(target=run, daemon=True).start()
             paths.log(cfg, f"web start {name}")
@@ -1613,6 +1914,57 @@ class Handler(BaseHTTPRequestHandler):
             # res 里的 ok 是「命中几种」，会和信封的 ok（成功与否）撞名 —— 展开时把命中数换名 hit，
             # 否则命中 0 种时前端会把它当失败（v0.11.54 修）。
             self._json({"ok": True, **{k: v for k, v in res.items() if k != "ok"}, "hit": res["ok"]})
+        elif u.path == "/api/wfopen":
+            # 把一份工作流放进这个环境 ComfyUI 的工作流目录（base\user\default\workflows），
+            # 界面左侧「工作流」面板就能直接点开。只复制文件：不改工作流内容、不装节点、不自动排片。
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads((self.rfile.read(length) or b"{}").decode("utf-8"))
+            except ValueError:
+                self._json({"ok": False, "msg": "请求体不是合法 JSON"}, 400)
+                return
+            pdir = dirs["profiles"] / name
+            if not (pdir / "profile.toml").exists():
+                self._json({"ok": False, "msg": f"环境不存在：{name}"}, 400)
+                return
+            base = pdir / "base"
+            if not base.is_dir():
+                self._json({"ok": False, "msg": "这个环境还没物化（没有 base 目录），先把环境建出来"}, 400)
+                return
+            src = str(body.get("path") or "").strip()
+            if src:
+                f = Path(src)
+                if not f.is_file():
+                    self._json({"ok": False, "msg": f"文件不存在：{src}"}, 400)
+                    return
+                try:
+                    text = f.read_text(encoding="utf-8-sig")
+                except OSError as exc:
+                    self._json({"ok": False, "msg": f"读不了这个文件：{exc}"}, 400)
+                    return
+                stem = f.stem
+            else:
+                doc, err = _wf_doc(body)
+                if err:
+                    self._json({"ok": False, "msg": err}, 400)
+                    return
+                text = json.dumps(doc, ensure_ascii=False, indent=2)
+                stem = str(body.get("name") or "workflow")
+            stem = re.sub(r'[\\/:*?"<>|]+', "_", stem).strip() or "workflow"
+            wfdir = base / "user" / "default" / "workflows"
+            wfdir.mkdir(parents=True, exist_ok=True)
+            dst = wfdir / f"{stem}.json"
+            dst.write_text(text, encoding="utf-8")
+            port = int(launch._read_toml_head(pdir / "profile.toml").get("port") or 0)
+            running = bool(port) and not launch.port_free(port)
+            paths.log(cfg, f"web wfopen {name}: {dst} running={running}")
+            self._json({
+                "ok": True, "saved": str(dst), "port": port, "running": running,
+                "url": f"http://127.0.0.1:{port}/" if port else "",
+                "msg": ("已放进工作流目录：界面左侧「工作流」里点开这一份"
+                        if running else
+                        "已放进工作流目录；这个环境还没启动，起来后界面左侧「工作流」里就能看到"),
+            })
         elif u.path == "/api/wfplan":
             length = int(self.headers.get("Content-Length") or 0)
             try:
@@ -1999,12 +2351,40 @@ def run_engbuild(cfg: dict, dirs: dict, spec: dict) -> None:
         paths.log(cfg, f"engine build fail {eng_id}: {exc}")
 
 
+class _ExclusiveServer(ThreadingHTTPServer):
+    """独占端口的 HTTP 服务。
+
+    Windows 上 `SO_REUSEADDR` 的语义与 Linux 完全不同：它允许**另一个进程也绑同一
+    端口**。而 `http.server.HTTPServer` 默认 `allow_reuse_address = 1`，于是两个
+    `serve.py` 能同时 LISTEN 127.0.0.1:8819 —— 内核把每条新连接随机派给其中之一，
+    表现成界面时好时坏、或者用户说的「启动不了」。Linux 上这个选项只影响 TIME_WAIT
+    复用，所以在那边看不出毛病。
+
+    这里显式改用 Windows 的 `SO_EXCLUSIVEADDRUSE`：第二个实例在 bind 时就失败，
+    调用方据此报「端口被占用」，而不是悄悄多跑一个实例。
+    """
+
+    def server_bind(self) -> None:
+        self.allow_reuse_address = False
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 def main() -> int:
     paths.console_safe()  # 英文 Windows 的 cp1252 控制台打中文会抛 UnicodeEncodeError，服务直接起不来
     cfg = paths.load_config()
     dirs = paths.ensure_dirs(cfg)
     port = int(cfg["app"]["port"])
-    srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    try:
+        srv = _ExclusiveServer(("127.0.0.1", port), Handler)
+    except OSError as exc:
+        # 端口被别的进程（多半是上一个还没退干净的 serve）占着。以前这里会静默重绑成功，
+        # 两个实例并存抢请求；现在直接说清楚并退出，让启动脚本去判「已经在跑」。
+        print(f"端口 {port} 已经被占用，这次没有起来：{exc}")
+        print(f"如果这个目录的 Farm 已经在跑，直接打开 http://127.0.0.1:{port} 就行。")
+        print("要同时再起一个：把 config.json 的 app.port 改成别的数字。")
+        return 2
 
     # 进程被谁带走时要留下痕迹：启动一条、心跳 30 s 一次、退出时一条。
     # 记录本身失败不影响服务（ops/watchdog.py 里所有异常都吞掉），所以放在 bind 之后、

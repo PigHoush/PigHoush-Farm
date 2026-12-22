@@ -212,15 +212,17 @@ if ($probe) {
         Write-Output '退回普通方式启动（若本 shell 属于会杀进程树的宿主，服务可能在它退出时一起结束）'
         Start-Process -FilePath $py -ArgumentList $argList -WindowStyle Hidden
     }
-    for ($i = 0; $i -lt 25; $i++) {
+    # 判「起来没有」看端口，不看 /api/state：首次启动要扫全部环境、查显卡，
+    # 应答可能十几秒；原来用 2 秒超时 + 10 秒窗口，正常启动会被判成「没应答」，
+    # 用户按提示再双击一次，就有两个 serve 同时听 8819（见 serve.py 的 _ExclusiveServer）。
+    for ($i = 0; $i -lt 35; $i++) {
         Start-Sleep -Milliseconds 400
-        try { $null = Invoke-RestMethod -Uri "$url/api/state" -TimeoutSec 2; break } catch { }
+        if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) { break }
     }
-    try { $null = Invoke-RestMethod -Uri "$url/api/state" -TimeoutSec 2; $busy = $true } catch { }
-    if ($busy) {
+    if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) {
         Write-Output "已启动：$url  (python = $py)"
     } else {
-        Write-Output "已拉起 $py，但 10 秒没应答。日志：$(Join-Path $dataRoot 'logs\farm.log')"
+        Write-Output "起来后 14 秒端口 $port 还没站起来。日志：$(Join-Path $dataRoot 'logs\farm.log')"
     }
 }
 if (-not $NoBrowser) { Start-Process $url }

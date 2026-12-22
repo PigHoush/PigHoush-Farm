@@ -24,6 +24,7 @@ html[data-dy="dark"] {
   --dy-stop-wash: rgba(248, 113, 113, 0.10);
   --dy-info: #38bdf8;
   --dy-topbar-bg: rgba(22, 24, 29, 0.94);
+  --dy-mon-bg: #1b1e24;
   --dy-radius: 3px;
   --dy-radius-ctl: 3px;
   --mono: ui-monospace, "Cascadia Mono", "JetBrains Mono", Consolas, "Liberation Mono", monospace;
@@ -50,6 +51,7 @@ html[data-dy="light"] {
   --dy-stop: #DC2626;
   --dy-info: #0EA5E9;
   --dy-topbar-bg: rgba(255, 255, 255, 0.94);
+  --dy-mon-bg: #FFFFFF;
 }
 
 * { box-sizing: border-box; }
@@ -123,11 +125,26 @@ body {
 
 .layout { display: grid; grid-template-columns: 248px 1fr; min-height: calc(100vh - 56px); }
 
+/* 左栏自己滚，不跟右侧一起滚走：滚到页面底部也随时能切换环境。
+   top 必须是顶栏高度（.topbar 56px sticky），否则会被顶栏盖住一截。
+   **高度必须钉成「视口 - 顶栏」，不能只写 max-height**：那样盒子只有内容高，
+   内容一少，下面就会露出页面底色，看着像左栏被砍掉一截、留出大块黑边。 */
 .sidebar {
   border-right: 1px solid var(--dy-hairline);
   padding: 14px 12px;
   background: var(--dy-panel);
+  position: sticky;
+  top: calc(56px + var(--mon-h, 34px));
+  height: calc(100vh - 56px - var(--mon-h, 34px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
 }
+
+/* 各组按顺序紧凑排，剩余空白全部落在栏底——别用 flex:1 去"填"，
+   那样只会在「环境」和「共享」之间撑出一道空缝，比原来更难看。 */
+#envList { flex: 0 0 auto; }
 
 .side-title {
   font-size: 11px;
@@ -157,6 +174,12 @@ body {
 
 .main { padding: 20px clamp(16px, 2.4vw, 28px); }
 
+/* 主区用纵向 flex：内容少的时候让本视图最后一张卡吃满剩余高度，
+   否则卡片下面就露出页面底色，看着像「内容只做了一半」。
+   多卡视图（环境页 4 张）只拉最后一张，前面的保持自然高度，不会每张都被抻开。 */
+.main { display: flex; flex-direction: column; min-height: calc(100vh - 56px - var(--mon-h, 34px)); }
+.main > section.card.fill { flex: 1 1 auto; margin-bottom: 0; }
+
 .card {
   background: var(--dy-panel);
   border: 1px solid var(--dy-hairline);
@@ -184,6 +207,11 @@ body {
 .btn.primary { background: var(--dy-accent); border-color: var(--dy-accent); color: #fff; }
 .btn.primary:hover { background: var(--dy-accent-press); }
 
+/* 用在「回到工作流」「回 Farm」这类一眼要找到的出口上：深底红 + 白字，
+   深浅两套主题都用 #DC2626，不跟 --dy-stop（深色主题下是浅红 #f87171）走，否则白字压不住。 */
+.btn.danger { background: #DC2626; border-color: #DC2626; color: #fff; font-weight: 600; }
+.btn.danger:hover { background: #B91C1C; border-color: #B91C1C; }
+
 .toolbar { display: flex; gap: 8px; margin-top: 14px; }
 
 .logbar {
@@ -201,3 +229,191 @@ body {
   color: var(--dy-text-mid);
   white-space: pre-wrap;
 }
+/* 内嵌工作流界面（沉浸层）：整块盖住视口，顶条 44px 放环境名/地址/操作，剩下全是 iframe。
+   为什么不是新标签页：ComfyUI 的响应头没有 X-Frame-Options / CSP frame-ancestors，实测能嵌；
+   它挂在 body 直属，render() 只改自己的卡片，不会把这里的画布重建掉。 */
+.uilayer {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  display: flex;
+  flex-direction: column;
+  background: var(--dy-canvas);
+}
+.uilayer[hidden] { display: none; }
+/* 沉浸层顶条与 Farm 主页顶栏同规格：56px 高、同样的左右 padding 与按钮尺寸，
+   这样从主页进到工作流界面，顶栏不会突然矮一截、按钮也不会突然变小。 */
+.uilayer-bar {
+  height: 56px;
+  flex: 0 0 56px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 clamp(14px, 2vw, 22px);
+  background: var(--dy-topbar-bg);
+  border-bottom: 1px solid var(--dy-hairline);
+  backdrop-filter: blur(8px);
+}
+.uilayer-bar b { font-size: 15px; font-weight: 700; color: var(--dy-text-ink); }
+.uilayer-bar .summary { margin: 0; }
+.uilayer-gap { flex: 1 1 auto; }
+.layer-actions { display: flex; align-items: center; gap: 8px; }
+.uilayer-body { flex: 1 1 auto; position: relative; min-height: 0; }
+.uilayer-body iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+  background: var(--dy-canvas);
+}
+/* 环境在界面打开期间被停掉：整层压暗并提示，避免对着一张连接失败的空白页干瞪眼 */
+.uilayer.dead .uilayer-body::after {
+  content: "这个环境已经停了：关掉这个标签（×），回 Farm 重新启动";
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(22, 24, 29, .92);
+  color: var(--dy-text-mid);
+  font-size: 13px;
+}
+
+
+/* ============ 系统监控行 ============
+   与 _PigHoush UI 基座 template\base.css 的 .mon-row / .sys-monitor / .mon-item /
+   .pill-fill / .pill-body / .pill-val 完全同构，只把 --ph-* 换成 --dy-*。
+   高度不写死：由 JS 量出实际高度写进 --mon-h，侧栏与主区的 top/height 跟着它算。 */
+.mon-row {
+  position: sticky;
+  top: 56px;
+  z-index: 35;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px clamp(14px, 2vw, 22px);
+  background: var(--dy-mon-bg);
+  border-bottom: 1px solid var(--dy-hairline);
+}
+
+.sys-monitor {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11.5px;
+}
+
+.mon-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 3px 9px;
+  border-radius: 3px;
+  background: var(--dy-slot);
+  overflow: hidden;
+}
+
+.pill-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0%; opacity: 0.10; transition: width 0.35s ease; }
+.pill-body { position: relative; display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; }
+.pill-body b { flex: none; min-width: 44px; font-weight: 600; opacity: 0.55; white-space: nowrap; }
+.pill-val {
+  flex: 1;
+  min-width: 0;
+  text-align: right;
+  color: var(--dy-text-mid);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pill-hidden { display: none; }
+
+/* 沉浸层内被搬进来的监控行：容器是 fixed flex，不需要 sticky，
+   高度交给内容，铺满宽度与顶条同边距。 */
+.uilayer > .mon-row { position: static; flex: 0 0 auto; }
+
+/* ============ 沉浸层标签栏（多工作流并存） ============
+   一个环境一个标签、一个常驻 iframe：切标签只是 display 切换，不重载，
+   所以「生图环境里出的图，切到生视频环境的画布上接着用」这种跨环境搬素材才成立。 */
+.uilayer-tabs {
+  position: relative;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--dy-panel-soft);
+  border-bottom: 1px solid var(--dy-hairline);
+  overflow-x: auto;
+}
+.ui-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  padding: 4px 8px;
+  border: 1px solid var(--dy-hairline);
+  border-radius: var(--dy-radius);
+  background: var(--dy-canvas);
+  color: var(--dy-text-mid);
+  font-size: 12px;
+  cursor: pointer;
+}
+.ui-tab:hover { border-color: var(--dy-hairline-strong); color: var(--dy-text); }
+.ui-tab.on { border-color: var(--dy-accent-edge); background: var(--dy-accent-wash); color: var(--dy-text-ink); }
+.ui-tab .dot { width: 6px; height: 6px; border-radius: 3px; background: var(--dy-ok); flex: none; margin: 0; }
+.ui-tab.stopped .dot { background: var(--dy-stop); }
+.ui-tab.stopped .nm { text-decoration: line-through; opacity: .7; }
+.ui-tab .nm {
+  max-width: 148px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ui-tab .port { font-family: var(--mono); font-size: 11px; color: var(--dy-text-dim); }
+.ui-tab .x { padding: 0 2px; color: var(--dy-text-dim); font-size: 13px; line-height: 1; }
+.ui-tab .x:hover { color: var(--dy-stop); }
+
+.uilayer-tabmenu {
+  position: fixed;
+  left: 10px;
+  top: 96px;
+  z-index: 9200;
+  min-width: 268px;
+  max-height: 46vh;
+  overflow: auto;
+  padding: 4px;
+  background: var(--dy-panel);
+  border: 1px solid var(--dy-hairline-strong);
+  border-radius: var(--dy-radius);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, .35);
+}
+.uilayer-tabmenu[hidden] { display: none; }
+.tm-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--dy-radius);
+  background: transparent;
+  color: var(--dy-text-mid);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.tm-item:hover { background: var(--dy-slot); color: var(--dy-text); }
+.tm-item .nm { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tm-item .port { font-family: var(--mono); font-size: 11px; color: var(--dy-text-dim); }
+.tm-item .st { font-size: 11px; color: var(--dy-accent); }
+.tm-item.open .st { color: var(--dy-text-dim); }
+.tm-empty { padding: 10px 8px; font-size: 12.5px; color: var(--dy-text-dim); }

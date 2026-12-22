@@ -151,8 +151,25 @@ def gpu_busy(cfg: dict | None = None) -> str | None:
     return None
 
 
-def start(cfg: dict, dirs: dict, name: str, wait_sec: int = 240) -> int:
+def start(cfg: dict, dirs: dict, name: str, wait_sec: int = 240,
+          notes: list[str] | None = None) -> int:
     pdir = dirs["profiles"] / name
+
+    def note(msg: str) -> None:
+        """每个阶段都落 farm.log，并且回传给界面。
+
+        启动是在 serve 的后台线程里跑的。以前这里全是 print——只进那个控制台窗口，
+        日志一份不留：人只看到「点了启动没反应」，事后 farm.log 里从「deps=Y」直接
+        断掉，卡在哪一步完全查不出来（2026-12-23 00:02 实测就是这样断的）。
+        现在每步都落盘，serve 再把最后几条塞进 start job 显示到界面上。
+        """
+        if notes is not None:
+            notes.append(msg)
+        try:
+            from . import paths as _paths
+            _paths.log(cfg, f"start {name}: {msg}")   # 内部已经 print
+        except Exception:  # noqa: BLE001 — 记日志失败不该挡住启动
+            print(msg)
     toml_path = pdir / "profile.toml"
     if not toml_path.exists():
         raise SystemExit(f"环境不存在：{name}")
@@ -166,7 +183,7 @@ def start(cfg: dict, dirs: dict, name: str, wait_sec: int = 240) -> int:
     if run_path.exists():
         old = json.loads(run_path.read_text(encoding="utf-8"))
         if pid_alive(int(old.get("pid", 0))):
-            print(f"已在运行：pid={old['pid']} port={old['port']}")
+            note(f"它已经在跑了（pid={old['pid']} port={old['port']}），这次没有重新启动")
             return 0
         run_path.unlink()
 
@@ -183,7 +200,7 @@ def start(cfg: dict, dirs: dict, name: str, wait_sec: int = 240) -> int:
 
     busy = gpu_busy()
     if busy:
-        print(f"注意：{busy}（继续启动，仅加载阶段占显存）")
+        note(f"注意：{busy}（继续启动，仅加载阶段占显存）")
 
     # 引擎以**清单**为准，不以物化时记下的路径为准：
     # 物化之后换引擎（借用的 -> 自建的、换 python 版本）是常规操作，
@@ -198,7 +215,7 @@ def start(cfg: dict, dirs: dict, name: str, wait_sec: int = 240) -> int:
     if python is None:
         python = Path(manifest["engine"]) / "python" / "python.exe"
         if eng_id:
-            print(f"注意：清单指定的引擎 {eng_id} 不在引擎池里，退回物化时的引擎 {manifest['engine']}")
+            note(f"注意：清单指定的引擎 {eng_id} 不在引擎池里，退回物化时的引擎 {manifest['engine']}")
     main_py = Path(manifest["source_worktree"]) / "main.py"
     base = pdir / "base"
     if not python.exists():
@@ -238,10 +255,13 @@ def start(cfg: dict, dirs: dict, name: str, wait_sec: int = 240) -> int:
     # 引擎只背 torch 底座；yaml / torchsde / aiohttp 属于「这份源码」，装在 deps 层里。
     # 空白新建的环境没走过「装基础依赖」，直接起 main.py 只会甩一段 traceback 让用户自己猜
     # （实测连撞 yaml、torchsde 两轮）。先探这三个包，缺哪个人话报哪个人话。
+    note("依赖探测中：import yaml / torchsde / aiohttp（通常 20 秒左右，torch 首次加载慢）")
+    _t_probe = time.time()
     probe = subprocess.run(
         [str(python), "-c", "import yaml, torchsde, aiohttp"],
         capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=180,
     )
+    note(f"依赖探测通过（{time.time() - _t_probe:.0f}s）")
     if probe.returncode != 0:
         miss = [
             ln.split("'")[1]
@@ -282,18 +302,15 @@ def start(cfg: dict, dirs: dict, name: str, wait_sec: int = 240) -> int:
     user_args = [a for a in launch_cfg["args"] if a not in launchargs.RESERVED]
     dropped = [a for a in launch_cfg["args"] if a in launchargs.RESERVED]
     if dropped:
-        print(f"注意：清单里有 Farm 接管的参数，已忽略：{' '.join(dropped)}")
+        note(f"注意：清单里有 Farm 接管的参数，已忽略：{' '.join(dropped)}")
     cmd += user_args
     env.update({k: str(v) for k, v in launch_cfg["env"].items()})
     # 把真正传给子进程的依赖层路径记进 farm.log：环境级 overlay 有没有前置成功，
     # 单看 ComfyUI 的「No module named xxx.sub」是判断不出来的——它只报子模块，
     # 不报 PYTHONPATH 值，也看不出加载的是 deps 版还是引擎 site-packages 版。
-    try:
-        from . import paths as _paths
-        _paths.log(cfg, f"launch {name}: deps={'Y' if deps.is_dir() else 'N'} PYTHONPATH={env.get('PYTHONPATH', '')}")
-    except Exception:  # noqa: BLE001 — 记日志失败不该挡住启动
-        pass
+    note(f"依赖层 deps={'Y' if deps.is_dir() else 'N'} PYTHONPATH={env.get('PYTHONPATH', '')}")
 
+    note(f"正在拉起进程：python={python} 快照={manifest['source_worktree']} 端口={port}")
     with open(log_file, "wb") as out:
         proc = subprocess.Popen(
             cmd,
@@ -318,23 +335,22 @@ def start(cfg: dict, dirs: dict, name: str, wait_sec: int = 240) -> int:
 
     url = f"http://127.0.0.1:{port}/system_stats"
     deadline = time.time() + wait_sec
-    print(f"已拉起 pid={proc.pid} port={port}，等待就绪 …")
+    note(f"已拉起 pid={proc.pid} port={port}，等待就绪（最多 {wait_sec}s）…")
     while time.time() < deadline:
         if proc.poll() is not None:
             tail = log_file.read_text(encoding="utf-8", errors="replace").splitlines()[-15:]
-            print("进程已退出，日志尾部：")
-            print("\n".join(tail))
+            note("进程起来就退出了，日志尾部：" + " ⏎ ".join(tail[-6:]))
+            note(f"完整日志：{log_file}")
             return 2
         try:
             with urllib.request.urlopen(url, timeout=3) as r:
                 if r.status == 200:
-                    print(f"就绪：{url}（{time.time() - deadline + wait_sec:.1f}s）")
-                    print(f"日志：{log_file}")
+                    note(f"就绪：{url}（{time.time() - deadline + wait_sec:.1f}s），日志：{log_file}")
                     return 0
         except (urllib.error.URLError, OSError):
             pass
         time.sleep(2)
-    print("等待超时，进程仍在但未响应；看日志确认")
+    note(f"等了 {wait_sec}s 还没开端口，进程还在：多半卡在加载，看日志确认：{log_file}")
     return 3
 
 

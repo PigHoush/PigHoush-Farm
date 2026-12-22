@@ -41,7 +41,15 @@ function Get-Port { [int](Get-Cfg).app.port }
 function Get-Url { "http://127.0.0.1:$(Get-Port)" }
 
 function Test-Farm {
-    try { $null = Invoke-RestMethod -Uri "$(Get-Url)/api/state" -TimeoutSec 2; return $true } catch { return $false }
+    try { $null = Invoke-RestMethod -Uri "$(Get-Url)/api/state" -TimeoutSec 5; return $true } catch { return $false }
+}
+
+function Test-FarmPort {
+    # 「起没起来」只看端口在不在听：bind 发生在扫环境、查显卡之前，比 /api/state 早得多。
+    # 之前拿 /api/state 判（2 秒超时、总共只等 8 秒），6 个环境首次扫描根本来不及，
+    # 于是正常启动被判成「没起来」→ 再起一个 → 两个实例抢同一个端口。
+    $c = Get-NetTCPConnection -LocalPort (Get-Port) -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+    return [bool]$c
 }
 
 function Get-FarmPid {
@@ -136,15 +144,19 @@ function Start-Farm([switch]$Open) {
         $py = $r.Exe
         $argList = @($r.Extra) + @((Join-Path $root 'app\serve.py'))
         Start-Process -FilePath $py -ArgumentList $argList -WindowStyle Hidden
-        for ($i = 0; $i -lt 20; $i++) {
+        # 判据是「端口在听」，不是「/api/state 答得上来」——首次启动要扫环境、查显卡，
+        # 应答可能好几秒；拿它当判据会把正常启动判成失败，然后重复起实例。
+        for ($i = 0; $i -lt 35; $i++) {
             Start-Sleep -Milliseconds 400
-            if (Test-Farm) { break }
+            if (Test-FarmPort) { break }
         }
-        if (Test-Farm) {
-            Write-Host "已启动：$(Get-Url)   python = $py" -ForegroundColor Green
-        } else {
-            Write-Host "启动后 8 秒还没应答，先看日志：$(Join-Path (Get-DataRoot) 'logs\farm.log')" -ForegroundColor Red
+        if (-not (Test-FarmPort)) {
+            Write-Host "启动后 14 秒端口 $(Get-Port) 还没站起来，先看日志：$(Join-Path (Get-DataRoot) 'logs\farm.log')" -ForegroundColor Red
             return
+        }
+        Write-Host "已启动：$(Get-Url)   python = $py" -ForegroundColor Green
+        if (-not (Test-Farm)) {
+            Write-Host "端口已通，但 /api/state 还在加载（环境多时要十几秒），稍等刷新即可。" -ForegroundColor Yellow
         }
     }
     if ($Open) { Start-Process (Get-Url) }

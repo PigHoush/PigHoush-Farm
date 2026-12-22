@@ -1,4 +1,4 @@
-# PigHoush Farm · 重启管理界面（带体检）
+﻿# PigHoush Farm · 重启管理界面（带体检）
 # 只重启监听 app.port 的那个 serve.py；不动环境里的 ComfyUI 进程，也不动引擎。
 # 体检内容：先问 /api/state 有没有环境正在跑，有就默认不重启（-Force 才继续，且只重启界面）。
 param(
