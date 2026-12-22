@@ -57,6 +57,22 @@ function Invoke-Api {
     }
 }
 
+# 4xx/5xx 时 Invoke-RestMethod 只把状态行放进 Exception.Message，服务端真正说的那句
+# {"ok":false,"msg":"…"} 在 ErrorDetails.Message 里。不读它，400 就只剩一句「Bad Request」，
+# 等于把唯一有用的信息扔了——本机第一次跑全量就是因此卡在「建环境报错：400」查不下去。
+function Err-Text {
+    param($Err)
+    $head = $Err.Exception.Message
+    $body = $null
+    if ($Err.ErrorDetails -and $Err.ErrorDetails.Message) { $body = $Err.ErrorDetails.Message }
+    if (-not $body) { return $head }
+    try {
+        $o = $body | ConvertFrom-Json
+        if ($o.msg) { return "$head｜服务端：$($o.msg)" }
+    } catch { }
+    return "$head｜$body"
+}
+
 # 等后台任务结束。判据用 done/status，不看 state 里的派生字段——
 # 物化结束的那一刻 materialized 可能已经为真，但自动装依赖和预检还没跑完。
 function Wait-ApiJob {
@@ -137,7 +153,7 @@ $launched = $true
 try {
     & $startScript -NoBrowser 2>&1 | ForEach-Object { "     $_" }
 } catch {
-    Fail "启动脚本失败：$($_.Exception.Message)"
+    Fail "启动脚本失败：$(Err-Text $_)"
     $launched = $false
 }
 $ready = $false
@@ -304,7 +320,7 @@ try {
     $cv = Invoke-Api -Path '/api/comfyver' -Timeout 60
     if ($cv.tags -and @($cv.tags).Count -gt 0) { $ref = [string](@($cv.tags)[0].tag) }
 } catch {
-    Note "读远端 tag 失败：$($_.Exception.Message)"
+    Note "读远端 tag 失败：$(Err-Text $_)"
 }
 if (-not $ref) { $ref = 'v0.49.3'; Note "远端读不到，回落到已知可用版本 $ref" }
 Note "目标版本：$ref"
@@ -312,7 +328,7 @@ try {
     # ref 走 JSON body；走 query 也行，两者接口都认
     $null = Invoke-Api -Path '/api/comfyver/pull' -Method Post -Body @{ ref = $ref } -Timeout 60
 } catch {
-    Fail "拉源码接口报错：$($_.Exception.Message)"
+    Fail "拉源码接口报错：$(Err-Text $_)"
 }
 $sw = [Diagnostics.Stopwatch]::StartNew()
 $snaps = $null
@@ -329,18 +345,41 @@ if ($snaps -and @($snaps).Count -gt 0) {
 
 # ---- 7. uv ----
 Step 'uv 可用性'
+$uvReady = $false
 $uv = Invoke-Api -Path '/api/uvboot'
 if ($uv.ok) {
     Pass "uv 就绪：$($uv.version)"
+    $uvReady = $true
+} elseif ($Full) {
+    # 新 clone 的仓里不带 tools\bin\uv.exe。全量模式要真建引擎，所以这里把「干净机器
+    # 点界面下载 uv」那一步也走一遍——否则第 8 步才失败，等于漏验一段真实链路。
+    Note "本机没有 uv：$($uv.msg)"
+    Note '全量模式要先补 uv，走 POST /api/uvboot（约 15 MB）'
+    try {
+        $dl = Invoke-Api -Path '/api/uvboot' -Method 'Post' -Timeout 300
+        Note "下载返回：ok=$($dl.ok) $($dl.msg)"
+    } catch {
+        Note "下载请求报错：$(Err-Text $_)"
+    }
+    $again = Invoke-Api -Path '/api/uvboot'
+    if ($again.ok) {
+        Pass "uv 自举完成：$($again.version) → $($again.path)"
+        $uvReady = $true
+    } else {
+        Fail "uv 自举失败：$($again.msg)"
+    }
 } else {
     Note "本机没有 uv：$($uv.msg)"
     Note '建引擎与装环境会在这一步被拦，界面提供「下载 uv」按钮（约 15 MB）'
-    if ($Full) { Fail '全量模式下需要 uv' }
 }
 
 if (-not $Full) {
     Write-Output ''
     Write-Output '轻量模式结束（clone / 配置自举 / 界面路径 / 源码 / uv 五项已验）。加 -Full 继续建引擎与建环境。'
+} elseif (-not $uvReady) {
+    # uv 没补上就别去建引擎了：那一步必然失败，还要白等几分钟。
+    Note 'uv 没就绪，跳过第 8–10 步（建引擎 / 建环境 / 预检）'
+    Fail 'uv 未就绪，全量链路走不下去'
 } else {
     # ---- 8. 建引擎 ----
     Step '建引擎（真下 torch，2–3 GB）'
@@ -362,7 +401,7 @@ if (-not $Full) {
         try {
             $null = Invoke-Api -Path '/api/engine/build' -Method Post -Body $spec -Timeout 60
         } catch {
-            Fail "建引擎接口报错：$($_.Exception.Message)"
+            Fail "建引擎接口报错：$(Err-Text $_)"
         }
         $ej = Wait-ApiJob -Path '/api/engine/job' -MaxSec 1800
         if ($ej -and $ej.status -eq 'done') { Pass "引擎 $engId 建成" } else { Fail "引擎没建成：$($ej.status)$($ej.msg)" }
@@ -370,26 +409,53 @@ if (-not $Full) {
         # ---- 9. 建环境 + 物化 ----
         if ($ej -and $ej.status -eq 'done') {
             Step '建环境（空白新建）+ 物化'
-            $snap = ($snaps | Select-Object -First 1).Name
+            # 两个参数不是一回事，混用会 400：
+            #   create 的 source 要快照**目录的绝对路径**（后端 Path(source) 直接读它，前端传的也是 d.path）
+            #   materialize 的 package 要快照**名字**（sources\wt 下的目录名）
+            $snapDir = @($snaps)[0]
+            $snapName = $snapDir.Name
+            $snapPath = [uri]::EscapeDataString($snapDir.FullName)
             $envName = 'smoke-test'
+            $createUrl = "/api/create?name=$envName&source=$snapPath&engine=$engId"
+            Note "建环境 source=$($snapDir.FullName)"
+            $created = $false
             try {
-                $null = Invoke-Api -Path ("/api/create?name=$envName&source=$snap&engine=$engId") -Method Post -Timeout 60
-                $null = Wait-ApiJob -Path "/api/job?name=$envName" -MaxSec 600
-                $null = Invoke-Api -Path ("/api/materialize?name=$envName&package=$snap") -Method Post -Timeout 60
-                $mj = Wait-ApiJob -Path "/api/job?name=$envName" -MaxSec 1800
-                if ($mj -and $mj.done) { Pass '物化完成' } else { Fail "物化未完成：$($mj.status)$($mj.msg)" }
+                $null = Invoke-Api -Path $createUrl -Method Post -Timeout 60
+                # create 是后台线程：不等它 done 就调 materialize，只会拿到「环境不存在：xxx」，
+                # 那是个假错误，跟真正的原因（源码路径不对）差着十万八千里。
+                $cj = Wait-ApiJob -Path "/api/job?name=$envName" -MaxSec 600
+                if ($cj -and $cj.status -eq 'done') {
+                    Pass "环境 $envName 建成（端口 $($cj.port)）"
+                    $created = $true
+                } else {
+                    Fail "建环境没成：$($cj.status) $($cj.msg)"
+                }
             } catch {
-                Fail "建环境报错：$($_.Exception.Message)"
+                Fail "建环境报错：$(Err-Text $_)"
+            }
+
+            if ($created) {
+                try {
+                    $null = Invoke-Api -Path ("/api/materialize?name=$envName&package=$snapName") -Method Post -Timeout 60
+                    # /api/job 没有 done 字段，判完成只能看 status。用 $mj.done 会永远为 null，
+                    # 于是物化明明成功了也报失败。
+                    $mj = Wait-ApiJob -Path "/api/job?name=$envName" -MaxSec 1800
+                    if ($mj -and $mj.status -eq 'done') { Pass '物化完成（含装基础依赖）' } else { Fail "物化未完成：$($mj.status) $($mj.msg)" }
+                } catch {
+                    Fail "物化报错：$(Err-Text $_)"
+                }
             }
 
             # ---- 10. 预检 ----
-            Step '预检'
-            try {
-                $pf = Invoke-Api -Path "/api/preflight?name=$envName" -Timeout 300
-                $block = @($pf.rows | Where-Object { $_.level -eq 'block' }).Count
-                if ($block -eq 0) { Pass "预检 $($pf.ok)/$(@($pf.rows).Count)，block 0" } else { Fail "预检有 $block 条 block" }
-            } catch {
-                Fail "预检报错：$($_.Exception.Message)"
+            if ($created) {
+                Step '预检'
+                try {
+                    $pf = Invoke-Api -Path "/api/preflight?name=$envName" -Timeout 300
+                    $block = @($pf.rows | Where-Object { $_.level -eq 'block' }).Count
+                    if ($block -eq 0) { Pass "预检 $($pf.ok)/$(@($pf.rows).Count)，block 0" } else { Fail "预检有 $block 条 block" }
+                } catch {
+                    Fail "预检报错：$(Err-Text $_)"
+                }
             }
         }
     }
@@ -406,6 +472,10 @@ if ($conn) {
 }
 if ($Keep) {
     Note "保留临时目录：$tmp"
+} elseif ($script:fails.Count -gt 0) {
+    # 有失败就留现场：临时目录里躺着服务端日志和刚建出来的引擎，删掉就再也查不下去了。
+    Note "有 $($script:fails.Count) 项失败，临时目录保留供排查（含 logs\farm.log）：$tmp"
+    Note '确认不需要后手动删除即可'
 } else {
     try {
         Add-Type -AssemblyName Microsoft.VisualBasic
