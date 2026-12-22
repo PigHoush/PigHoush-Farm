@@ -9,6 +9,10 @@
 #   .\tools\smoke-new-machine.ps1 -Full            # 全量：再建引擎 + 建环境 + 预检（下载 2–3 GB，约 15 分钟）
 #   .\tools\smoke-new-machine.ps1 -Proxy http://127.0.0.1:7899
 #   .\tools\smoke-new-machine.ps1 -Keep            # 保留临时目录，便于排查
+#   .\tools\smoke-new-machine.ps1 -Work D:\smoke   # 换工作根（默认 <仓库>\cache\smoke）
+#
+# 工作根默认在仓库所在盘，不落 %TEMP%：一次全量验收要占 13~14 GB，
+# 放系统盘会平白吃掉 C 盘一节。uv / pip 的包缓存也一并钉到这里。
 #
 # 退出码：0 = 全过；1 = 有一步失败（失败项会列在最后）。
 param(
@@ -17,7 +21,8 @@ param(
     [switch]$Keep,
     [string]$Proxy = '',
     [string]$PythonExe = '',
-    [string]$Repo = 'https://github.com/PigHoush/PigHoush-Farm.git'
+    [string]$Repo = 'https://github.com/PigHoush/PigHoush-Farm.git',
+    [string]$Work = ''      # 工作根，默认 <仓库>\cache\smoke；别留给 %TEMP%，见下方注释
 )
 
 $ErrorActionPreference = 'Stop'
@@ -86,10 +91,29 @@ function Wait-ApiJob {
     return $null
 }
 
-$tmp = Join-Path $env:TEMP ("farm-smoke-" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+# 工作根：默认放在仓库所在盘的 cache\smoke，而不是 %TEMP%。
+# 一次全量验收会当场产出 13~14 GB（torch 引擎 + 物化环境 + uv/pip 包缓存），
+# 落在系统盘上就是白吃 C 盘一节，而这些字节没有任何理由待在系统盘。
+# uv 与 pip 的缓存默认也在 %LOCALAPPDATA%，同样在系统盘，一并钉到工作根下。
+if (-not $Work) { $Work = Join-Path (Split-Path $PSScriptRoot -Parent) 'cache\smoke' }
+$Work = [IO.Path]::GetFullPath($Work)
+New-Item -ItemType Directory -Force -Path $Work | Out-Null
+$env:UV_CACHE_DIR = Join-Path $Work '_uvcache'
+$env:PIP_CACHE_DIR = Join-Path $Work '_pipcache'
+$tmp = Join-Path $Work ("farm-smoke-" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+
+$workDrive = (Get-Item -LiteralPath $Work).PSDrive
 Write-Output "PigHoush Farm · 新机验收"
+if ($workDrive) {
+    Write-Output "  工作根: $Work  （$($workDrive.Name): 可用 $([math]::Round($workDrive.Free / 1GB, 1)) GB）"
+} else {
+    Write-Output "  工作根: $Work"
+}
 Write-Output "  临时目录: $tmp"
 Write-Output "  端口: $Port  模式: $(if ($Full) { '全量' } else { '轻量' })"
+if ($Full -and $workDrive -and $workDrive.Free -lt 20GB) {
+    Write-Output "  !! 警告：该盘可用不足 20 GB，一次全量验收约需 14 GB，可能中途写满"
+}
 
 # ---- 1. 前置 ----
 Step '前置检查'
@@ -210,8 +234,8 @@ if (-not $edge -or -not $node) {
     Note "本机没有 $(if (-not $edge) { 'Edge' } else { 'node' })，界面渲染断言跳过（静态契约已过）"
 } else {
     $cdpPort = $Port + 400
-    $jsPath = Join-Path $env:TEMP ("farm-smoke-ui-" + (Get-Date -Format 'HHmmss') + ".cjs")
-    $profDir = Join-Path $env:TEMP ("farm-smoke-prof-" + (Get-Date -Format 'HHmmss'))
+    $jsPath = Join-Path $Work ("farm-smoke-ui-" + (Get-Date -Format 'HHmmss') + ".cjs")
+    $profDir = Join-Path $Work ("farm-smoke-prof-" + (Get-Date -Format 'HHmmss'))
     New-Item -ItemType Directory -Force -Path $profDir | Out-Null
     $js = @'
 const PORT = Number(process.argv[2]);
