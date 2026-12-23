@@ -1293,6 +1293,8 @@ function wfRender(d) {
   const md = d.models || {};
   const mMiss = md.missing_blocking || [];
   const mPark = md.missing_parked || [];
+  // 工作流自带的模型地址（node.properties.models）：作者填的，比第三方清单准，还带分类目录
+  const mSrc = md.sources || {};
   const mSum = md.checked
     ? ` · 模型 ${md.checked} 个 · ` + (mMiss.length
         ? `<span style="color:#e0b25a">缺 ${mMiss.length}（拦执行）</span>`
@@ -1346,15 +1348,26 @@ function wfRender(d) {
   const mHtml = (mMiss.length || mPark.length)
     ? `<div class="summary" style="margin:14px 0 4px">工作流点名的模型，在本环境挂载的 ${mRoots} 处模型目录里逐个找过</div>`
       + mGoneHtml
-      + mMiss.map(n => `<div class="pf-row block"><span class="mk">✕</span>
-          <span class="dt mono">${esc(n)}</span>
-          <span class="it" style="text-align:right;flex:0 0 260px"><span class="bdg src">缺失</span>
-            <a href="${hfSearch(n)}" target="_blank" rel="noopener"
-               style="margin-left:10px;font-size:11px;color:#6aa9ff;text-decoration:none">去搜 ↗</a>
-            <button class="btn" data-copymodel="${esc(n)}"
-               style="margin-left:6px;padding:1px 6px;font-size:11px">复制名</button></span></div>`).join('')
+      + mMiss.map(n => {
+        const s = mSrc[String(n).toLowerCase()] || {};
+        const dirLine = s.directory
+          ? `<div class="summary" style="margin:2px 0 0;color:#8a93a3">放进 <span class="mono">models\\${esc(s.directory)}\\</span></div>`
+          : '';
+        const tail = s.url
+          ? `<a href="${esc(s.url)}" target="_blank" rel="noopener"
+                 style="margin-left:10px;font-size:11px;color:#6aa9ff;text-decoration:none">下载地址 ↗</a>
+             <button class="btn" data-copymodel="${esc(s.url)}"
+                 style="margin-left:6px;padding:1px 6px;font-size:11px">复制地址</button>`
+          : `<a href="${hfSearch(n)}" target="_blank" rel="noopener"
+                 style="margin-left:10px;font-size:11px;color:#6aa9ff;text-decoration:none">去搜 ↗</a>
+             <button class="btn" data-copymodel="${esc(n)}"
+                 style="margin-left:6px;padding:1px 6px;font-size:11px">复制名</button>`;
+        return `<div class="pf-row block"><span class="mk">✕</span>
+          <span class="dt"><span class="mono">${esc(n)}</span>${dirLine}</span>
+          <span class="it" style="text-align:right;flex:0 0 270px"><span class="bdg src">缺失</span>${tail}</span></div>`;
+      }).join('')
       + (mMiss.length
-        ? `<div class="summary" style="margin:6px 0 0;color:#8a93a3">「去搜」按文件名在 HuggingFace 里找同名权重；下回来要放进这个环境对应的分类目录（看工作流里那个 loader 的输入名），放好再点上面的「体检」重算</div>`
+        ? `<div class="summary" style="margin:6px 0 0;color:#8a93a3">给「下载地址」的是这份工作流的作者自己填的地址（ComfyUI 存工作流时顺手写进去的），最准；只有「去搜」的说明作者没给，得按文件名去 HuggingFace 找。两条路都是下好放进上面标明的分类目录，再点这张卡的「体检」重算</div>`
         : '')
       + (mPark.length
         ? `<div class="summary" style="margin:10px 0 4px;color:#8a93a3">以下模型只被旁路/静音的节点引用，缺了不影响这次运行</div>`

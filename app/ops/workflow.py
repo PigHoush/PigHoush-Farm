@@ -361,6 +361,8 @@ def analyze(dirs: dict, name: str, doc: dict, with_models: bool = True) -> dict:
         mres["missing_blocking"] = [n for n in mres["missing"] if n.lower() not in parked_only]
         mres["missing_parked"] = [n for n in mres["missing"] if n.lower() in parked_only]
         mres["parked"] = [r for r in refs if r["parked"]]
+        # 工作流自己带的下载地址：缺的那几个如果作者给了 url，界面就能直接给地址
+        mres["sources"] = model_sources(doc)
 
     return {
         "env": name,
@@ -467,6 +469,51 @@ def model_refs(doc: dict) -> list[dict]:
         pos[k] = len(out)
         out.append({"name": name, "parked": parked, "mode": mode,
                     "type": n.get("type") or "", "title": n.get("title") or ""})
+    return out
+
+
+def model_sources(doc: dict) -> dict:
+    """工作流自带的模型下载地址。
+
+    较新的 ComfyUI 前端保存时，会把节点实际用到的模型写进
+    `node.properties.models = [{name, url, directory}]` —— 这是**模板作者自己填的地址**，
+    比任何第三方清单都准：不用猜仓库、不用按名字全网搜，也不会出现「看着像但不是」的误配。
+    顺手还给了 `directory`，所以「下回来放哪个分类目录」也一起解决了。
+
+    H3 那份模板实测：5 个模型带地址，正好覆盖它缺的 3 个拦执行模型；
+    另外 3 个只在旁路节点上引用的社区模型没写地址（作者也没打算让人下）。
+
+    返回 {小写文件名: {name, url, directory}}；没有就是空字典，调用方退回「去搜」。
+    """
+    out: dict = {}
+
+    def scan(nodes) -> None:
+        for n in nodes or []:
+            if not isinstance(n, dict):
+                continue
+            props = n.get("properties")
+            if isinstance(props, dict):
+                for m in (props.get("models") or []):
+                    if not isinstance(m, dict):
+                        continue
+                    name = str(m.get("name") or "").strip()
+                    url = str(m.get("url") or "").strip()
+                    if not name or not url:
+                        continue      # 只有名字没有地址的跳过：这种还得靠用户自己找
+                    out.setdefault(name.lower(), {
+                        "name": name,
+                        "url": url,
+                        "directory": str(m.get("directory") or "").strip(),
+                    })
+            # 子图（subgraph）里的节点同样可能挂模型
+            scan(n.get("nodes"))
+
+    scan(doc.get("nodes"))
+    defs = doc.get("definitions")
+    if isinstance(defs, dict):
+        for g in (defs.get("subgraphs") or []):
+            if isinstance(g, dict):
+                scan(g.get("nodes"))
     return out
 
 
