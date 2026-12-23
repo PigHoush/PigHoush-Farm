@@ -217,7 +217,10 @@ def run(cfg: dict, dirs: dict) -> dict:
                     for x in doc["items"]:
                         if x["id"] == snap["id"]:
                             x.update(status="done", ok=res.get("ok"), failed=res.get("failed"),
-                                     msg=f"成 {res.get('ok')} / 败 {res.get('failed')}")
+                                     kept=res.get("kept") or 0,
+                                     msg=f"成 {res.get('ok')} / 败 {res.get('failed')}"
+                                         + (f"（其中 {res['kept']} 个本来就够用、没动）"
+                                            if res.get("kept") else ""))
                     _save(dirs, doc)
                 stats["done"] += 1
             except SystemExit as exc:

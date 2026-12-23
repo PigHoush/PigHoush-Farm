@@ -363,12 +363,12 @@ def plan(cfg: dict, dirs: dict, name: str, keys: list[str],
         row["linked"] = d["state"] != "none"
         if d["pick"] is not None:
             row["pool_ver"] = d["pick"].name
-            row["pool_size_mb"] = round(_dir_size(d["pick"]) / 1048576, 1)
+            row["pool_size_mb"] = round(_dir_size(d["pick"]) / 1048576, 3)
         else:
             vers = _versions(dirs, r["repo"])
             if vers:
                 row["pool_ver"] = vers[0].name
-                row["pool_size_mb"] = round(_dir_size(vers[0]) / 1048576, 1)
+                row["pool_size_mb"] = round(_dir_size(vers[0]) / 1048576, 3)
                 row["lack"] = _lacking(vers[0], row["need"])
         rows.append(row)
     # 认不出「包」的节点：给候选。这一步是可选的——表拿不到就什么都不加，不阻塞体检
@@ -598,6 +598,21 @@ def install(cfg: dict, dirs: dict, name: str, keys: list[str], with_deps: bool =
     _queue_save(dirs, name, q)
 
     rows: list[dict] = []
+
+    def _qdone(row: dict) -> None:
+        """一条走完就落库。
+
+        必须在这里统一收口：keep / unknown 这些「不需要装」的分支也一样要走。
+        以前它们在循环里直接 continue，跳过了落库，队列里那条就永远停在 running ——
+        界面一直显示在装、resume 续装又把它当没成重跑一遍，看着像「点了没反应」。
+        """
+        q["rows"][row["key"]] = {
+            "status": row["status"], "msg": (row["msg"] or "")[:300],
+            "commit": row["commit"], "attempts": row.get("attempts") or 0,
+            "at": datetime.now().isoformat(timespec="seconds"),
+        }
+        _queue_save(dirs, name, q)
+
     for i, key in enumerate(keys, 1):
         info = resolve(cfg, key)
         row = {
@@ -605,6 +620,7 @@ def install(cfg: dict, dirs: dict, name: str, keys: list[str], with_deps: bool =
             "registry_version": info["version"], "note": info["note"],
             "status": "error", "reused": False, "refreshed": False, "commit": "", "pack_dir": "",
             "link": "", "size_mb": 0, "deps": {}, "msg": "", "lack": [], "attempts": 0,
+            "action": "",
         }
         if progress:
             progress(i, len(keys), key)
@@ -615,6 +631,7 @@ def install(cfg: dict, dirs: dict, name: str, keys: list[str], with_deps: bool =
             if info["kind"] == "unknown":
                 row["msg"] = info["note"] or "认不出来源，未装"
                 rows.append(row)
+                _qdone(row)          # 也要落库，否则停在 running
                 continue
             _write_source(dirs, info["repo"], info)
             dst = cn / info["repo"]
@@ -622,16 +639,25 @@ def install(cfg: dict, dirs: dict, name: str, keys: list[str], with_deps: bool =
             d = _decide(dirs, name, info["repo"], need)
             state, cur_real = d["state"], d["cur"]
             row["env_lack"] = list(d["env_lack"] or [])
+            row["action"] = d["action"]   # 让结果页和预演用同一套说法，不然「成功 3 个」看不出一个都没动
 
             if d["action"] == "keep":
                 here = Path(cur_real or dst)
                 row.update({
-                    "status": "ok", "commit": here.name, "pack_dir": str(here),
-                    "size_mb": round(_dir_size(here) / 1048576, 1), "lack": [],
+                    "status": "ok",
+                    # 私有副本没有 commit 可言，填目录名会让队列里那一栏看着像版本号
+                    "commit": (here.name if state == "link" else ""),
+                    "pack_dir": str(here), "link": str(dst),
+                    "size_mb": round(_dir_size(here) / 1048576, 3), "lack": [],
                     "msg": d["reason"] + ("（共享链接，池子换版本会跟着变）" if state == "link"
                                           else "（私有副本，池子更新不影响它）") + "，未改动",
                 })
                 rows.append(row)
+                # keep 且是共享链接的，账本里要留这条：删环境时「池里哪份会变孤儿」靠它反查，
+                # 漏记等于白白多出一个没人认领的池内版本。
+                if state == "link":
+                    _append_manifest(dirs, name, info["repo"], here)
+                _qdone(row)          # keep 也要落库，否则停在 running、续装重跑
                 continue
 
             vers = _versions(dirs, info["repo"])
@@ -652,6 +678,7 @@ def install(cfg: dict, dirs: dict, name: str, keys: list[str], with_deps: bool =
                             else f"池内 {newest.name} 注册不出 {'、'.join(_lacking(newest, need))}，已取新版 {cpack.name}")
                     else:
                         pick = newest
+                        row["reused"] = True    # 退回池内旧版，也是复用，不然统计里算成「新下了一份」
                         row["msg"] = f"上游最新 {cpack.name} 也注册不出：{'、'.join(lack_new)}"
                 except Exception as exc:  # noqa: BLE001 — 取不到新版不算失败，池内旧版照常接
                     if newest is None:
@@ -663,7 +690,7 @@ def install(cfg: dict, dirs: dict, name: str, keys: list[str], with_deps: bool =
             row["commit"] = pack.name
             row["lack"] = _lacking(pack, need)
             row["pack_dir"] = str(pack)
-            row["size_mb"] = round(_dir_size(pack) / 1048576, 1)
+            row["size_mb"] = round(_dir_size(pack) / 1048576, 3)
 
             wired = False
             if state == "real":
@@ -714,12 +741,7 @@ def install(cfg: dict, dirs: dict, name: str, keys: list[str], with_deps: bool =
             row["msg"] = f"{type(exc).__name__}: {exc}"
             row["attempts"] = getattr(exc, "attempts", 0) or 0
         rows.append(row)
-        q["rows"][key] = {
-            "status": row["status"], "msg": (row["msg"] or "")[:300],
-            "commit": row["commit"], "attempts": row.get("attempts") or 0,
-            "at": datetime.now().isoformat(timespec="seconds"),
-        }
-        _queue_save(dirs, name, q)
+        _qdone(row)
 
     ok = [r for r in rows if r["status"] == "ok"]
     _paths.log(
@@ -742,6 +764,8 @@ def install(cfg: dict, dirs: dict, name: str, keys: list[str], with_deps: bool =
         "failed": len(rows) - len(ok),
         "reused": sum(1 for r in ok if r["reused"]),
         "refreshed": sum(1 for r in ok if r["refreshed"]),
+        # 有多少是「本来就够用、一点没动」的 —— 不单独说，用户会以为全都装了一遍
+        "kept": sum(1 for r in ok if r.get("action") == "keep"),
         "linked": [r["repo"] for r in ok],
         "log": str(log),
     }

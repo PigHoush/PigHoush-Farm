@@ -1328,11 +1328,21 @@ function wfRender(d) {
   // 模型：按**这个环境实际挂载的目录**算（extra_model_paths.yaml 挂哪就查哪），
   // 所以同一份工作流在不同环境会得出不同结论 —— 那是对的，不是缓存没做好。
   const mRoots = (md.roots || []).length;
+  // 配了但当前不存在的挂载目录：缺的模型可能就在那些盘里，不说清楚用户会去白下几十 GB
+  const mGone = md.roots_missing || [];
+  const mGoneHtml = mGone.length
+    ? `<div class="pf-row warn" style="margin-bottom:6px"><span class="mk">!</span>
+        <span class="dt"><span style="color:#e0b25a">有 ${mGone.length} 处模型目录当前不存在</span>
+        <div class="mono" style="font-size:11px;color:var(--dy-text-dim)">缺的模型可能就在这些盘里，先确认盘插没插上，别急着重下</div>
+        ${mGone.map(r => `<div class="mono" style="font-size:11px;color:#8a93a3">· [${esc(r.from)}] ${esc(r.path)}</div>`).join('')}</span>
+        <span class="it" style="text-align:right;flex:0 0 200px"><span class="bdg warn">目录不通</span></span></div>`
+    : '';
   const mHtml = (mMiss.length || mPark.length)
     ? `<div class="summary" style="margin:14px 0 4px">工作流点名的模型，在本环境挂载的 ${mRoots} 处模型目录里逐个找过</div>`
+      + mGoneHtml
       + mMiss.map(n => `<div class="pf-row block"><span class="mk">✕</span>
           <span class="dt mono">${esc(n)}</span>
-          <span class="it" style="text-align:right;flex:0 0 200px"><span class="bdg src">缺</span></span></div>`).join('')
+          <span class="it" style="text-align:right;flex:0 0 200px"><span class="bdg src">缺失</span></span></div>`).join('')
       + (mPark.length
         ? `<div class="summary" style="margin:10px 0 4px;color:#8a93a3">以下模型只被旁路/静音的节点引用，缺了不影响这次运行</div>`
           + mPark.map(n => `<div class="pf-row"><span class="mk" style="color:#8a93a3">·</span>
@@ -1379,6 +1389,14 @@ function fpClose() {
 // 预演给的 action 逐个说人话：keep 真的不用动、reuse 是接上池内、relink 要动的
 // 是本环境自己那份私有副本、swap 是换链接指向。旧版把 keep/reuse 混成一个「复用池内」，
 // 用户看着像「装好了」，其实环境里那份可能是更旧的私有副本（2026-12-23 goohai 实测）。
+// 体积统一过一遍：小于 1 MB 用 KB。几 KB 的小包（Jjk-Nodes 就 8.6 KB）后端只剩小数，
+// 直接印 MB 会变成刺眼的「0 MB」，看着像空壳包
+function fmtMb(m) {
+  m = Number(m) || 0;
+  if (!m) return '';
+  return m < 1 ? `${Math.max(1, Math.round(m * 1024))} KB` : `${m.toFixed(1)} MB`;
+}
+
 const FP_ACT = {
   keep:   '<span class="bdg ok">已够用 · 不动</span>',
   reuse:  '<span class="bdg pk">接上池内</span>',
@@ -1393,7 +1411,7 @@ const FP_ACT = {
 function fpRowHtml(r, okState) {
   const act = FP_ACT[r.action] || `<span class="bdg src">${esc(r.action)}</span>`;
   const ver = r.pool_ver
-    ? `<span class="summary" style="margin:0 0 0 8px">池内 ${esc(r.pool_ver)} · ${r.pool_size_mb} MB</span>` : '';
+    ? `<span class="summary" style="margin:0 0 0 8px">池内 ${esc(r.pool_ver)} · ${fmtMb(r.pool_size_mb)}</span>` : '';
   const where = r.link_state === 'real'
     ? ' <span class="summary" style="margin:0 0 0 6px">本环境私有副本</span>'
     : r.link_state === 'link'
@@ -1505,18 +1523,23 @@ async function fpStart(keys, need, resume) {
       btn.disabled = false;
       return;
     }
-    msg.textContent = `安装完成：成功 ${s.ok} 个（复用 ${s.reused}${s.refreshed ? ` · 换新版 ${s.refreshed}` : ''}）` + (s.failed ? `，失败 ${s.failed} 个` : '');
+    const kept = s.kept || 0;
+    msg.textContent = `安装完成：成功 ${s.ok} 个`
+      + (kept ? `（其中 ${kept} 个本来就够用、没动）` : '')
+      + `（复用池内 ${s.reused}${s.refreshed ? ` · 取新版 ${s.refreshed}` : ''}）`
+      + (s.failed ? `，失败 ${s.failed} 个` : '');
     document.getElementById('fpRows').innerHTML = (s.rows || []).map(x => {
       const dep = x.deps && x.deps.installed !== undefined ? ` · 依赖 ${x.deps.installed} 个` : '';
       const depErr = x.deps && x.deps.error ? ` · 依赖：${esc(x.deps.error)}` : '';
       const shadow = x.deps && (x.deps.shadow || []).length ? ` · <span style="color:#e0b25a">${x.deps.shadow.length} 个覆盖引擎版本</span>` : '';
       const fails = x.deps && (x.deps.failed || []).length ? ` · <span style="color:#e0b25a">装不上 ${x.deps.failed.length}</span>` : '';
       const att = x.attempts > 1 ? ` · 重试 ${x.attempts} 次` : '';
+      const act = FP_ACT[x.action] || '';
       return `<div class="pf-row ${x.status === 'ok' ? 'ok' : 'block'}">
         <span class="mk">${x.status === 'ok' ? '✓' : '✕'}</span>
         <span class="dt"><span class="mono">${esc(x.repo || x.key)}</span>${x.commit ? ` <span class="summary" style="margin:0">${esc(x.commit)}</span>` : ''}${dep}${shadow}${fails}${att}${depErr}
           <div class="mono" style="font-size:11px;color:var(--dy-text-dim);word-break:break-all">${esc(x.msg || '')}</div></span>
-        <span class="it" style="text-align:right;flex:0 0 120px">${x.size_mb ? x.size_mb + ' MB' : ''}</span></div>`;
+        <span class="it" style="text-align:right;flex:0 0 150px">${act}${x.size_mb ? `<div class="summary" style="margin:2px 0 0">${fmtMb(x.size_mb)}</div>` : ''}</span></div>`;
     }).join('');
     const failed = s.failed_keys || [];
     btn.disabled = false;

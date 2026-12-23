@@ -53,22 +53,35 @@ def _sections(text: str) -> list[tuple[str, dict[str, str]]]:
 
 
 def roots(dirs: dict, name: str) -> list[dict]:
-    """这个环境挂得到的所有模型目录，带出处（说清「从哪挂来的」比只报有没有更有用）。"""
+    """这个环境挂得到的所有模型目录，带出处（说清「从哪挂来的」比只报有没有更有用）。
+
+    每项带 `exists`：**配置里有、但当前目录不存在**的也要列出来，不能悄悄丢掉。
+    实测代价很具体：把 H3-视频 的 G 盘当掉线处理，27 处挂载里 10 处消失，
+    结论从「缺 3 个」变成「缺 8 个」，而界面上一个字都不提为什么 —— 用户会去重下几十 GB。
+    """
     base = dirs["profiles"] / name / "base"
     found: list[dict] = []
     seen: set[str] = set()
 
     def add(label: str, p: Path) -> None:
         try:
-            if not p.is_dir():
-                return
-            key = os.path.normcase(os.path.normpath(str(p.resolve())))
+            ok = p.is_dir()
+            tgt = p.resolve() if ok else p
+            key = os.path.normcase(os.path.normpath(str(tgt)))
         except OSError:
             return
         if key in seen:
             return
         seen.add(key)
-        found.append({"from": label, "path": str(p)})
+        # 类别子目录没建是常态（ComfyUI 自己也这样，某类别没下过模型就没有这个文件夹不是故障）。
+        # 只有连上层目录都不在，才可能是盘没插/盘符变了 —— 那种要报，否则用户会被误报骗去重下几十 GB。
+        offline = False
+        if not ok:
+            try:
+                offline = not p.parent.is_dir()
+            except OSError:
+                offline = True
+        found.append({"from": label, "path": str(p), "exists": ok, "offline": offline})
 
     for sec, kv in _sections(_read_text(base / "extra_model_paths.yaml")):
         root = kv.get("base_path") or ""
@@ -96,7 +109,7 @@ def roots(dirs: dict, name: str) -> list[dict]:
     return found
 
 
-def scan(dirs: dict, name: str) -> dict:
+def scan(dirs: dict, name: str, roots_list: list[dict] | None = None) -> dict:
     """扫这个环境挂载目录里的模型文件名。
 
     返回 {小写文件名: 命中的完整路径}。只按文件名比，因为工作流里的值可能是
@@ -104,7 +117,9 @@ def scan(dirs: dict, name: str) -> dict:
     """
     index: dict[str, str] = {}
     n = 0
-    for r in roots(dirs, name):
+    for r in (roots_list if roots_list is not None else roots(dirs, name)):
+        if not r.get("exists", True):
+            continue
         for dirpath, dnames, fnames in os.walk(r["path"]):
             dnames[:] = [d for d in dnames if d.lower() not in SKIP_DIRS]
             for fn in fnames:
@@ -121,14 +136,17 @@ def scan(dirs: dict, name: str) -> dict:
 
 def check(dirs: dict, name: str, names: list[str]) -> dict:
     """逐个文件名判定：在这个环境里挂得到吗。"""
+    rl = roots(dirs, name)
+    gone = [r for r in rl if r.get("offline")]   # 只有「上层目录都不在」才算盘不通
     uniq: list[str] = []
     for x in names or []:
         x = str(x).strip()
         if x and x not in uniq:
             uniq.append(x)
     if not uniq:
-        return {"checked": 0, "have": [], "missing": [], "roots": roots(dirs, name)}
-    idx = scan(dirs, name)
+        return {"checked": 0, "have": [], "missing": [], "roots": rl,
+                "roots_missing": gone}
+    idx = scan(dirs, name, rl)
     have, missing = [], []
     for x in uniq:
         base = Path(x.replace("\\", "/")).name.lower()
@@ -141,5 +159,7 @@ def check(dirs: dict, name: str, names: list[str]) -> dict:
         "checked": len(uniq),
         "have": have,
         "missing": missing,
-        "roots": roots(dirs, name),
+        # 配置了但当前不存在的挂载目录：缺的模型可能就在这些盘里，不是真缺
+        "roots_missing": gone,
+        "roots": rl,
     }

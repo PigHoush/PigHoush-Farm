@@ -350,7 +350,7 @@ def analyze(dirs: dict, name: str, doc: dict, with_models: bool = True) -> dict:
     # 模型检查：按**这个环境实际挂载的路径**算，所以结论只对「环境 × 工作流」成立。
     # wfplan（预演装包）不需要它，传 with_models=False 省一次目录遍历。
     mres: dict = {"checked": 0, "have": [], "missing": [], "missing_blocking": [],
-                  "missing_parked": [], "parked": [], "roots": []}
+                  "missing_parked": [], "parked": [], "roots": [], "roots_missing": []}
     if with_models:
         from . import wfmodels as _wm
 
@@ -410,11 +410,20 @@ def _model_values(doc: dict):
     for sub in (doc.get("definitions") or {}).get("subgraphs") or []:
         if isinstance(sub, dict):
             yield from walk(sub.get("nodes"))
-    if isinstance(doc.get("nodes"), dict):   # API 格式：inputs 里的模型名
-        for v in doc.values():
-            if isinstance(v, dict):
-                for val in (v.get("inputs") or {}).values():
-                    yield val, v
+    # API 格式（ComfyUI 的 Save (API Format) 导出）：顶层**没有** nodes 键，
+    # 直接是 {"3": {"class_type": ..., "inputs": {...}}, ...}。
+    # 只看 doc["nodes"] 会一个字都扫不到 —— 旧代码就吃这个亏，模型清单恒为空。
+    api_nodes = []
+    if isinstance(doc.get("nodes"), dict):
+        api_nodes = list(doc["nodes"].values())
+    elif not isinstance(doc.get("nodes"), list):
+        api_nodes = [v for v in doc.values()
+                     if isinstance(v, dict) and ("class_type" in v or "inputs" in v)]
+    for n in api_nodes:
+        if not isinstance(n, dict):
+            continue
+        for val in (n.get("inputs") or {}).values():
+            yield val, n
 
 
 def _model_file_name(v) -> str:
@@ -478,9 +487,9 @@ def peek(doc: dict) -> dict:
             types[t] = types.get(t, 0) + 1
 
     models: dict[str, int] = {}
-    for v in _model_values(doc):
-        if isinstance(v, str) and v.lower().endswith(_MODEL_EXT):
-            name = v.replace("\\", "/").split("/")[-1]
+    for v, _n in _model_values(doc):   # _model_values 产出 (值, 节点) 二元组
+        name = _model_file_name(v)
+        if name:
             models[name] = models.get(name, 0) + 1
 
     links = doc.get("links")
