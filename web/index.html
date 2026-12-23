@@ -301,6 +301,12 @@
   <div style="max-width:880px;margin:7vh auto;background:var(--dy-canvas);border:1px solid var(--dy-hairline);border-radius:3px;padding:20px 22px">
     <h2 style="margin:0 0 4px;font-size:15px;font-weight:700" id="fpTitle">安装缺失包</h2>
     <div class="summary" id="fpSub"></div>
+    <div id="fpRun" style="display:none" class="pf-row warn">
+      <span class="mk">!</span>
+      <span class="dt"><span style="color:#e0b25a">这个环境正在运行</span>
+        <div class="mono" style="font-size:11px;color:var(--dy-text-dim)" id="fpRunWhy"></div></span>
+      <span class="it" style="text-align:right;flex:0 0 200px"><span class="bdg warn">先停掉</span></span>
+    </div>
     <div id="fpBody" style="margin:10px 0"></div>
     <div class="toolbar" style="padding:0">
       <button class="btn primary" id="btnFpGo" disabled>开始安装</button>
@@ -1342,12 +1348,21 @@ function wfRender(d) {
       + mGoneHtml
       + mMiss.map(n => `<div class="pf-row block"><span class="mk">✕</span>
           <span class="dt mono">${esc(n)}</span>
-          <span class="it" style="text-align:right;flex:0 0 200px"><span class="bdg src">缺失</span></span></div>`).join('')
+          <span class="it" style="text-align:right;flex:0 0 260px"><span class="bdg src">缺失</span>
+            <a href="${hfSearch(n)}" target="_blank" rel="noopener"
+               style="margin-left:10px;font-size:11px;color:#6aa9ff;text-decoration:none">去搜 ↗</a>
+            <button class="btn" data-copymodel="${esc(n)}"
+               style="margin-left:6px;padding:1px 6px;font-size:11px">复制名</button></span></div>`).join('')
+      + (mMiss.length
+        ? `<div class="summary" style="margin:6px 0 0;color:#8a93a3">「去搜」按文件名在 HuggingFace 里找同名权重；下回来要放进这个环境对应的分类目录（看工作流里那个 loader 的输入名），放好再点上面的「体检」重算</div>`
+        : '')
       + (mPark.length
         ? `<div class="summary" style="margin:10px 0 4px;color:#8a93a3">以下模型只被旁路/静音的节点引用，缺了不影响这次运行</div>`
           + mPark.map(n => `<div class="pf-row"><span class="mk" style="color:#8a93a3">·</span>
               <span class="dt mono" style="color:#8a93a3">${esc(n)}</span>
-              <span class="it" style="text-align:right;flex:0 0 200px;color:#8a93a3">仅旁路</span></div>`).join('')
+              <span class="it" style="text-align:right;flex:0 0 260px;color:#8a93a3">仅旁路
+                <a href="${hfSearch(n)}" target="_blank" rel="noopener"
+                   style="margin-left:10px;font-size:11px;color:#6aa9ff;text-decoration:none">去搜 ↗</a></span></div>`).join('')
         : '')
     : '';
   const installBtn = pkgs.length
@@ -1357,6 +1372,24 @@ function wfRender(d) {
   document.getElementById('wfList').innerHTML = pkgHtml + unkHtml + mHtml + parkedHtml + `<div style="margin-top:10px">${rows}</div>` + installBtn;
   const bi = document.getElementById('btnWfInstall');
   if (bi) bi.onclick = wfPlan;
+  // 「复制名」走事件委托：这段 HTML 每次体检都整块重绘，逐行绑事件会跟着丢
+  const wl = document.getElementById('wfList');
+  if (wl && !wl.dataset.copyBound) {
+    wl.dataset.copyBound = '1';
+    wl.addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-copymodel]');
+      if (!b) return;
+      const txt = b.getAttribute('data-copymodel') || '';
+      try {
+        await navigator.clipboard.writeText(txt);
+        b.textContent = '已复制';
+        setTimeout(() => { b.textContent = '复制名'; }, 1400);
+      } catch (_) {
+        b.textContent = '复制失败';
+        setTimeout(() => { b.textContent = '复制名'; }, 1400);
+      }
+    });
+  }
 }
 
 async function wfAnalyze(payload) {
@@ -1384,6 +1417,12 @@ function fpClose() {
   clearInterval(fpTimer);
   fpTimer = null;
   fpDlg.style.display = 'none';
+  // 清干净：留着上一次的 fpKeys，下次打开/重算时按钮可能照着旧清单装
+  fpKeys = [];
+  fpRows = [];
+  document.getElementById('fpRows').innerHTML = '';
+  document.getElementById('fpMsg').textContent = '';
+  document.getElementById('fpRun').style.display = 'none';
 }
 
 // 预演给的 action 逐个说人话：keep 真的不用动、reuse 是接上池内、relink 要动的
@@ -1395,6 +1434,14 @@ function fmtMb(m) {
   m = Number(m) || 0;
   if (!m) return '';
   return m < 1 ? `${Math.max(1, Math.round(m * 1024))} KB` : `${m.toFixed(1)} MB`;
+}
+
+// 缺模型时给个能点的地方：按文件名（去掉扩展名）去 HuggingFace 搜同名权重。
+// 不做自动下载 —— 同名权重可能有好几个仓库，挑哪个得用户定；
+// 但「只报缺失、一个字都点不动」是死路，这里至少把路指出来。
+function hfSearch(n) {
+  const q = String(n || '').replace(/\.[^.\\/]+$/, '').trim();
+  return 'https://huggingface.co/models?search=' + encodeURIComponent(q);
 }
 
 const FP_ACT = {
@@ -1482,10 +1529,21 @@ async function wfPlan() {
     document.getElementById('fpSub').textContent =
       `环境 ${selected} · ` + (bits.join(' · ') || '无缺失项');
     document.getElementById('fpBody').innerHTML = d.rows.map(r => fpRowHtml(r, false)).join('');
-    document.getElementById('btnFpGo').disabled = !fpKeys.length;
-    document.getElementById('btnFpGo').textContent = fpKeys.length
-      ? `开始安装（${fpKeys.length} 个）` : '无需安装';
-    document.getElementById('btnFpQueue').disabled = !fpKeys.length;
+    // 环境正在运行：真装的第一句就是 raise，所以这里就把路堵住，别让用户点到最后才被拒
+    const runBox = document.getElementById('fpRun');
+    if (d.env_running) {
+      runBox.style.display = '';
+      document.getElementById('fpRunWhy').textContent =
+        `pid ${d.env_running}。装包要改 custom_nodes（私有副本还会改名存档），正在被读的时候动它就是半残状态。`;
+    } else {
+      runBox.style.display = 'none';
+    }
+    const blocked = !!d.env_running;
+    document.getElementById('btnFpGo').disabled = blocked || !fpKeys.length;
+    document.getElementById('btnFpGo').textContent = blocked
+      ? '先停掉环境'
+      : (fpKeys.length ? `开始安装（${fpKeys.length} 个）` : '无需安装');
+    document.getElementById('btnFpQueue').disabled = blocked || !fpKeys.length;
   } catch (e) {
     document.getElementById('fpBody').innerHTML = `<div class="summary" style="margin:0">预演失败：${esc(e.message)}</div>`;
   }
@@ -1547,8 +1605,14 @@ async function fpStart(keys, need, resume) {
       btn.textContent = `继续装这 ${failed.length} 个`;
       btn.onclick = () => fpStart(failed, fpNeed, true);
     } else {
-      btn.textContent = '开始安装（0 个）';
-      btn.onclick = () => fpStart(fpKeys, fpNeed, false);
+      // 全都过了：按钮不能再挂旧的 fpKeys（点下去会照着旧清单再装一遍），改成收尾动作
+      btn.textContent = '刷新体检结果';
+      btn.disabled = false;
+      btn.onclick = async () => {
+        fpClose();
+        if (wfLast) { await wfAnalyze(wfLast); }
+      };
+      document.getElementById('btnFpQueue').disabled = true;
     }
     wfAnalyze(wfLast); // 安装完成重运行一遍体检，缺的应该少了几条
   }, 2000);
@@ -3522,7 +3586,26 @@ async function newWfCompare(payload, ref) {
       ? `<div class="pf-row warn"><span class="mk">?</span><span class="dt mono">${esc(unknown.join('、'))}</span>`
         + `<span class="it" style="text-align:right;flex:0 0 280px">工作流里没写来源包；建环境时会按社区映射表自动猜</span></div>`
       : '';
-    cmp.innerHTML = `<div class="summary" style="margin:0 0 8px">${head}</div>${parkedNote}${pkgHtml}${unkHtml}`
+    // 节点齐了不等于能跑：模型文件是另一条账。建环境之前就该知道要下多少 G
+    const md = d.models || {};
+    const mMissC = md.missing_blocking || [];
+    const mParkC = md.missing_parked || [];
+    const mGoneC = md.roots_missing || [];
+    const mdlHtml = (mMissC.length || mParkC.length)
+      ? `<div class="summary" style="margin:10px 0 4px">模型文件：点名 ${md.checked || 0} 个，在「${esc(ref)}」挂的目录里缺 <b>${mMissC.length}</b> 个</div>`
+        + (mGoneC.length
+          ? `<div class="pf-row warn"><span class="mk">!</span><span class="dt">有 ${mGoneC.length} 处模型目录当前打不开，缺的模型可能就在那些盘里</span>`
+            + `<span class="it" style="text-align:right;flex:0 0 180px"><span class="bdg warn">目录不通</span></span></div>`
+          : '')
+        + mMissC.map(n => `<div class="pf-row block"><span class="mk">✕</span><span class="dt mono">${esc(n)}</span>`
+          + `<span class="it" style="text-align:right;flex:0 0 110px"><span class="bdg src">缺失</span></span></div>`).join('')
+        + (mParkC.length
+          ? `<div class="summary" style="margin:8px 0 4px;color:#8a93a3">另有 ${mParkC.length} 个只被旁路/静音节点引用，缺了不拦这次运行：`
+            + `${esc(mParkC.join('、'))}</div>`
+          : '')
+        + '<div class="summary" style="margin:6px 0 0;color:#8a93a3">模型不会跟着建环境自动下：建完环境后到「模型」卡里按名字下，或先在 ComfyUI 里放好再体检</div>'
+      : '';
+    cmp.innerHTML = `<div class="summary" style="margin:0 0 8px">${head}</div>${parkedNote}${pkgHtml}${unkHtml}${mdlHtml}`
       + '<div class="summary" style="margin:6px 0 10px">以上为只读结论：没有启动 ComfyUI，也没有改动任何环境</div>';
     newWfMsg('分析完成（只读）');
   } catch (e) {

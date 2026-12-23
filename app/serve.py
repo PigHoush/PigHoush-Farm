@@ -1950,7 +1950,12 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError as exc:
                     self._json({"ok": False, "msg": f"读不了这个文件：{exc}"}, 400)
                     return
+                except UnicodeDecodeError:
+                    self._json({"ok": False, "msg": "这个文件不是 UTF-8 文本，不像 ComfyUI 工作流"}, 400)
+                    return
                 stem = f.stem
+                raw_from = f     # 有原文件就按字节复制：write_text 会把 LF 统一成 CRLF，
+                                 # 一份 26 万字节的工作流凭空胖出 9 KB，之后谁 diff 谁懵
             else:
                 doc, err = _wf_doc(body)
                 if err:
@@ -1958,20 +1963,40 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 text = json.dumps(doc, ensure_ascii=False, indent=2)
                 stem = str(body.get("name") or "workflow")
+                raw_from = None
             stem = re.sub(r'[\\/:*?"<>|]+', "_", stem).strip() or "workflow"
             wfdir = base / "user" / "default" / "workflows"
             wfdir.mkdir(parents=True, exist_ok=True)
             dst = wfdir / f"{stem}.json"
-            dst.write_text(text, encoding="utf-8")
+            # 同名不覆盖：用户可能已经在 ComfyUI 里改过、存过这份。
+            # 直接 write_text 会把他的改动冲掉，而且是静默的 —— 这里改存带序号的新文件。
+            renamed = ""
+            if dst.exists():
+                n = 2
+                while (wfdir / f"{stem}-{n}.json").exists():
+                    n += 1
+                dst = wfdir / f"{stem}-{n}.json"
+                renamed = f"已存在同名文件，这份存成 {dst.name}"
+            if raw_from is not None:
+                raw = raw_from.read_bytes()
+                # 原样搬字节（换行别动），但 BOM 要去掉：ComfyUI 那边是 json.load，
+                # 带 BOM 会直接 Unexpected UTF-8 BOM 打不开
+                if raw.startswith(b"\xef\xbb\xbf"):
+                    raw = raw[3:]
+                dst.write_bytes(raw)
+            else:
+                dst.write_bytes(text.encode("utf-8"))
             port = int(launch._read_toml_head(pdir / "profile.toml").get("port") or 0)
             running = bool(port) and not launch.port_free(port)
             paths.log(cfg, f"web wfopen {name}: {dst} running={running}")
             self._json({
                 "ok": True, "saved": str(dst), "port": port, "running": running,
+                "renamed": renamed,
                 "url": f"http://127.0.0.1:{port}/" if port else "",
-                "msg": ("已放进工作流目录：界面左侧「工作流」里点开这一份"
-                        if running else
-                        "已放进工作流目录；这个环境还没启动，起来后界面左侧「工作流」里就能看到"),
+                "msg": (renamed + "；" if renamed else "")
+                       + ("已放进工作流目录：界面左侧「工作流」里点开这一份"
+                          if running else
+                          "已放进工作流目录；这个环境还没启动，起来后界面左侧「工作流」里就能看到"),
             })
         elif u.path == "/api/wfplan":
             length = int(self.headers.get("Content-Length") or 0)
@@ -1991,15 +2016,20 @@ class Handler(BaseHTTPRequestHandler):
                 return
             keys = list((ana.get("missing_by_package") or {}).keys())
             unknown = ana.get("missing_unknown") or []
+            # 预演就把「环境正在运行」说出来：真装第一句就是 raise，
+            # 让用户一路点到「开始安装」才被拒，等于白点一遍
+            pid_run = nodedeps.env_running(dirs, name)
             if not keys and not unknown:
                 self._json({"ok": True, "env": name, "rows": [], "keep": 0, "reuse": 0,
                             "swap": 0, "relink": 0, "stale": 0,
                             "clone": 0, "skip": 0, "guess": 0, "unknown_nodes": [],
+                            "env_running": pid_run,
                             "msg": "无缺失项", })
                 return
             self._json({"ok": True, **wfpacks.plan(cfg, dirs, name, keys,
                                                    missing=ana.get("missing_by_package"),
                                                    unknown_nodes=unknown),
+                        "env_running": pid_run,
                         "unknown_nodes": unknown})
         elif u.path == "/api/wfinstall":
             length = int(self.headers.get("Content-Length") or 0)

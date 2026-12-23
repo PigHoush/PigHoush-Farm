@@ -112,11 +112,24 @@ def env_running(dirs: dict, name: str) -> int:
     pid = int(doc.get("pid") or 0)
     if not pid:
         return 0
+    # 不能用 os.kill(pid, 0) 判活：Windows 上它不是「探活」，实测对别的会话拉起的
+    # ComfyUI 会抛 OSError 22（参数错误）——于是这里恒返回 0，「环境正在运行」的拦截
+    # 形同虚设，包会直接写进正在被读的 custom_nodes。改走 watchdog 那套 ctypes 探活。
     try:
-        os.kill(pid, 0)
-    except OSError:
-        return 0
-    return pid
+        from . import watchdog as _wd
+        alive = _wd._proc_alive(pid)
+    except Exception:  # noqa: BLE001
+        alive = False
+    if not alive:
+        # 再兜一层：run.json 记的端口还在听，就说明这个环境确实在跑
+        port = int(doc.get("port") or 0)
+        if port:
+            try:
+                from . import launch as _launch
+                alive = not _launch.port_free(port)
+            except Exception:  # noqa: BLE001
+                alive = False
+    return pid if alive else 0
 
 
 def _uv_install(uv: Path, eng_py: Path, deps: Path, specs: list[str], log_file: Path,
