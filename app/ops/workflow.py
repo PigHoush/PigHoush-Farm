@@ -361,8 +361,8 @@ def analyze(dirs: dict, name: str, doc: dict, with_models: bool = True) -> dict:
         mres["missing_blocking"] = [n for n in mres["missing"] if n.lower() not in parked_only]
         mres["missing_parked"] = [n for n in mres["missing"] if n.lower() in parked_only]
         mres["parked"] = [r for r in refs if r["parked"]]
-        # 工作流自己带的下载地址：缺的那几个如果作者给了 url，界面就能直接给地址
-        mres["sources"] = model_sources(doc)
+        # 下载地址：作者填的优先，作者没填的查 Comfy-Org 官方索引（离线）
+        mres["sources"] = model_sources(doc, refs)
 
     return {
         "env": name,
@@ -472,18 +472,81 @@ def model_refs(doc: dict) -> list[dict]:
     return out
 
 
-def model_sources(doc: dict) -> dict:
-    """工作流自带的模型下载地址。
+#: 节点类型 → 模型该放的分类目录。只用来在官方索引里「多个同名源」时择优，
+#: 猜不到也没关系（空字符串照常查，取路径最短的那个微调）。
+_TYPE_DIR = {
+    "unetloader": "diffusion_models",
+    "unetloadergguf": "diffusion_models",
+    "cliplloader": "text_encoders",
+    "cliploader": "text_encoders",
+    "dualcliploader": "text_encoders",
+    "triplecliploader": "text_encoders",
+    "vaeloader": "vae",
+    "loraloader": "loras",
+    "loraloaderonlymodel": "loras",
+    "checkpointloadersimple": "checkpoints",
+    "checkpointloader": "checkpoints",
+    "controlnetloader": "controlnet",
+    "upscalemodelloader": "upscale_models",
+    "stylemodelloader": "style_models",
+}
 
-    较新的 ComfyUI 前端保存时，会把节点实际用到的模型写进
-    `node.properties.models = [{name, url, directory}]` —— 这是**模板作者自己填的地址**，
-    比任何第三方清单都准：不用猜仓库、不用按名字全网搜，也不会出现「看着像但不是」的误配。
-    顺手还给了 `directory`，所以「下回来放哪个分类目录」也一起解决了。
+_URLINDEX: dict | None = None
 
-    H3 那份模板实测：5 个模型带地址，正好覆盖它缺的 3 个拦执行模型；
-    另外 3 个只在旁路节点上引用的社区模型没写地址（作者也没打算让人下）。
 
-    返回 {小写文件名: {name, url, directory}}；没有就是空字典，调用方退回「去搜」。
+def _url_index() -> dict:
+    """Comfy-Org 官方组织的权重文件表（随 Farm 一起发布，离线可用）。
+
+    由 tools\\refresh-model-index.ps1 重新生成；缺失时返回空表，不影响其它功能。
+    """
+    global _URLINDEX
+    if _URLINDEX is None:
+        p = (Path(__file__).resolve().parent.parent / "data" / "model_urls.json")
+        try:
+            _URLINDEX = json.loads(p.read_text(encoding="utf-8")).get("files", {})
+        except (OSError, ValueError):
+            _URLINDEX = {}
+    return _URLINDEX
+
+
+def official_url(name: str, node_type: str = "") -> dict:
+    """在 Comfy-Org 官方组织里按**文件名完全相等**找下载地址。
+
+    只认完全同名，不做相似度匹配 —— 这是这套方案敢用的前提：
+    `qwen_image_vae.safetensors` 和 `qwen_image_2.1_vae_bf16.safetensors`
+    看着很像，拿错了要跑起来画面发灰才发现。
+
+    返回 {url, repo, path, directory}；找不到返回空字典。
+    """
+    idx = _url_index()
+    rows = idx.get((name or "").strip().lower())
+    if not rows:
+        return {}
+    want = _TYPE_DIR.get((node_type or "").strip().lower(), "")
+    if want:
+        for r in rows:                       # 目录对得上的优先
+            if r["dir"].lower().endswith(want) or want in r["dir"].lower():
+                return {"url": r["url"], "repo": r["repo"], "path": r["path"],
+                        "directory": want}
+    r = rows[0]
+    return {"url": r["url"], "repo": r["repo"], "path": r["path"], "directory": r["dir"]}
+
+
+def model_sources(doc: dict, refs: list | None = None) -> dict:
+    """每个模型文件的下载地址，按可信度分两级。
+
+    1. `node.properties.models = [{name, url, directory}]` —— **模板作者自己填的**。
+       较新的 ComfyUI 前端保存时会写进去，比任何第三方清单都准：不用猜仓库、
+       不用按名字搜，也不会出现「看着像但不是」的误配；`directory` 顺手解决了
+       「下回来放哪个分类目录」。
+    2. 作者没填的，查 Comfy-Org 官方组织索引（离线，697 个权重文件，完全同名才命中）。
+       只能覆盖官方模型；社区/魔改模型（LoRA、换脸、自训量化）不在官方仓里，查不到就
+       如实退回「去搜」，不硬凑。
+
+    H3 那份模板实测：作者填了 5 条、覆盖它缺的 3 个拦执行模型；另外 3 个社区模型
+    作者没填，官方索引也查不到 —— 与「官方有基本盘、魔改不保证」的边界一致。
+
+    返回 {小写文件名: {name, url, directory, origin: "author"|"official", ...}}。
     """
     out: dict = {}
 
@@ -499,11 +562,12 @@ def model_sources(doc: dict) -> dict:
                     name = str(m.get("name") or "").strip()
                     url = str(m.get("url") or "").strip()
                     if not name or not url:
-                        continue      # 只有名字没有地址的跳过：这种还得靠用户自己找
+                        continue      # 只有名字没有地址：留给官方索引或「去搜」
                     out.setdefault(name.lower(), {
                         "name": name,
                         "url": url,
                         "directory": str(m.get("directory") or "").strip(),
+                        "origin": "author",
                     })
             # 子图（subgraph）里的节点同样可能挂模型
             scan(n.get("nodes"))
@@ -514,6 +578,23 @@ def model_sources(doc: dict) -> dict:
         for g in (defs.get("subgraphs") or []):
             if isinstance(g, dict):
                 scan(g.get("nodes"))
+
+    # 作者没填地址的，查官方组织索引；查不到就不放进去（前端退「去搜」）
+    for r in (refs if refs is not None else model_refs(doc)):
+        key = (r.get("name") or "").strip().lower()
+        if not key or key in out:
+            continue
+        hit = official_url(r["name"], r.get("type") or "")
+        if hit:
+            out[key] = {"name": r["name"], "url": hit["url"],
+                        "directory": hit["directory"], "origin": "official",
+                        "repo": hit["repo"]}
+            continue
+        # 查不到源，但节点类型还能说明它该放哪个分类目录 —— 自己找到文件后不至于乱放
+        guess = _TYPE_DIR.get((r.get("type") or "").strip().lower(), "")
+        if guess:
+            out[key] = {"name": r["name"], "url": "", "directory": guess,
+                        "origin": "guess"}
     return out
 
 

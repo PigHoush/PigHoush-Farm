@@ -1351,31 +1351,43 @@ function wfRender(d) {
       + mMiss.map(n => {
         const s = mSrc[String(n).toLowerCase()] || {};
         const dirLine = s.directory
-          ? `<div class="summary" style="margin:2px 0 0;color:#8a93a3">放进 <span class="mono">models\\${esc(s.directory)}\\</span></div>`
+          ? `<div class="summary" style="margin:2px 0 0;color:#8a93a3">${s.origin === 'guess' ? '一般放进' : '放进'} <span class="mono">models\\${esc(s.directory)}\\</span>${s.origin === 'guess' ? '（按节点类型推断）' : ''}</div>`
           : '';
+        // 两级来源：作者自己填的（最准）／作者没填、从 Comfy-Org 官方仓按文件名完全相等查到的
+        const isAuth = s.origin === 'author';
+        const linkTxt = isAuth ? '下载地址 ↗' : '官方仓 ↗';
+        const linkTip = isAuth
+          ? '这份工作流的作者自己填的地址'
+          : `Comfy-Org 官方仓里文件名完全一致的文件：${esc(s.repo || '')}`;
         const tail = s.url
-          ? `<a href="${esc(s.url)}" target="_blank" rel="noopener"
-                 style="margin-left:10px;font-size:11px;color:#6aa9ff;text-decoration:none">下载地址 ↗</a>
-             <button class="btn" data-copymodel="${esc(s.url)}"
+          ? `<a href="${esc(s.url)}" target="_blank" rel="noopener" title="${linkTip}"
+                 style="margin-left:10px;font-size:11px;color:#6aa9ff;text-decoration:none">${linkTxt}</a>
+             <button class="btn" data-copymodel="${esc(s.url)}" data-cplbl="复制地址"
                  style="margin-left:6px;padding:1px 6px;font-size:11px">复制地址</button>`
-          : `<a href="${hfSearch(n)}" target="_blank" rel="noopener"
+          : `<a href="${hfSearch(n)}" target="_blank" rel="noopener" title="作者没填地址，官方仓里也没有同名文件"
                  style="margin-left:10px;font-size:11px;color:#6aa9ff;text-decoration:none">去搜 ↗</a>
-             <button class="btn" data-copymodel="${esc(n)}"
+             <button class="btn" data-copymodel="${esc(n)}" data-cplbl="复制名"
                  style="margin-left:6px;padding:1px 6px;font-size:11px">复制名</button>`;
         return `<div class="pf-row block"><span class="mk">✕</span>
           <span class="dt"><span class="mono">${esc(n)}</span>${dirLine}</span>
-          <span class="it" style="text-align:right;flex:0 0 270px"><span class="bdg src">缺失</span>${tail}</span></div>`;
+          <span class="it" style="text-align:right;flex:0 0 300px"><span class="bdg src">缺失</span>${tail}</span></div>`;
       }).join('')
       + (mMiss.length
-        ? `<div class="summary" style="margin:6px 0 0;color:#8a93a3">给「下载地址」的是这份工作流的作者自己填的地址（ComfyUI 存工作流时顺手写进去的），最准；只有「去搜」的说明作者没给，得按文件名去 HuggingFace 找。两条路都是下好放进上面标明的分类目录，再点这张卡的「体检」重算</div>`
+        ? `<div class="summary" style="margin:6px 0 0;color:#8a93a3">两种地址：<b style="color:#c9d1e0">下载地址</b> 是这份工作流的作者自己填的，最准；<b style="color:#c9d1e0">官方仓</b> 是作者没填、Farm 在 Comfy-Org 官方组织里按文件名<b>完全一致</b>查到的（不靠相似度猜，同名才算），信息随 Farm 一起发布、不联网也能用。只有 <b style="color:#c9d1e0">去搜</b> 的说明作者没给、官方仓也没有——通常是社区魔改模型，得自己找。都是下好放进上面标明的分类目录，再点这张卡的「体检」重算</div>`
         : '')
       + (mPark.length
         ? `<div class="summary" style="margin:10px 0 4px;color:#8a93a3">以下模型只被旁路/静音的节点引用，缺了不影响这次运行</div>`
-          + mPark.map(n => `<div class="pf-row"><span class="mk" style="color:#8a93a3">·</span>
+          + mPark.map(n => {
+            const s = mSrc[String(n).toLowerCase()] || {};
+            const a = s.url
+              ? `<a href="${esc(s.url)}" target="_blank" rel="noopener" title="放进 models\\${esc(s.directory || '')}\\"
+                    style="margin-left:10px;font-size:11px;color:#6aa9ff;text-decoration:none">${s.origin === 'author' ? '下载地址 ↗' : '官方仓 ↗'}</a>`
+              : `<a href="${hfSearch(n)}" target="_blank" rel="noopener"
+                    style="margin-left:10px;font-size:11px;color:#6aa9ff;text-decoration:none">去搜 ↗</a>`;
+            return `<div class="pf-row"><span class="mk" style="color:#8a93a3">·</span>
               <span class="dt mono" style="color:#8a93a3">${esc(n)}</span>
-              <span class="it" style="text-align:right;flex:0 0 260px;color:#8a93a3">仅旁路
-                <a href="${hfSearch(n)}" target="_blank" rel="noopener"
-                   style="margin-left:10px;font-size:11px;color:#6aa9ff;text-decoration:none">去搜 ↗</a></span></div>`).join('')
+              <span class="it" style="text-align:right;flex:0 0 260px;color:#8a93a3">仅旁路${a}</span></div>`;
+          }).join('')
         : '')
     : '';
   const installBtn = pkgs.length
@@ -1393,13 +1405,14 @@ function wfRender(d) {
       const b = e.target.closest('[data-copymodel]');
       if (!b) return;
       const txt = b.getAttribute('data-copymodel') || '';
+      const lb = b.getAttribute('data-cplbl') || '复制';
       try {
         await navigator.clipboard.writeText(txt);
         b.textContent = '已复制';
-        setTimeout(() => { b.textContent = '复制名'; }, 1400);
+        setTimeout(() => { b.textContent = lb; }, 1400);
       } catch (_) {
         b.textContent = '复制失败';
-        setTimeout(() => { b.textContent = '复制名'; }, 1400);
+        setTimeout(() => { b.textContent = lb; }, 1400);
       }
     });
   }
