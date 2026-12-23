@@ -285,7 +285,7 @@ def _frontend_hit(cn: Path, packages: list[str], type_name: str) -> str:
     return ""
 
 
-def analyze(dirs: dict, name: str, doc: dict) -> dict:
+def analyze(dirs: dict, name: str, doc: dict, with_models: bool = True) -> dict:
     nodes = parse_workflow(doc)
     if not nodes:
         raise SystemExit("这份 JSON 里没有 nodes（既不是界面格式也不是 API 格式）")
@@ -346,6 +346,22 @@ def analyze(dirs: dict, name: str, doc: dict) -> dict:
 
     by_pkg, unknown = _group(blocking)
     parked_by_pkg, parked_unknown = _group(parked)
+
+    # 模型检查：按**这个环境实际挂载的路径**算，所以结论只对「环境 × 工作流」成立。
+    # wfplan（预演装包）不需要它，传 with_models=False 省一次目录遍历。
+    mres: dict = {"checked": 0, "have": [], "missing": [], "missing_blocking": [],
+                  "missing_parked": [], "parked": [], "roots": []}
+    if with_models:
+        from . import wfmodels as _wm
+
+        refs = model_refs(doc)
+        mres = _wm.check(dirs, name, [r["name"] for r in refs])
+        # 只出现在旁路/静音节点上的模型，缺了也不拦执行（和节点体检一个口径）
+        parked_only = {r["name"].lower() for r in refs if r["parked"]}
+        mres["missing_blocking"] = [n for n in mres["missing"] if n.lower() not in parked_only]
+        mres["missing_parked"] = [n for n in mres["missing"] if n.lower() in parked_only]
+        mres["parked"] = [r for r in refs if r["parked"]]
+
     return {
         "env": name,
         "total_types": len(rows),
@@ -362,10 +378,87 @@ def analyze(dirs: dict, name: str, doc: dict) -> dict:
         "parked_by_package": parked_by_pkg,
         "parked_unknown": parked_unknown,
         "packages_installed": idx["packages"],
+        "models": mres,
+        "models_missing": len(mres.get("missing_blocking") or []),
+        "models_missing_parked": len(mres.get("missing_parked") or []),
     }
 
 
 _MODEL_EXT = (".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf", ".sft", ".onnx")
+
+
+def _model_values(doc: dict):
+    """遍历一份工作流里所有可能写着模型名的值，带上所在节点（界面格式 + 子图 + API 格式）。
+
+    带节点是必须的：模型名可能只出现在被旁路（mode=4）或静音（mode=2）的节点上，
+    那种「缺」不拦执行 —— ComfyUI 自己也不报（2026-12-23 实测：H3 模板里
+    UNETLoader / LoraLoaderModelOnly / ModelPreviewOverrideKJ 三个节点都是 mode=4，
+    它们的模型 ComfyUI 完全不提，Farm 若不分就会多报三个几十 GB 的下载）。
+    """
+    def walk(items):
+        for n in items or []:
+            if not isinstance(n, dict):
+                continue
+            w = n.get("widgets_values")
+            vals = w if isinstance(w, list) else (
+                list(w.values()) if isinstance(w, dict) else [])
+            for v in vals:
+                yield v, n
+
+    if isinstance(doc.get("nodes"), list):
+        yield from walk(doc["nodes"])
+    for sub in (doc.get("definitions") or {}).get("subgraphs") or []:
+        if isinstance(sub, dict):
+            yield from walk(sub.get("nodes"))
+    if isinstance(doc.get("nodes"), dict):   # API 格式：inputs 里的模型名
+        for v in doc.values():
+            if isinstance(v, dict):
+                for val in (v.get("inputs") or {}).values():
+                    yield val, v
+
+
+def _model_file_name(v) -> str:
+    if isinstance(v, str) and v.lower().endswith(_MODEL_EXT):
+        return v.replace("\\", "/").split("/")[-1].strip()
+    return ""
+
+
+def model_names(doc: dict) -> list[str]:
+    """这份工作流点名了哪些模型文件名（按扩展名认），保序去重。"""
+    out: list[str] = []
+    seen: set[str] = set()
+    for v, _n in _model_values(doc):
+        name = _model_file_name(v)
+        if name and name.lower() not in seen:
+            seen.add(name.lower())
+            out.append(name)
+    return out
+
+
+def model_refs(doc: dict) -> list[dict]:
+    """模型名 + 它出现在哪类节点上（激活 / 旁路静音）+ 节点类型。
+
+    同一个模型既有激活引用又有旁路引用时按「激活」算 —— 有节点真要用它。
+    """
+    out: list[dict] = []
+    pos: dict[str, int] = {}
+    for v, n in _model_values(doc):
+        name = _model_file_name(v)
+        if not name:
+            continue
+        k = name.lower()
+        mode = n.get("mode") or 0
+        parked = mode in BYPASS_MODES
+        if k in pos:
+            rec = out[pos[k]]
+            if not parked and rec["parked"]:
+                rec.update(parked=False, mode=mode,
+                           type=n.get("type") or "", title=n.get("title") or "")
+            continue
+        pos[k] = len(out)
+        out.append({"name": name, "parked": parked, "mode": mode,
+                    "type": n.get("type") or "", "title": n.get("title") or ""})
+    return out
 
 
 def peek(doc: dict) -> dict:
@@ -385,34 +478,10 @@ def peek(doc: dict) -> dict:
             types[t] = types.get(t, 0) + 1
 
     models: dict[str, int] = {}
-
-    def take(v) -> None:
+    for v in _model_values(doc):
         if isinstance(v, str) and v.lower().endswith(_MODEL_EXT):
             name = v.replace("\\", "/").split("/")[-1]
             models[name] = models.get(name, 0) + 1
-
-    def walk(items) -> None:
-        for n in items or []:
-            if not isinstance(n, dict):
-                continue
-            w = n.get("widgets_values")
-            if isinstance(w, list):
-                for v in w:
-                    take(v)
-            elif isinstance(w, dict):
-                for v in w.values():
-                    take(v)
-
-    if isinstance(doc.get("nodes"), list):
-        walk(doc["nodes"])
-    for sub in (doc.get("definitions") or {}).get("subgraphs") or []:
-        if isinstance(sub, dict):
-            walk(sub.get("nodes"))
-    if isinstance(doc.get("nodes"), dict):   # API 格式：inputs 里的模型名
-        for v in doc.values():
-            if isinstance(v, dict):
-                for val in (v.get("inputs") or {}).values():
-                    take(val)
 
     links = doc.get("links")
     return {

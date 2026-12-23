@@ -272,6 +272,69 @@ def _lacking(pack: Path, need: list[str]) -> list[str]:
     return [n for n in need if n not in have]
 
 
+def _decide(dirs: dict, name: str, repo: str, need: list[str]) -> dict:
+    """环境里现在这一份够不够用、该做什么 —— 预演与真装共用同一套判定。
+
+    2026-12-23 实测出来的 bug（H3-视频 / goohai），两层错缝在一起：
+      环境的 `custom_nodes\\Goohaitools-comfyui` 是**私有真目录**（不是链池子的 junction），
+      只扫得出 570 个节点名；池内 `nodepacks\\...\\0adde09` 有 724 个，含工作流要的 `忽略多组孤海`。
+      · 旧预演只看池子版本 → `action=reuse / lack=[]`，看着「一切就绪」；
+      · 真装走到 `state == "real"` → 「本环境是私有副本，未改动」，状态照样 ok。
+      两句话各说一套，用户点了安装环境一行没变、体检照旧缺，还以为装失败了。
+
+    所以判定必须落在**环境实际在用的那一份**上，池子只是「可选来源」。返回：
+      keep   —— 环境这份够用，什么都不用动
+      reuse  —— 环境里没这个包，池内有够用版本，接上即可
+      swap   —— 环境已链着某个版本但它缺节点，池内有别的够用版本，换指向
+      relink —— 环境里是私有真目录且缺节点，池内有够用版本（原副本要存档，不能覆盖）
+      stale  —— 池内没有够用版本（调用方去上游取新版）
+      clone  —— 池里根本没这个仓
+    """
+    dst = dirs["profiles"] / name / "base" / "custom_nodes" / repo
+    state, cur = _link_state(dst)
+    vers = _versions(dirs, repo)
+    out = {"state": state, "dir": str(dst), "cur": cur or "", "env_lack": None,
+           "pick": None, "action": "", "reason": ""}
+
+    if state != "none":
+        here = Path(cur or dst)
+        out["env_lack"] = _lacking(here, need)
+        if not out["env_lack"]:
+            out["action"] = "keep"
+            out["reason"] = ("共享链接指向的版本够用" if state == "link"
+                             else "本环境私有副本够用")
+            return out
+
+    # 池内「够用」的版本（已装的那份不能算候选：换指向到自己没意义）
+    here_real = str(Path(out["cur"] or out["dir"]).resolve()) if state != "none" else ""
+    pool = next((c for c in vers if c.is_dir()
+                 and os.path.normcase(str(c.resolve())) != os.path.normcase(here_real)
+                 and not _lacking(c, need)), None)
+
+    if state == "none":
+        if pool:
+            out.update(pick=pool, action="reuse", reason=f"池内 {pool.name} 注册得出全部所需节点")
+            return out
+        out["action"] = "stale" if vers else "clone"
+        out["reason"] = ("池内没有注册得出这些节点的版本" if vers
+                         else "池里没有这个仓，要去上游取")
+        return out
+
+    if pool:
+        out.update(pick=pool,
+                   action=("relink" if state == "real" else "swap"),
+                   reason=(f"环境里是私有副本，注册不出 {'、'.join(out['env_lack'])}；"
+                           f"池内 {pool.name} 够用" if state == "real"
+                           else f"当前链接的版本注册不出 {'、'.join(out['env_lack'])}；"
+                                f"池内 {pool.name} 够用"))
+        return out
+
+    out["action"] = "stale" if vers else "clone"
+    out["reason"] = (f"环境这份注册不出 {'、'.join(out['env_lack'] or [])}，池内也没有够用的版本"
+                     if vers else "池里没有这个仓，要去上游取")
+    return out
+
+
 def plan(cfg: dict, dirs: dict, name: str, keys: list[str],
          missing: dict[str, list[str]] | None = None,
          unknown_nodes: list[str] | None = None) -> dict:
@@ -285,31 +348,28 @@ def plan(cfg: dict, dirs: dict, name: str, keys: list[str],
     for key in keys:
         r = resolve(cfg, key)
         row = {**r, "action": "", "pool_ver": "", "pool_size_mb": 0, "linked": False,
+               "link_state": "", "env_dir": "", "env_lack": [], "reason": "",
                "lack": [], "need": list(miss.get(key) or []), "candidates": []}
         if r["kind"] == "unknown":
             row["action"] = "skip"
             rows.append(row)
             continue
-        vers = _versions(dirs, r["repo"])
-        state, cur = _link_state(dirs["profiles"] / name / "base" / "custom_nodes" / r["repo"])
-        row["linked"] = state != "none"
-        # 候选顺序＝「现在挂的」→「池内新到旧」：和 install 的选法一致，预演说的就是真会发生的
-        cands: list[Path] = []
-        if state == "link" and cur:
-            cands.append(Path(cur))
-        cands += [c for c in vers if str(c) not in {str(x) for x in cands}]
-        ok_pick = next((c for c in cands if c.is_dir() and not _lacking(c, row["need"])), None)
-        if ok_pick is not None:
-            row["action"] = "reuse"
-            row["pool_ver"] = ok_pick.name
-            row["pool_size_mb"] = round(_dir_size(ok_pick) / 1048576, 1)
-        elif vers:
-            row["action"] = "stale"
-            row["pool_ver"] = vers[0].name
-            row["pool_size_mb"] = round(_dir_size(vers[0]) / 1048576, 1)
-            row["lack"] = _lacking(vers[0], row["need"])
+        d = _decide(dirs, name, r["repo"], row["need"])
+        row["link_state"] = d["state"]
+        row["env_dir"] = d["dir"]
+        row["env_lack"] = list(d["env_lack"] or [])
+        row["reason"] = d["reason"]
+        row["action"] = d["action"]
+        row["linked"] = d["state"] != "none"
+        if d["pick"] is not None:
+            row["pool_ver"] = d["pick"].name
+            row["pool_size_mb"] = round(_dir_size(d["pick"]) / 1048576, 1)
         else:
-            row["action"] = "clone"
+            vers = _versions(dirs, r["repo"])
+            if vers:
+                row["pool_ver"] = vers[0].name
+                row["pool_size_mb"] = round(_dir_size(vers[0]) / 1048576, 1)
+                row["lack"] = _lacking(vers[0], row["need"])
         rows.append(row)
     # 认不出「包」的节点：给候选。这一步是可选的——表拿不到就什么都不加，不阻塞体检
     unknown = [n for n in (unknown_nodes or []) if n]
@@ -332,7 +392,10 @@ def plan(cfg: dict, dirs: dict, name: str, keys: list[str],
     return {
         "env": name,
         "rows": rows,
+        "keep": sum(1 for r in rows if r["action"] == "keep"),
         "reuse": sum(1 for r in rows if r["action"] == "reuse"),
+        "swap": sum(1 for r in rows if r["action"] == "swap"),
+        "relink": sum(1 for r in rows if r["action"] == "relink"),
         "stale": sum(1 for r in rows if r["action"] == "stale"),
         "clone": sum(1 for r in rows if r["action"] == "clone"),
         "skip": sum(1 for r in rows if r["action"] == "skip"),
@@ -554,31 +617,26 @@ def install(cfg: dict, dirs: dict, name: str, keys: list[str], with_deps: bool =
                 rows.append(row)
                 continue
             _write_source(dirs, info["repo"], info)
-            vers = _versions(dirs, info["repo"])
             dst = cn / info["repo"]
-            state, cur_real = _link_state(dst)
-            if state == "real":
-                # 这里是真目录（本环境自己的私有副本），不是我们挂的链接。
-                # 既不能覆盖、也不能改指向；账本里也不许写成 junction（写错就是谎账）。
-                row.update({"status": "ok", "msg": "本环境是私有副本（真实目录），未改动；如需改为共享链接，请先删除该副本"})
+            # 预演与真装共用 _decide：预演说什么，这里就做什么，不许各说一套
+            d = _decide(dirs, name, info["repo"], need)
+            state, cur_real = d["state"], d["cur"]
+            row["env_lack"] = list(d["env_lack"] or [])
+
+            if d["action"] == "keep":
+                here = Path(cur_real or dst)
+                row.update({
+                    "status": "ok", "commit": here.name, "pack_dir": str(here),
+                    "size_mb": round(_dir_size(here) / 1048576, 1), "lack": [],
+                    "msg": d["reason"] + ("（共享链接，池子换版本会跟着变）" if state == "link"
+                                          else "（私有副本，池子更新不影响它）") + "，未改动",
+                })
                 rows.append(row)
                 continue
 
-            # 选版本：**现状够用就不动**（别每次装都换一次版本），否则从新到旧挑第一个够用的。
-            # 「够用」= 这一版能注册出工作流要的节点名；同名仓的老 commit 可能缺节点，
-            # 只按仓库名复用会把一个缺节点的版本接上去，装完体检一点没变。
-            pick: Path | None = None
-            if cur_real:
-                pick_lack = _lacking(Path(cur_real), need)
-                if not pick_lack:
-                    pick = Path(cur_real)
-                    row["reused"] = True
-            for cand in vers:
-                if pick is not None:
-                    break
-                lack_c = _lacking(cand, need)
-                if not lack_c:
-                    pick, row["reused"] = cand, True
+            vers = _versions(dirs, info["repo"])
+            pick: Path | None = d["pick"]
+            row["reused"] = pick is not None
             if pick is None:
                 # 池内一版都不够（或池里根本没有这个仓）→ 去上游取最新，扫过再定
                 newest = vers[0] if vers else None
@@ -589,6 +647,7 @@ def install(cfg: dict, dirs: dict, name: str, keys: list[str], with_deps: bool =
                     lack_new = _lacking(cpack, need)
                     if newest is None or len(lack_new) < len(_lacking(newest, need)):
                         pick = cpack
+                        row["reused"] = False
                         row["refreshed"], row["msg"] = True, ("已 clone 并接入" if newest is None
                             else f"池内 {newest.name} 注册不出 {'、'.join(_lacking(newest, need))}，已取新版 {cpack.name}")
                     else:
@@ -606,14 +665,31 @@ def install(cfg: dict, dirs: dict, name: str, keys: list[str], with_deps: bool =
             row["pack_dir"] = str(pack)
             row["size_mb"] = round(_dir_size(pack) / 1048576, 1)
 
-            # 换指向必须摘了重挂：junction() 见到路径已存在会直接返回，不会改指向
-            if state == "link" and os.path.normcase(os.path.normpath(cur_real)) != os.path.normcase(str(pack.resolve())):
+            wired = False
+            if state == "real":
+                # 私有真目录绝不覆盖：原地改名存档，再挂链接。用户自己那份随时能找回。
+                # rename 是破坏性的，所以挂链接失败必须把原名改回去——否则环境里这份包就没了。
+                arch = dst.with_name(f"{dst.name}.cp-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
+                os.rename(dst, arch)
+                try:
+                    _mat.junction(dst, pack)
+                except Exception:
+                    os.rename(arch, dst)
+                    raise
+                state, wired = "none", True
+                why = "、".join(d["env_lack"] or []) or "（原因未知）"
+                note = f"原私有副本注册不出 {why}，已存档为 {arch.name}，接上 {pack.name}"
+                row["msg"] = f"{note}；" + row["msg"] if row["msg"] else note
+                _paths.log(cfg, f"wfpacks {name}: {info['repo']} 私有副本存档 -> {arch.name}")
+            elif state == "link" and os.path.normcase(os.path.normpath(cur_real)) != os.path.normcase(str(pack.resolve())):
+                # 换指向必须摘了重挂：junction() 见到路径已存在会直接返回，不会改指向
                 _mat.remove_link(dst)
-                state = "none"
+                _mat.junction(dst, pack)
+                state, wired = "none", True
                 moved = f"版本换了：{Path(cur_real).name} → {pack.name}"
                 row["refreshed"] = True
                 row["msg"] = f"{moved}；" + row["msg"] if row["msg"] else moved
-            if state == "none":
+            if not wired and state == "none":
                 _mat.junction(dst, pack)
             row["link"] = str(dst)
             _append_manifest(dirs, name, info["repo"], pack)

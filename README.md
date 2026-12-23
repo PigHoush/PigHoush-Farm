@@ -5,7 +5,7 @@
 **手上只有一份工作流、没有整合包，也能开工**：先把这份 json 要哪些节点、哪些模型只读算清楚，再一步建出能跑它的环境——缺的包自动装，缺什么在开跑前就写在脸上。
 
 <p>
-  <img alt="version" src="https://img.shields.io/badge/version-1.0.2-blue">
+  <img alt="version" src="https://img.shields.io/badge/version-1.1.0-blue">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-lightgrey">
   <img alt="python" src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white">
   <img alt="deps" src="https://img.shields.io/badge/dependencies-0-brightgreen">
@@ -286,6 +286,7 @@ python app\cli.py relink      # 整包迁移至其他磁盘/机器后重挂 junc
 
 | 版本 | 要点 |
 |---|---|
+| v1.1.0 | 启动设置从 113 个裸 flag 收成「4 预设 + 8 个常改开关 + 全部参数折叠」，新增 `flagdocs.py`（110 条中文名 / 113 条作用说明，前后端同一份字），顺手修掉 `POST /api/launchargs` 的路径穿越、坏 `profile.toml` 被静默吞成空、带引号参数丢引号三个会真出事的坑。装包预演与真装改为**共用一套判定**（`_decide`）：结论落在「环境里现在用的那一份」上，池子只当可选来源——分清 `keep`（真不动）/ `reuse`（接上池内）/ `swap`（换指向）/ `relink`（私有副本缺节点：原副本改名存档再挂池内版本，绝不覆盖，挂链接失败回滚原名）。起因是实测里预演说「复用池内」、真装回「私有副本未改动」，两句各说一套、环境一行没变。新增 `wfmodels.py` 做模型检查：按该环境 `extra_model_paths.yaml` 实际挂载的目录算（同一份工作流在两个环境结论不同，这是对的），并像节点体检一样区分「激活节点缺 → 拦执行」与「只在旁路/静音节点上缺 → 不影响运行」，实测与 ComfyUI 界面报的 3 个完全对齐 |
 | v1.0.2 | 补上删除入口，并修掉「双击启动不了」。删除的边界是**环境只是索引，不是仓库**：删环境只回收本环境私有的 `deps\`、清单与账本，`custom_nodes\*` 的 junction 只删链接，引擎、ComfyUI 快照、模型、节点包源码这些共享资产一个字节不动（各自由自己的入口删）。弹层按引用计数分左右两栏——左栏标注每项共享资产还有几个环境在用，右栏列出一起删的私有物，必须手打环境名才解禁删除键；删完把引用归零的「孤儿」列出来指路，但不自动删。整目录进回收站。启动 bug 是两条叠加：Windows 的 `SO_REUSEADDR` 允许第二个进程再绑同一端口（改用 `SO_EXCLUSIVEADDRUSE`），加上判活只看 2 秒的 `/api/state`（冷启动十几秒必超时），人再点一次正好被放行；判活改看端口监听、窗口放宽到 14 秒，顺带给 `restart-farm.ps1` 补了 UTF-8 BOM |
 | v1.0.1 | 修一个把「没记版本」当成「不可还原」的假阻断。1.0.0 之前建的快照环境（既无 `.git`、也无 `.farm-comfyver.json`）预检必报一条 `block`：「ComfyUI 源码：不是 git 仓库，无法按 commit 还原」——而 `sources\wt\<commit12>` 的目录名本身就是 commit，版本完全够推定。`scan.git_info()` 新增 `allow_name_hint`：目录名匹配 7~40 位 hex 时返回 `pinned/assumed`，预检改走「提醒」并如实写「按快照目录名推定」，不冒充真 commit。这个开关**只对 ComfyUI 主源码开启**——`scan_nodes()` 也走同一个函数，一并开启会把碰巧像哈希的节点目录误认成快照。六个环境实测全部 `block=0` |
 | v1.0.0 | 第一个正式版。承诺的是同一件事：**一台干净的 Windows 机器，只有这一份工具加一份工作流，也能把环境建起来跑**。这一版把三件事收了尾——① 手上只有一份 `.json` 也能开工：先只读算清它要哪些节点、哪些模型（不启动 ComfyUI、不改环境），缺口按来源包分组，没写来源包的按社区映射表猜，再从零建出能跑它的环境；② 服务不再跟着调用它的终端一起退出（改用系统服务派生进程，此前每 3–30 分钟被宿主带走一次）；③ 验收脚本不再往系统盘扔垃圾——全量验收要占 13~14 GB，工作根与 uv/pip 缓存默认改到仓库所在盘。发版前在干净目录 clone 跑完 11 步全量验收（真下 2.85 GB 引擎、预检 12/15 阻断 0），CI 全绿 |

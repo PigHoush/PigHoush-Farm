@@ -25,14 +25,35 @@
   .ta{width:100%;background:transparent;border:1px solid var(--dy-hairline);border-radius:3px;color:var(--dy-text);font-family:ui-monospace,Consolas,monospace;font-size:12px;padding:6px 8px;resize:vertical}
   .la-row{display:flex;align-items:flex-start;gap:8px;padding:5px 0;font-size:12.5px;border-bottom:1px dashed var(--dy-hairline)}
   .la-row:last-child{border-bottom:0}
-  .la-row .fl{flex:0 0 210px;font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--dy-text-dim);word-break:break-all}
+  .la-row .fl{flex:0 0 182px;font-family:ui-monospace,Consolas,monospace;font-size:11px;color:var(--dy-text-dim);word-break:break-all;padding-top:2px}
   .la-row .bd{flex:1;min-width:0;line-height:1.7}
   .la-row .hint{display:block;color:var(--dy-text-dim);font-size:11.5px;margin-top:2px;line-height:1.55}
+  /* 中文名醒目、说明跟在下面 —— 用户要看懂的是这两行，flag 原文只是给对日志用的 */
+  .la-row .la-cn{font-weight:700;color:var(--dy-text);font-size:12.5px;cursor:pointer}
+  .la-row .la-why{display:block;color:var(--dy-text-mid);font-size:12px;line-height:1.6;margin-top:3px;max-width:860px}
+  .la-row .la-why.en{opacity:.72;font-style:italic}
+  .la-row.resv .la-cn{color:var(--dy-text-mid)}
   .la-row.resv{opacity:.45}
   .la-row input[type=text],.la-row input[type=number],.la-row select{background:transparent;border:1px solid var(--dy-hairline);border-radius:3px;color:var(--dy-text);font-size:12px;padding:3px 6px;width:150px}
   .la-group{margin-top:8px;border-top:1px solid var(--dy-hairline);padding-top:6px}
   .la-group > summary{cursor:pointer;font-size:12.5px;font-weight:600;padding:2px 0}
   .la-preset{display:inline-block;margin:0 6px 6px 0}
+  /* 启动常改项：第一屏只放这几行，全部开关收进 .la-all */
+  .la-quick{margin:4px 0 2px}
+  .la-qrow{display:flex;align-items:flex-start;gap:16px;padding:10px 0;border-bottom:1px dashed var(--dy-hairline)}
+  .la-qrow:last-child{border-bottom:0}
+  .la-qlabel{flex:0 0 170px;font-size:12.5px;font-weight:700;line-height:1.6}
+  .la-qhint{display:block;font-weight:400;color:var(--dy-text-mid);font-size:11.5px;margin-top:3px;line-height:1.55}
+  .la-qnote{display:block;font-weight:400;color:var(--dy-accent);font-size:11.5px;margin-top:3px}
+  .la-seg{display:flex;flex-wrap:wrap;gap:6px;flex:1;min-width:0}
+  .la-segb{background:var(--dy-slot);border:1px solid var(--dy-hairline);color:var(--dy-text-mid);
+    border-radius:3px;padding:5px 12px;font-size:12.5px;cursor:pointer;transition:background .12s,color .12s,border-color .12s}
+  .la-segb:hover{border-color:var(--dy-hairline-strong);color:var(--dy-text)}
+  .la-segb.on{background:var(--dy-accent);border-color:var(--dy-accent);color:#fff;font-weight:700}
+  .la-sw{font-size:12.5px;display:inline-flex;align-items:center;gap:6px;cursor:pointer;padding-top:2px}
+  .la-all{margin-top:14px;border-top:1px solid var(--dy-hairline);padding-top:10px}
+  .la-all > summary{cursor:pointer;font-size:12.5px;font-weight:700;color:var(--dy-text-mid)}
+  .la-all > summary:hover{color:var(--dy-text)}
   /* 右侧一次只显示一块：左栏点哪个，右边只出哪个，不再把十来张卡堆成一页 */
   .main > section.card{display:none}
   .main > section.card.on{display:block}
@@ -437,8 +458,8 @@
     </section>
 
     <section class="card" id="cardLaunch" data-view="env">
-      <h2>启动参数</h2>
-      <div class="summary" id="launchSrc">选择环境后加载 —— 开关清单来自该版本 ComfyUI 的 comfy\cli_args.py，跟着版本变，不是我硬编的。</div>
+      <h2>启动设置 <span class="summary" id="launchWho" style="font-weight:400">选择环境后加载</span></h2>
+      <div class="summary" id="launchSrc">每个环境各存一份。开关清单来自该版本 ComfyUI 的 comfy\cli_args.py，跟着版本变，不是我硬编的。</div>
       <div id="launchPresets" class="toolbar" style="display:none"></div>
       <div id="launchForm" class="empty" style="padding:6px 0">—</div>
       <details style="margin-top:10px">
@@ -1263,11 +1284,21 @@ function wfRender(d) {
   const hit = (d.hit != null ? d.hit : d.ok);
   const blocking = d.missing_blocking || 0;
   const parked = d.missing_parked || 0;
+  const md = d.models || {};
+  const mMiss = md.missing_blocking || [];
+  const mPark = md.missing_parked || [];
+  const mSum = md.checked
+    ? ` · 模型 ${md.checked} 个 · ` + (mMiss.length
+        ? `<span style="color:#e0b25a">缺 ${mMiss.length}（拦执行）</span>`
+        : '<span style="color:#4caf7d">全在</span>')
+      + (mPark.length ? ` · <span style="color:#8a93a3">另有 ${mPark.length} 个只在旁路节点上</span>` : '')
+    : '';
   sum.innerHTML = `${d.total_types} 种节点 · 命中 <b>${hit}</b>`
     + (blocking ? ` · <span style="color:#e0b25a">缺 ${blocking}（拦执行）</span>`
                 : ' · <span style="color:#4caf7d">激活节点全齐</span>')
     + (parked ? ` · <span style="color:#8a93a3">另有 ${parked} 种只出现在被旁路/静音的节点上，不影响运行</span>` : '')
-    + (d.ui_only ? ` · ${d.ui_only} 个为界面节点/子图，无需安装` : '');
+    + (d.ui_only ? ` · ${d.ui_only} 个为界面节点/子图，无需安装` : '')
+    + mSum;
   const pkgs = Object.entries(d.missing_by_package || {});
   const unknown = d.missing_unknown || [];
   const pkgHtml = pkgs.length ? `<div class="summary" style="margin:8px 0 4px">缺的按工作流里记的包线索分组（点下面按钮：先预演，再装）</div>`
@@ -1294,11 +1325,26 @@ function wfRender(d) {
       <span class="dt mono">${esc(r.type)}</span>
       <span class="it" style="text-align:right;flex:0 0 320px">${tag}${cnt}</span></div>`;
   }).join('');
+  // 模型：按**这个环境实际挂载的目录**算（extra_model_paths.yaml 挂哪就查哪），
+  // 所以同一份工作流在不同环境会得出不同结论 —— 那是对的，不是缓存没做好。
+  const mRoots = (md.roots || []).length;
+  const mHtml = (mMiss.length || mPark.length)
+    ? `<div class="summary" style="margin:14px 0 4px">工作流点名的模型，在本环境挂载的 ${mRoots} 处模型目录里逐个找过</div>`
+      + mMiss.map(n => `<div class="pf-row block"><span class="mk">✕</span>
+          <span class="dt mono">${esc(n)}</span>
+          <span class="it" style="text-align:right;flex:0 0 200px"><span class="bdg src">缺</span></span></div>`).join('')
+      + (mPark.length
+        ? `<div class="summary" style="margin:10px 0 4px;color:#8a93a3">以下模型只被旁路/静音的节点引用，缺了不影响这次运行</div>`
+          + mPark.map(n => `<div class="pf-row"><span class="mk" style="color:#8a93a3">·</span>
+              <span class="dt mono" style="color:#8a93a3">${esc(n)}</span>
+              <span class="it" style="text-align:right;flex:0 0 200px;color:#8a93a3">仅旁路</span></div>`).join('')
+        : '')
+    : '';
   const installBtn = pkgs.length
     ? `<div class="toolbar" style="padding:12px 0 0"><button class="btn primary" id="btnWfInstall">安装缺失包（${pkgs.length}）</button>
         <span class="summary" style="margin:0">先预演：哪些池子里已有（直接复用）、哪些要 clone</span></div>`
     : '';
-  document.getElementById('wfList').innerHTML = pkgHtml + unkHtml + parkedHtml + `<div style="margin-top:10px">${rows}</div>` + installBtn;
+  document.getElementById('wfList').innerHTML = pkgHtml + unkHtml + mHtml + parkedHtml + `<div style="margin-top:10px">${rows}</div>` + installBtn;
   const bi = document.getElementById('btnWfInstall');
   if (bi) bi.onclick = wfPlan;
 }
@@ -1330,18 +1376,34 @@ function fpClose() {
   fpDlg.style.display = 'none';
 }
 
+// 预演给的 action 逐个说人话：keep 真的不用动、reuse 是接上池内、relink 要动的
+// 是本环境自己那份私有副本、swap 是换链接指向。旧版把 keep/reuse 混成一个「复用池内」，
+// 用户看着像「装好了」，其实环境里那份可能是更旧的私有副本（2026-12-23 goohai 实测）。
+const FP_ACT = {
+  keep:   '<span class="bdg ok">已够用 · 不动</span>',
+  reuse:  '<span class="bdg pk">接上池内</span>',
+  swap:   '<span class="bdg warn">换成池内版本</span>',
+  relink: '<span class="bdg warn">替换私有副本</span>',
+  stale:  '<span class="bdg warn">池内版本不够</span>',
+  clone:  '<span class="bdg">要去上游取</span>',
+  guess:  '<span class="bdg src">候选来源</span>',
+  skip:   '<span class="bdg src">无来源</span>',
+};
+
 function fpRowHtml(r, okState) {
-  const act = r.action === 'reuse' ? '<span class="bdg pk">复用池内</span>'
-    : r.action === 'stale' ? '<span class="bdg warn">池内版本不够</span>'
-    : r.action === 'clone' ? '<span class="bdg">要 clone</span>'
-    : r.action === 'guess' ? '<span class="bdg src">候选来源</span>'
-    : '<span class="bdg src">无来源</span>';
-  const extra = (r.action === 'reuse' || r.action === 'stale')
-    ? `<span class="summary" style="margin:0 0 0 8px">${esc(r.pool_ver)} · ${r.pool_size_mb} MB</span>`
-    : '';
+  const act = FP_ACT[r.action] || `<span class="bdg src">${esc(r.action)}</span>`;
+  const ver = r.pool_ver
+    ? `<span class="summary" style="margin:0 0 0 8px">池内 ${esc(r.pool_ver)} · ${r.pool_size_mb} MB</span>` : '';
+  const where = r.link_state === 'real'
+    ? ' <span class="summary" style="margin:0 0 0 6px">本环境私有副本</span>'
+    : r.link_state === 'link'
+      ? ' <span class="summary" style="margin:0 0 0 6px">共享链接</span>' : '';
+  const envLack = (r.env_lack || []).length
+    ? `<div class="mono" style="font-size:11px;color:#e0b25a">本环境现在这份注册不出：${esc(r.env_lack.join('、'))}</div>` : '';
   const lack = (r.lack || []).length
-    ? `<div class="mono" style="font-size:11px;color:#e0b25a">这一版注册不出：${esc(r.lack.join('、'))}</div>`
-    : '';
+    ? `<div class="mono" style="font-size:11px;color:#e0b25a">池内这一版注册不出：${esc(r.lack.join('、'))}</div>` : '';
+  const why = r.reason
+    ? `<div class="mono" style="font-size:11px;color:var(--dy-text-dim)">${esc(r.reason)}</div>` : '';
   // 认不出来源的节点：社区映射表给的候选，单击才真的装（表会滞后，只当线索）
   const cands = (r.candidates || []).length
     ? `<div style="margin-top:5px">${r.candidates.map(c => {
@@ -1350,11 +1412,10 @@ function fpRowHtml(r, okState) {
           data-key="${esc(c.key || c.repo)}" ${on ? '' : `onclick="fpAddKey(this)"`}>${on ? '✓ ' : '＋ '}${esc(c.repo)}</span>`;
       }).join('')}</div>`
     : '';
-  const link = r.linked ? ' <span class="summary" style="margin:0 0 0 6px">已接进本环境</span>' : '';
   return `<div class="pf-row ${r.action === 'skip' ? 'warn' : 'ok'}">
     <span class="mk">${r.action === 'skip' ? '?' : (okState ? '✓' : '·')}</span>
-    <span class="dt"><span class="mono">${esc(r.key)}</span>${extra}${link}
-      <div class="mono" style="font-size:11px;color:var(--dy-text-dim);word-break:break-all">${esc(r.repo_url || r.note || '')}</div>${lack}${cands}</span>
+    <span class="dt"><span class="mono">${esc(r.key)}</span>${ver}${where}
+      <div class="mono" style="font-size:11px;color:var(--dy-text-dim);word-break:break-all">${esc(r.repo_url || r.note || '')}</div>${envLack}${lack}${why}${cands}</span>
     <span class="it" style="text-align:right;flex:0 0 160px">${act}</span></div>`;
 }
 
@@ -1387,16 +1448,25 @@ async function wfPlan() {
       document.getElementById('fpBody').innerHTML = '<div class="summary" style="margin:0">缺失项都没有包线索，没法自动装：到 ComfyUI-Manager 或 Registry 里按节点名找来源。</div>';
       return;
     }
-    fpKeys = d.rows.filter(r => r.action !== 'skip' && r.action !== 'guess').map(r => r.key);
+    // keep 不进待装清单：它本来就够用，排进去也只会被真装跳过
+    fpKeys = d.rows.filter(r => !['skip', 'guess', 'keep'].includes(r.action)).map(r => r.key);
     fpNeed = d.need || {};
     fpRows = d.rows;
+    const bits = [];
+    if (d.keep) bits.push(`已够用 ${d.keep} 个（不动）`);
+    if (d.reuse) bits.push(`接上池内 ${d.reuse} 个`);
+    if (d.swap) bits.push(`换版本 ${d.swap} 个`);
+    if (d.relink) bits.push(`替换私有副本 ${d.relink} 个`);
+    if (d.stale) bits.push(`池内不够 ${d.stale} 个`);
+    if (d.clone) bits.push(`要去上游取 ${d.clone} 个`);
+    if (d.guess) bits.push(`${d.guess} 个只有候选来源（单击才算数）`);
+    if (d.skip) bits.push(`${d.skip} 个完全没线索`);
     document.getElementById('fpSub').textContent =
-      `环境 ${selected} · 复用 ${d.reuse} 个 · 池内版本不够 ${d.stale || 0} 个 · 要 clone ${d.clone} 个`
-      + (d.guess ? ` · ${d.guess} 个只有候选来源（单击才算数）` : '')
-      + (d.skip ? ` · ${d.skip} 个完全没线索` : '');
+      `环境 ${selected} · ` + (bits.join(' · ') || '无缺失项');
     document.getElementById('fpBody').innerHTML = d.rows.map(r => fpRowHtml(r, false)).join('');
     document.getElementById('btnFpGo').disabled = !fpKeys.length;
-    document.getElementById('btnFpGo').textContent = `开始安装（${fpKeys.length} 个）`;
+    document.getElementById('btnFpGo').textContent = fpKeys.length
+      ? `开始安装（${fpKeys.length} 个）` : '无需安装';
     document.getElementById('btnFpQueue').disabled = !fpKeys.length;
   } catch (e) {
     document.getElementById('fpBody').innerHTML = `<div class="summary" style="margin:0">预演失败：${esc(e.message)}</div>`;
@@ -3773,12 +3843,16 @@ let laFor = null;     // la 属于哪个环境，防止把 A 的开关看成 B �
 
 const laEl = id => document.getElementById(id);
 
+// 值是值、开关是开关的判据：ComfyUI 的选项全部是「--xxx」，所以只有 -- 开头才算下一个开关。
+// 别用 !startsWith('-')：--reserve-vram -1 里的 -1 会被误判成开关，
+// 清参数时只删掉 --reserve-vram，把 -1 留成野 token，ComfyUI 会把它当位置参数。
+const isFlagTok = (t) => t !== undefined && t.startsWith('--');
+
 function tokenState(flag) {
   const i = laTokens.indexOf(flag);
   if (i < 0) return { on: false, value: '' };
   const next = laTokens[i + 1];
-  const value = next !== undefined && !next.startsWith('-') ? next : '';
-  return { on: true, value };
+  return { on: true, value: isFlagTok(next) ? '' : (next ?? '') };
 }
 
 function setSwitch(flag, on) {
@@ -3790,60 +3864,157 @@ function setSwitch(flag, on) {
 function setValue(flag, value) {
   const i = laTokens.indexOf(flag);
   if (i >= 0) {
-    const hasVal = laTokens[i + 1] !== undefined && !laTokens[i + 1].startsWith('-');
+    const hasVal = !isFlagTok(laTokens[i + 1]);
     if (hasVal) laTokens.splice(i, 2); else laTokens.splice(i, 1);
   }
   if (value !== '') { laTokens.push(flag); laTokens.push(value); }
 }
 
-function syncRaw() {
-  laEl('launchRaw').value = laTokens.join(' ');
+// token 含空白或引号就加双引号，否则拼出来的文本下次解析会被拆坏
+// （典型：--front-end-root "D:\my tools\dist"，拼回时不加引号就变成 3 个 token）
+function quoteTok(t) {
+  const s = String(t);
+  return /[\s"']/.test(s) ? '"' + s.replace(/"/g, '\\"') + '"' : s;
 }
 
+function syncRaw() {
+  laEl('launchRaw').value = laTokens.map(quoteTok).join(' ');
+}
+
+// 原始参数框是「最终真值」：控件操作前先把它解析回 laTokens，
+// 否则用户手写的参数会被下一步的 syncRaw 用旧 token 覆盖掉（看着像被吞了）
+function syncFromRaw() {
+  const box = laEl('launchRaw');
+  if (!box) return;
+  laTokens = parseTokens(box.value);
+}
+
+// 只转义 help：它是唯一来自第三方（comfy\cli_args.py 的 docstring）的字段，
+// 里面哪天出现 < > 就会把整块面板的 DOM 弄坏。中文名/说明是我们自己写的常量，不需要。
+const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g,
+  (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
 function renderArg(f) {
+  // reserved 项也把「为什么不能改」写出来，别让用户以为是坏了
   if (f.reserved) {
     return `<div class="la-row resv"><span class="fl">${f.flag}</span>`
-      + `<span class="bd">由 Farm 接管（路径/端口/数据库），不在界面里改<span class="hint">${f.help || ''}</span></span></div>`;
+      + `<span class="bd"><span class="la-cn">${f.label || f.flag}</span>`
+      + `<span class="la-why">${f.desc || '由 Farm 接管，不在界面里改。'}</span></span></div>`;
   }
   const st = tokenState(f.flag);
-  const title = f.label || f.flag;
-  const help = f.label ? `${f.flag} · ${f.help || ''}` : (f.help || '');
+  const cn = f.label || f.flag;
   let ctrl = '';
   if (f.kind === 'switch') {
-    ctrl = `<label><input type="checkbox" data-flag="${f.flag}" ${st.on ? 'checked' : ''}> ${title}</label>`;
+    ctrl = `<label class="la-cn"><input type="checkbox" data-flag="${f.flag}" ${st.on ? 'checked' : ''}> ${cn}</label>`;
   } else if (f.choices && f.choices.length) {
-    ctrl = `<span>${title} </span><select data-flag="${f.flag}">`
-      + `<option value=""${st.value === '' ? ' selected' : ''}>（用默认）</option>`
+    // 裸写 --fast（不带值）是合法的「开启但用默认策略」。若仍显示「用默认」，
+    // 用户会以为没开 —— 所以这里要把「已开·用默认」和「没开」区分开。
+    const defLabel = st.on && st.value === '' ? '（已开 · 用默认策略）' : '（用默认）';
+    ctrl = `<span class="la-cn">${cn}</span> <select data-flag="${f.flag}">`
+      + `<option value=""${st.value === '' ? ' selected' : ''}>${defLabel}</option>`
       + f.choices.map(c => `<option value="${c}"${st.value === c ? ' selected' : ''}>${c}</option>`).join('')
       + `</select>`;
   } else {
     const t = (f.type === 'int' || f.type === 'float') ? 'number' : 'text';
     const step = f.type === 'float' ? ' step="0.1"' : '';
-    ctrl = `<span>${title} </span><input type="${t}"${step} data-flag="${f.flag}" value="${st.value}" placeholder="${f.default ?? ''}">`;
+    // 占位符写清「默认 N」，否则灰字 0 看着像已经填了
+    const dv = f.default;
+    const ph = (dv === null || dv === undefined || dv === '' || dv === false) ? '' : `默认 ${dv}`;
+    // 裸写该参数（没跟值）也算已开启，但输入框里是空的 —— 不说明白用户会以为没生效
+    const ph2 = (st.on && st.value === '') ? '已开启（未填值）' : ph;
+    ctrl = `<span class="la-cn">${cn}</span> <input type="${t}"${step} data-flag="${f.flag}"`
+      + ` value="${st.value}" placeholder="${ph2}">`;
   }
-  return `<div class="la-row"><span class="fl">${f.flag}</span><span class="bd">${ctrl}`
-    + (help ? `<span class="hint">${help}</span>` : '') + `</span></div>`;
+  // 有中文说明就用中文；没写说明的退回英文原文（明说这是原文，别冒充人话）
+  const why = f.desc ? `<span class="la-why">${f.desc}</span>`
+    : (f.help ? `<span class="la-why en">${escHtml(f.help)}</span>` : '');
+  return `<div class="la-row"><span class="fl">${f.flag}</span><span class="bd">${ctrl}${why}</span></div>`;
 }
+
+// ---- 常改项（第一屏）：互斥组 / 数值 / 开关 ----
+// 组内互斥是硬约束：--lowvram 和 --highvram 同时存在时 ComfyUI 行为不可预期，
+// 所以切档必须先整组清干净再写入，不能像普通开关那样各加各的。
+function clearFlags(list) {
+  (list || []).forEach(flag => {
+    let i;
+    while ((i = laTokens.indexOf(flag)) >= 0) {
+      const hasVal = !isFlagTok(laTokens[i + 1]);
+      laTokens.splice(i, hasVal ? 2 : 1);
+    }
+  });
+}
+
+function quickIndex(item) {
+  if (item.kind === 'choice') {
+    const ex = item.exclusive || [];
+    if (!ex.some(f => laTokens.includes(f))) return 0;          // 一个都没设 = 落在「自动/默认」档
+    for (let i = 1; i < item.options.length; i++) {
+      const a = item.options[i].args;
+      if (a.length && a.every(x => laTokens.includes(x))) return i;
+    }
+    return -1;                                                   // 有互斥项但不属于任何一档（手写的参数）
+  }
+  if (item.kind === 'number') {
+    const st = tokenState(item.args[0]);
+    return st.on ? st.value : '';
+  }
+  return item.args.every(f => laTokens.includes(f));
+}
+
+function renderQuick(item) {
+  const st = quickIndex(item);
+  let ctrl;
+  if (item.kind === 'choice') {
+    ctrl = '<div class="la-seg">' + item.options.map((o, i) =>
+      `<button type="button" class="la-segb${i === st ? ' on' : ''}" data-qk="${item.key}" data-qi="${i}"`
+      + (o.note ? ` title="${o.note}"` : '') + `>${o.name}</button>`).join('') + '</div>';
+  } else if (item.kind === 'number') {
+    ctrl = `<input type="number" step="0.1" min="0" data-qk="${item.key}" value="${st}"`
+      + ` placeholder="${item.placeholder || ''}" style="width:120px">`;
+  } else {
+    ctrl = `<label class="la-sw"><input type="checkbox" data-qk="${item.key}" ${st ? 'checked' : ''}>`
+      + ` ${st ? '已开' : '关着'}</label>`;
+  }
+  const note = (item.kind === 'choice' && st >= 0 && item.options[st] && item.options[st].note)
+    ? `<span class="la-qnote">${item.options[st].note}</span>` : '';
+  return `<div class="la-qrow"><div class="la-qlabel">${item.label}${note}`
+    + `<span class="la-qhint">${item.hint || ''}</span></div>${ctrl}</div>`;
+}
+
+// profile.toml 被手改坏时后端 read_launch 会返回 broken=true，界面显示为空。
+// 这种情况必须说出来 —— 否则用户以为「这环境本来没参数」，一点保存就把原文覆盖了
+const BROKEN_MSG = '这个环境的 profile.toml 解析不了（多半是手改时写坏了），当前显示为空。'
+  + '点保存会先把原文件备份成 profile.toml.broken-<时间> 再写入，原文不会丢。';
 
 function buildLaunchForm() {
   const box = laEl('launchForm');
   const pre = laEl('launchPresets');
   laEl('btnLaunchSave').disabled = !la;
   laEl('btnLaunchReload').disabled = !la;
+  laEl('launchWho').textContent = selected ? `· ${selected} 的专属设置` : '选择环境后加载';
   if (!la) { box.textContent = '—'; pre.style.display = 'none'; return; }
   if (!la.has_cli_args) {
     box.textContent = '这个环境尚未物化，或该版本 ComfyUI 里没有 comfy\\cli_args.py —— 无法列出开关，可直接在下方「原始参数」中手动填写。';
-    laEl('launchRaw').value = (la.current.args || []).join(' ');
+    laEl('launchRaw').value = (la.current.args || []).map(quoteTok).join(' ');
     laEl('launchEnv').value = Object.entries(la.current.env || {}).map(([k, v]) => `${k}=${v}`).join('\n');
     pre.style.display = 'none';
+    if (la.current.broken) laEl('launchMsg').textContent = BROKEN_MSG;
     return;
   }
-  laEl('launchSrc').textContent = `开关来自 ${la.source}\\comfy\\cli_args.py（该 commit 真正认的参数），灰色项由 Farm 接管。`;
+  const editable = la.flags.filter(f => !f.reserved);
+  if (la.current && la.current.broken) laEl('launchMsg').textContent = BROKEN_MSG;
+  laEl('launchSrc').textContent = (la.current && la.current.broken ? '⚠ profile.toml 解析不了，参数显示为空。' : '')
+    + `每个环境各存一份 · 开关来自该版本 cli_args.py，共 ${editable.length} 个；`
+    + `下面只抬出会明显影响能不能跑、跑多快的几项，其余全部收在最后。`;
   const groups = {};
   la.flags.forEach(f => { (groups[f.group] || (groups[f.group] = [])).push(f); });
-  box.innerHTML = la.groups.filter(g => groups[g]).map((g, idx) =>
-    `<details class="la-group" ${idx === 0 ? 'open' : ''}><summary>${g} · ${groups[g].length} 项</summary>`
+  const quickHtml = (la.quick || []).map(renderQuick).join('')
+    || '<div class="empty" style="padding:6px 0">这个版本的开关清单取不到，直接用下面的全部参数。</div>';
+  const allHtml = la.groups.filter(g => groups[g]).map(g =>
+    `<details class="la-group"><summary>${g} · ${groups[g].length} 项</summary>`
     + groups[g].map(renderArg).join('') + '</details>').join('');
+  box.innerHTML = `<div class="la-quick">${quickHtml}</div>`
+    + `<details class="la-all"><summary>全部参数（${editable.length} 项）· 按类别展开</summary>${allHtml}</details>`;
   pre.style.display = '';
   pre.innerHTML = '<span class="summary" style="margin:0 8px 0 0;align-self:center">预设</span>'
     + la.presets.map(p => `<button class="btn la-preset" data-preset="${p.id}">${p.name}</button>`).join('');
@@ -3866,7 +4037,7 @@ function applyPreset(p) {
     if (f.kind === 'value' && nxt !== undefined && !nxt.startsWith('-')) { laTokens.push(nxt); i++; }
   }
   buildLaunchForm();
-  laEl('launchMsg').textContent = `已套用「${p.name}」，记得点保存`;
+  laEl('launchMsg').textContent = `已套用「${p.name}」（覆盖了当前全部参数），记得点保存`;
 }
 
 async function loadLaunch(force) {
@@ -3887,8 +4058,49 @@ async function loadLaunch(force) {
 }
 
 // 表单改了就改 token；原始参数框改了（失焦）就以文本为准重建
+laEl('launchForm').addEventListener('click', ev => {
+  const b = ev.target.closest('.la-segb');
+  if (!b || !la) return;
+  const item = (la.quick || []).find(x => x.key === b.dataset.qk);
+  if (!item) return;
+  const opt = item.options[Number(b.dataset.qi)];
+  if (!opt) return;
+  clearFlags(item.exclusive || []);
+  laTokens.push(...opt.args);
+  buildLaunchForm();
+  laEl('launchMsg').textContent = `「${item.label}」改成「${opt.name}」，记得点保存`;
+});
+
 laEl('launchForm').addEventListener('change', ev => {
   const el = ev.target;
+  const qk = el.dataset.qk;
+  if (qk && la) {
+    const item = (la.quick || []).find(x => x.key === qk);
+    if (item) {
+      if (item.kind === 'number') {
+        const v = el.value.trim();
+        clearFlags(item.args);
+        if (v !== '') {
+          const num = Number(v);
+          if (!Number.isFinite(num) || num < 0) {
+            // 负数填进去 ComfyUI 也不认（预留 -1 GB 没有语义），不留脏参数
+            el.value = '';
+            laEl('launchMsg').textContent = `「${item.label}」要填 0 或正数，刚才那个没记下`;
+          } else {
+            laTokens.push(item.args[0], v);
+          }
+        }
+        syncRaw();                     // 数字框不重建 DOM，否则输一半就失焦
+        return;
+      }
+      if (item.kind === 'switch') {
+        clearFlags(item.args);
+        if (el.checked) laTokens.push(...item.args);
+        buildLaunchForm();
+        return;
+      }
+    }
+  }
   const flag = el.dataset.flag;
   if (!flag || !la) return;
   const f = la.flags.find(x => x.flag === flag);
@@ -3904,12 +4116,19 @@ laEl('launchRaw').addEventListener('change', () => {
 });
 
 function parseTokens(s) {
+  const t = s.trim();
   const out = [];
   let cur = '';
   let q = null;
-  for (const ch of s.trim()) {
-    if (q) { if (ch === q) q = null; else cur += ch; }
-    else if (ch === '"' || ch === "'") q = ch;
+  for (let i = 0; i < t.length; i++) {
+    const ch = t[i];
+    if (q) {
+      // 只有 \" \\ 才算转义；其它位置的反斜杠是路径分隔符，必须原样留下
+      // （写死「反斜杠=转义」会把 "D:\my tools\dist" 啃成 D:my toolsdist）
+      if (ch === '\\' && (t[i + 1] === q || t[i + 1] === '\\')) { cur += t[i + 1]; i++; }
+      else if (ch === q) q = null;
+      else cur += ch;
+    } else if (ch === '"' || ch === "'") q = ch;
     else if (/\s/.test(ch)) { if (cur) { out.push(cur); cur = ''; } }
     else cur += ch;
   }
@@ -3950,11 +4169,36 @@ if (new URLSearchParams(location.search).get('pre') === '1') {
 }
 
 // 深链接：?env=<环境名> 直接选中某个环境（截图/排障时无需手点）
+// 不能硬等固定毫秒 —— 首次拉环境列表的快慢不定，等不到就静默失败，页面停在别的环境上。
+// 也不能在 state 还是 null 时抢先读 state.envs：那会抛 TypeError 把整段初始化打断
+// （实测连默认环境都不会被选中）。所以判空 + 兜异常 + 轮询。
 const wantEnv = new URLSearchParams(location.search).get('env');
 if (wantEnv) {
-  setTimeout(() => {
-    if (state.envs.some(e => e.name === wantEnv)) { selected = wantEnv; render(); }
-  }, 1200);
+  let tries = 0;
+  const pickEnv = () => {
+    try {
+      if (state && Array.isArray(state.envs)
+          && state.envs.some(e => e && e.name === wantEnv)) {
+        selected = wantEnv;
+        selectedByUser = true;
+        render();
+        loadLaunch(true);           // 卡片数据属于「选中环境」，必须强制重读一次
+        return;
+      }
+    } catch (e) {
+      // 环境列表还没到位，继续等，别让一次异常把轮询打死
+    }
+    if (++tries < 40) setTimeout(pickEnv, 250);   // 最多等 10 秒，之后交回默认逻辑
+    else if (tries === 40) {
+      // 名字对不上（打错字、环境已删）时不能一声不响：
+      // 以前这里静默放弃，界面停在列表第一个环境上，看着跟正常打开一模一样，
+      // 排障时会把「测错了环境」当成「功能没生效」
+      console.warn('[Farm] 深链接 ?env= 找不到这个环境：' + wantEnv);
+      const m = document.getElementById('launchMsg');
+      if (m) m.textContent = `URL 里指定的环境「${wantEnv}」不存在，已停在当前环境`;
+    }
+  };
+  setTimeout(pickEnv, 400);         // 先让首轮 load 出手，别在 state=null 时抢跑
 }
 
 // 深链接：?only=cardAssets 只留一张卡片（截图/排障用，无需整页几千像素找一张）。

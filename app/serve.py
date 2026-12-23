@@ -765,7 +765,7 @@ def run_wfnew(cfg: dict, dirs: dict, name: str, source: str, engine: str, doc: d
 
     mark("analyze", "按工作流算缺包", "running")
     try:
-        ana = workflow.analyze(dirs, name, doc)
+        ana = workflow.analyze(dirs, name, doc, with_models=False)
     except SystemExit as exc:
         stop_at("analyze", "按工作流算缺包", str(exc))
         return
@@ -1838,6 +1838,13 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(target=run_overlay, args=(cfg, dirs, name, mode), daemon=True).start()
             self._json({"ok": True, "msg": "已开始计算差异" if mode == "plan" else "已开始安装依赖，约数百 MB，需数分钟"})
         elif u.path == "/api/launchargs":
+            # name 会直接拼进路径，且 write_launch 现在会按需建目录 ——
+            # 不挡住 ..\xxx 这类名字，一个 POST 就能往任意位置落 profile.toml。
+            # 比「不含分隔符」更严：解析后父目录必须正好是 profiles（. 和 .. 也一并挡掉）
+            prof = (dirs["profiles"] / name).resolve() if name else None
+            if not prof or prof.parent != dirs["profiles"].resolve() or not prof.is_dir():
+                self._json({"ok": False, "msg": f"环境不存在：{name}"}, 400)
+                return
             length = int(self.headers.get("Content-Length") or 0)
             try:
                 body = json.loads((self.rfile.read(length) or b"{}").decode("utf-8"))
@@ -1846,7 +1853,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             args = [str(x) for x in (body.get("args") or []) if str(x).strip()]
             env = {str(k): str(v) for k, v in (body.get("env") or {}).items()}
-            bad = [a for a in args if a in launchargs.RESERVED]
+            # 等号写法（--port=8188）argparse 认，光比完整 token 会漏掉
+            bad = [a for a in args if a.split("=")[0] in launchargs.RESERVED]
             if bad:
                 self._json({"ok": False, "msg": f"以下参数由 Farm 接管，不可修改：{' '.join(bad)}"}, 400)
                 return
@@ -1977,14 +1985,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "msg": err}, 400)
                 return
             try:
-                ana = workflow.analyze(dirs, name, doc)
+                ana = workflow.analyze(dirs, name, doc, with_models=False)
             except SystemExit as exc:
                 self._json({"ok": False, "msg": str(exc)}, 400)
                 return
             keys = list((ana.get("missing_by_package") or {}).keys())
             unknown = ana.get("missing_unknown") or []
             if not keys and not unknown:
-                self._json({"ok": True, "env": name, "rows": [], "reuse": 0, "stale": 0,
+                self._json({"ok": True, "env": name, "rows": [], "keep": 0, "reuse": 0,
+                            "swap": 0, "relink": 0, "stale": 0,
                             "clone": 0, "skip": 0, "guess": 0, "unknown_nodes": [],
                             "msg": "无缺失项", })
                 return
@@ -2022,7 +2031,7 @@ class Handler(BaseHTTPRequestHandler):
                 if err:
                     self._json({"ok": False, "msg": err}, 400)
                     return
-                ana = workflow.analyze(dirs, name, doc)
+                ana = workflow.analyze(dirs, name, doc, with_models=False)
                 keys = list((ana.get("missing_by_package") or {}).keys())
                 # 从工作流直接装时，缺失节点名也得一起带下去：否则判断不了「池内这一版够不够」
                 need = need or {k: list(v) for k, v in (ana.get("missing_by_package") or {}).items()}
@@ -2054,7 +2063,7 @@ class Handler(BaseHTTPRequestHandler):
                 if err:
                     self._json({"ok": False, "msg": err}, 400)
                     return
-                ana = workflow.analyze(dirs, name, doc)
+                ana = workflow.analyze(dirs, name, doc, with_models=False)
                 keys = list((ana.get("missing_by_package") or {}).keys())
                 need = need or {k: list(v) for k, v in (ana.get("missing_by_package") or {}).items()}
             try:

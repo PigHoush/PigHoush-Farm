@@ -11,8 +11,13 @@ from __future__ import annotations
 
 import ast
 import json
+import shutil
 import tomllib
+from datetime import datetime
 from pathlib import Path
+
+# 中文名与「勾上会怎样」的说明放在 flagdocs，改文案不碰解析逻辑
+from .flagdocs import DESC_OF, NAME_OF
 
 # Farm 自己写的启动参数（路径、端口、数据库）不允许用户盖掉，否则环境会跑错地方。
 RESERVED = {
@@ -106,6 +111,113 @@ LABEL_OF = {
     "--log-stdout": "日志同时打到控制台",
     "--dont-print-server": "不打印服务器信息",
 }
+
+# 常改项：真会按「这台机器 + 这份工作流」变的那几个。其余一百多项全部收进「全部参数」折叠。
+#
+# 为什么要有这层：ComfyUI 一个版本能解析出 110+ 个开关，摊给人看等于没给。绘世启动器是手写
+# 十来项固定清单（版本一换就过期），TE 启动器只露两个开关（其余靠手打）。Farm 保留源码解析，
+# 但只把下面这几组抬到第一屏 —— 它们共同点是「选错了会明显跑不动或明显变慢」。
+#
+# kind: choice（互斥组，只能选一个）/ number（数值）/ switch（开关）
+# exclusive: 该组互斥的全部 flag，切档前先整组清掉，避免 --lowvram 与 --highvram 同时存在。
+QUICK = [
+    {
+        "key": "vram",
+        "label": "性能模式",
+        "hint": "决定模型放哪儿。显存够就别动；跑大视频、爆显存时再往下降。",
+        "kind": "choice",
+        "options": [
+            {"name": "自动（推荐）", "args": [], "note": "ComfyUI 按剩余显存自己调度"},
+            {"name": "保显存", "args": ["--lowvram"], "note": "分批加载，能跑但明显慢"},
+            {"name": "极低显存", "args": ["--novram"], "note": "几乎全靠内存，仅用于排障"},
+            {"name": "高显存常驻", "args": ["--highvram"], "note": "模型不卸载，换工作流更快"},
+        ],
+        "exclusive": ["--normalvram", "--lowvram", "--highvram", "--novram"],
+    },
+    {
+        "key": "attn",
+        "label": "注意力加速",
+        "hint": "40 系以上优先 SageAttention；装不上就回原生，最稳。",
+        "kind": "choice",
+        "options": [
+            {"name": "自动", "args": [], "note": ""},
+            {"name": "SageAttention", "args": ["--use-sage-attention"], "note": "最快，需装好 sage"},
+            {"name": "FlashAttention", "args": ["--use-flash-attention"], "note": "需装好 flash-attn"},
+            {"name": "PyTorch 原生", "args": ["--use-pytorch-cross-attention"], "note": "不依赖额外包"},
+        ],
+        "exclusive": [
+            "--use-sage-attention",
+            "--use-flash-attention",
+            "--use-pytorch-cross-attention",
+            "--use-split-cross-attention",
+            "--use-quad-cross-attention",
+            "--use-ck-attention",
+        ],
+    },
+    {
+        "key": "unet",
+        "label": "UNet 精度",
+        "hint": "显存吃紧时降精度；画质敏感就别降。",
+        "kind": "choice",
+        "options": [
+            {"name": "自动", "args": [], "note": ""},
+            {"name": "fp8（省显存）", "args": ["--fp8_e4m3fn-unet"], "note": "画质略降，显存明显省"},
+            {"name": "fp16", "args": ["--fp16-unet"], "note": ""},
+            {"name": "bf16", "args": ["--bf16-unet"], "note": ""},
+        ],
+        "exclusive": ["--fp8_e4m3fn-unet", "--fp8_e5m2-unet", "--fp16-unet", "--bf16-unet", "--fp32-unet"],
+    },
+    {
+        "key": "vae",
+        "label": "VAE 精度",
+        "hint": "暗部发灰、颜色爆掉时，换 fp32 试一次。",
+        "kind": "choice",
+        "options": [
+            {"name": "自动", "args": [], "note": ""},
+            {"name": "fp32（最稳）", "args": ["--fp32-vae"], "note": "慢一点，颜色最准"},
+            {"name": "fp16", "args": ["--fp16-vae"], "note": ""},
+            {"name": "bf16", "args": ["--bf16-vae"], "note": ""},
+        ],
+        "exclusive": ["--fp32-vae", "--fp16-vae", "--bf16-vae"],
+    },
+    {
+        "key": "preview",
+        "label": "采样预览",
+        "hint": "出图过程中那张糊图。关掉能省显存和时间。",
+        "kind": "choice",
+        "options": [
+            {"name": "默认", "args": [], "note": ""},
+            {"name": "关掉", "args": ["--preview-method", "none"], "note": "最省"},
+            {"name": "latent2rgb", "args": ["--preview-method", "latent2rgb"], "note": "快，不需额外模型"},
+            {"name": "taesd", "args": ["--preview-method", "taesd"], "note": "更准，需装模型"},
+        ],
+        "exclusive": ["--preview-method"],
+    },
+    {
+        "key": "reserve",
+        "label": "预留显存（GB）",
+        "hint": "留给系统的显存。跑视频建议 1.5 ~ 2，留空表示不设。",
+        "kind": "number",
+        "args": ["--reserve-vram"],
+        "placeholder": "例如 1.5",
+    },
+    {
+        "key": "fast",
+        "label": "fp8 快速模式",
+        "hint": "打开 fp8 快速矩阵运算，画质会有可见下降（逐帧抠细节别开）。"
+                "勾上等于给裸 --fast，由 ComfyUI 自己挑策略；要指定策略到「全部参数」里选。",
+        "kind": "switch",
+        "args": ["--fast"],
+    },
+    {
+        "key": "log",
+        "label": "详细日志",
+        "hint": "起不来、节点报错时打开，能看到具体堆栈。代价是日志刷得很快，"
+                "平时开着会淹掉有用信息。",
+        "kind": "switch",
+        "args": ["--verbose", "--log-stdout"],
+    },
+]
 
 # 预设档：只做「明确、可撤销、不猜硬件」的三档。值随版本存在与否自动裁剪。
 PRESETS = [
@@ -214,7 +326,8 @@ def parse_flags(comfy_dir: Path) -> list[dict]:
                 "choices": choices,
                 "help": str(_lit(kw.get("help"), "") or ""),
                 "group": group,
-                "label": LABEL_OF.get(flag, ""),
+                "label": LABEL_OF.get(flag) or NAME_OF.get(flag, ""),
+                "desc": DESC_OF.get(flag, ""),
                 "reserved": flag in RESERVED,
             }
         )
@@ -233,16 +346,31 @@ def read_launch(toml_path: Path) -> dict:
     try:
         data = tomllib.loads(toml_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {"args": [], "env": {}}
+        # 解析不了就说解析不了，别让界面以为「这个环境没参数」——
+        # 上层据此提示，避免用户看着空白直接把坏文件覆盖掉
+        return {"args": [], "env": {}, "broken": True}
     sec = data.get("launch") or {}
     args = [str(x) for x in (sec.get("args") or [])]
     env = {str(k): str(v) for k, v in (sec.get("env") or {}).items()}
-    return {"args": args, "env": env}
+    return {"args": args, "env": env, "broken": False}
 
 
 def write_launch(toml_path: Path, args: list[str], env: dict[str, str]) -> None:
     """只重写 [launch] 这一段，其余段落与注释一字不动。"""
+    if not toml_path.exists():
+        # 环境刚建或文件被手动删过：造一个空文件让后面正常落盘，别让保存直接 500
+        toml_path.parent.mkdir(parents=True, exist_ok=True)
+        toml_path.write_text("", encoding="utf-8")
     text = toml_path.read_text(encoding="utf-8")
+    try:
+        tomllib.loads(text)
+    except ValueError:
+        # 原文已经坏了（多半是手改错的）。下面会把 [launch] 整段换掉，
+        # 那就等于永久销毁原文 —— 先留一份副本，用户还有得救
+        try:
+            shutil.copy2(toml_path, toml_path.with_name(f"{toml_path.name}.broken-{datetime.now():%Y%m%d-%H%M%S}"))
+        except OSError:
+            pass
     block = ["[launch]"]
     block.append(
         "args = [" + ", ".join(json.dumps(a, ensure_ascii=False) for a in args) + "]" if args else "args = []"
@@ -275,6 +403,21 @@ def describe(dirs: dict, name: str) -> dict:
     toml_path = pdir / "profile.toml"
     src = source_dir(dirs, name)
     flags = parse_flags(src) if src else []
+    known = {f["flag"] for f in flags if not f["reserved"]}
+    # 常改项里，该版本不认的档直接剔掉 —— 界面上不出现「点了没反应」的按钮
+    quick = []
+    for item in QUICK:
+        if item["kind"] == "choice":
+            opts = [
+                o
+                for o in item["options"]
+                if not o["args"] or all(a.startswith("-") is False or a in known for a in o["args"])
+            ]
+            if len(opts) < 2:
+                continue
+            quick.append({**item, "options": opts})
+        elif all(a in known for a in item["args"]):
+            quick.append(item)
     return {
         "ok": True,
         "name": name,
@@ -283,6 +426,7 @@ def describe(dirs: dict, name: str) -> dict:
         "flags": flags,
         "groups": GROUP_ORDER,
         "presets": PRESETS,
+        "quick": quick,
         "reserved": sorted(RESERVED),
-        "current": read_launch(toml_path) if toml_path.exists() else {"args": [], "env": {}},
+        "current": read_launch(toml_path) if toml_path.exists() else {"args": [], "env": {}, "broken": False},
     }
