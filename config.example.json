@@ -9,13 +9,14 @@
     "scan_roots 是「新建环境」向导默认扫描的根目录（只读），可写多个；留空则向导里现填。",
     "assets.library 留空 = 用 <DATA>/assets 当中央模型库；想放别的盘就写绝对路径。",
     "runtime.python 留空 = 启动脚本自动探 engines\\*\\python\\python.exe（单目录便携形态的常态）。",
-    "net.proxy 留空 = 不走代理；只影响本工具自己的请求与 git clone，不改系统设置。"
+    "net.proxy 留空 = 不走代理；只影响本工具自己的请求与 git clone，不改系统设置。",
+    "assets.extra_roots = 额外的模型库目录（只读挂载，Farm 不复制、不移动）：在界面「资产库」页扫描本机模型目录后勾选即可写入，也可手工填绝对路径。留空则只挂中央库。"
   ],
   "app": {
     "name": "PigHoush Farm",
     "name_zh": "农场",
     "subtitle": "ComfyUI 多环境农场",
-    "version": "1.1.5",
+    "version": "1.1.6",
     "port": 8819,
     "host": "127.0.0.1",
     "open_browser": true

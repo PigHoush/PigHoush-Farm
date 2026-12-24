@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ops import basedeps, catalog, comfyver, comfylog, discover, dlq, engine, enginemgr, engineswap, envmgr, libintake, librunner, packpin, packrunner, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, repo as repo_mod, scan, smoke, uvboot, watchdog, wfpacks, workflow  # noqa: E402
+from ops import basedeps, catalog, comfyver, comfylog, discover, dlq, engine, enginemgr, engineswap, envmgr, libintake, librunner, libscan, packpin, packrunner, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, repo as repo_mod, scan, smoke, uvboot, watchdog, wfpacks, workflow  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
@@ -500,6 +500,92 @@ def _read_job(dirs: dict, name: str) -> dict:
         return json.loads(p.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
         return {"status": "idle"}
+
+
+# ── 本机模型库扫描（只读） ───────────────────────────────────────────────
+# 扫描要遍历整机目录树，几秒到几十秒不等。放进 HTTP 请求里会让界面像卡死（浏览器
+# 那边还容易超时），所以走后台线程 + 一份状态文件：POST 只负责起步，GET 读状态。
+# 状态文件放 cache：它不是账本，删了最多丢一次扫描结果，重新扫一次就好。
+_LIBSCAN = {"running": False, "thread": None}
+
+
+def _libscan_path(dirs: dict) -> Path:
+    d = dirs["cache"]
+    d.mkdir(parents=True, exist_ok=True)
+    return d / "libscan.json"
+
+
+def _read_libscan(dirs: dict) -> dict:
+    p = _libscan_path(dirs)
+    if not p.exists():
+        return {"status": "idle"}
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return {"status": "idle"}
+
+
+def run_libscan(cfg: dict, dirs: dict, roots: list[str] | None = None,
+                depth: int | None = None) -> None:
+    """后台跑一次扫描并把结果落盘。**只读**，不动任何模型文件。"""
+    out = _libscan_path(dirs)
+    kw = {"roots": roots or None}
+    if depth:
+        kw["depth"] = max(1, min(int(depth), 8))
+    try:
+        out.write_text(json.dumps({"status": "running", "started": time.strftime("%Y-%m-%d %H:%M:%S")},
+                                  ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+    try:
+        res = libscan.scan(**kw)
+        doc = {"status": "done", **res}
+    except Exception as exc:  # noqa: BLE001 — 盘掉线/权限都可能炸，不能把线程带崩
+        doc = {"status": "error", "msg": f"{type(exc).__name__} {exc}",
+               "at": time.strftime("%Y-%m-%d %H:%M:%S")}
+    try:
+        out.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+    finally:
+        _LIBSCAN["running"] = False
+
+
+def save_extra_roots(cfg: dict, roots: list[str]) -> list[str]:
+    """把勾选的外部库根写回 config.json（**只写配置，不动模型**）。
+
+    写回的是用户勾选的原样路径：不强制转绝对、不解析符号链接——配置跟着盘符走，
+    盘符变了失效就静默跳过（`paths.lib_roots` 里已经按「目录不存在就不挂」处理）。
+    重复勾选同一目录会被去重（忽略大小写与末尾分隔符）。
+    """
+    cfg_path = Path(cfg["_root"]) / "config.json"
+    doc = {}
+    try:
+        doc = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"读不了 config.json：{exc}") from exc
+    assets = doc.get("assets")
+    if not isinstance(assets, dict):
+        assets = {}
+        doc["assets"] = assets
+    seen: set[str] = set()
+    clean: list[str] = []
+    for raw in roots:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        key = text.replace("/", "\\").rstrip("\\").lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        clean.append(text)
+    assets["extra_roots"] = clean
+    cfg_path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    # 内存里的 cfg 同步一份：之后同一进程内再点「重挂库」要能立刻看到新根
+    live = cfg.setdefault("assets", {})
+    if isinstance(live, dict):
+        live["extra_roots"] = clean
+    return clean
 
 
 # 启动单独一本账：启动是「一次性动作 + 结果」，不是装包那种带 rows 的批次任务。
@@ -1404,6 +1490,27 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 pass
             self._json({"ok": True, **doc})
+        elif u.path == "/api/assets/roots":
+            # 当前生效的模型库根（主库 + 外部库）与最近一次扫描结果。
+            # 这里只列目录名、不算体积：资产页真正的体积账在 /api/assets。
+            roots, fell = paths.lib_roots(cfg)
+            items = []
+            for r in roots:
+                p: Path = r["path"]
+                try:
+                    cats = sorted(x.name for x in p.iterdir() if x.is_dir()) if p.is_dir() else []
+                except OSError:
+                    cats = []
+                items.append({
+                    "path": str(p),
+                    "label": r["label"],
+                    "writable": bool(r["writable"]),
+                    "extra": bool(r["extra"]),
+                    "exists": p.is_dir(),
+                    "categories": cats,
+                })
+            self._json({"ok": True, "roots": items, "main_fallback": fell,
+                        "scan": _read_libscan(dirs), "scanning": bool(_LIBSCAN["running"])})
         elif u.path == "/api/libdedupe":
             self._json({"ok": True, **libdedupe.plan(dirs), "journals": libdedupe.journals(dirs)})
         elif u.path == "/api/engine/presets":
@@ -1541,6 +1648,7 @@ class Handler(BaseHTTPRequestHandler):
                         "/api/downloads/ctl", "/api/repo/enqueue", "/api/relib",
                         "/api/lib/intake", "/api/lib/queue", "/api/lib/queue/ctl",
                         "/api/wfpeek",
+                        "/api/assets/scan", "/api/assets/roots",
                         "/api/uvboot")  # 不属于某个环境的全局动作（入库规划/入库是跨环境的；wfpeek 是还没建环境时先看工作流；拉 ComfyUI 源码与补 uv 是给还没有环境的机器用的）
         if not name and u.path not in GLOBAL_PATHS and u.path not in ENGINE_PATHS:  # gc/引擎池/队列控制是全局的
             self._json({"ok": False, "msg": "缺少 name"}, 400)
@@ -1652,6 +1760,51 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._json({"ok": True, "done": cleaned,
                         "msg": "已清理 " + ("、".join(cleaned) if cleaned else "无残留目录")})
+            return
+
+        if u.path == "/api/assets/scan":
+            # 起步一次全机扫描（只读）。结果落 cache/libscan.json，前端轮询 GET。
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads((self.rfile.read(length) or b"{}").decode("utf-8"))
+            except ValueError:
+                body = {}
+            if _LIBSCAN["running"]:
+                self._json({"ok": False, "msg": "上一次扫描还没结束，稍等它跑完再看"}, 409)
+                return
+            roots = body.get("roots")
+            if roots is not None and not isinstance(roots, list):
+                self._json({"ok": False, "msg": "roots 必须是路径数组（不传=扫全部盘符）"}, 400)
+                return
+            _LIBSCAN["running"] = True
+            _LIBSCAN["thread"] = threading.Thread(
+                target=run_libscan, args=(cfg, dirs, roots, body.get("depth")), daemon=True
+            )
+            _LIBSCAN["thread"].start()
+            self._json({"ok": True, "status": "running",
+                        "note": "扫描在后台跑，几秒到一分钟；期间可以继续别的操作。"})
+            return
+
+        if u.path == "/api/assets/roots":
+            # 保存勾选的外部库根。只写 config.json，不挂载、不改模型——
+            # 要让 ComfyUI 真看见，还得在环境页点「重挂库」（会重写 extra_model_paths.yaml）。
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads((self.rfile.read(length) or b"{}").decode("utf-8"))
+            except ValueError:
+                self._json({"ok": False, "msg": "请求体不是合法 JSON"}, 400)
+                return
+            roots = body.get("roots")
+            if not isinstance(roots, list):
+                self._json({"ok": False, "msg": "roots 必须是路径数组"}, 400)
+                return
+            try:
+                clean = save_extra_roots(cfg, roots)
+            except ValueError as exc:
+                self._json({"ok": False, "msg": str(exc)}, 400)
+                return
+            self._json({"ok": True, "extra_roots": clean,
+                        "note": "已写入配置。到环境页点「重挂库」后重启 ComfyUI 才会挂上这些库。"})
             return
 
         if u.path == "/api/lib/intake":

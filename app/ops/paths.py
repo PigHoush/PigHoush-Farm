@@ -127,6 +127,61 @@ def lib_root(cfg: dict) -> tuple[Path, bool]:
     return data_dirs(cfg)["assets"], bool(raw)
 
 
+def lib_roots(cfg: dict) -> tuple[list[dict], bool]:
+    """所有模型库根：主库在前，外部库在后。**只读引用，原地不动。**
+
+    为什么需要多个：模型通常散在多个位置（各整合包自带一份、旧机器留下的目录、
+    放在别的盘的公共库）。把它们整份拷进 Farm 既费空间又容易版本错乱，所以 Farm
+    只把路径挂给 ComfyUI 读，不复制、不移动、不删除源文件。
+
+    返回 `(列表, 主库是否回落)`，每项：
+    - `path` / `label`：展开后的绝对路径与界面显示名（跨盘重名时自动加盘符）
+    - `writable`：只有主库为 True。外部库一律只读挂载，下载器永不往那里写。
+    - `extra`：是否来自 `assets.extra_roots`
+
+    外部库失效（盘符变了、目录被删）时**静默跳过不报错**，只从列表里消失；
+    是否回落由调用方决定怎么提示——启动路径判定不该因为一块外接盘不在就失败。
+    """
+    main, fell = lib_root(cfg)
+    out: list[dict] = [{"path": main, "label": "中央库", "writable": True, "extra": False}]
+    seen = {_norm_key(main)}
+    raw = (cfg.get("assets") or {}).get("extra_roots") or []
+    if isinstance(raw, str):
+        raw = [raw]
+    for item in raw:
+        text = str(item or "").strip()
+        if not text:
+            continue
+        p = Path(expand(text, cfg))
+        if not p.is_dir():
+            continue
+        key = _norm_key(p)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"path": p, "label": _lib_label(p), "writable": False, "extra": True})
+    return out, fell
+
+
+def _norm_key(p: Path) -> str:
+    """同目录判等：忽略大小写与末尾分隔符（Windows 上 `E:\\A` 与 `e:/a/` 是同一个）。"""
+    try:
+        return str(p.resolve()).rstrip("\\/").lower()
+    except OSError:
+        return str(p).rstrip("\\/").lower()
+
+
+def _lib_label(p: Path) -> str:
+    """界面上认得出的库名：`E:\\ComfyUI-MiniMaxH3Director\\ComfyUI\\models` → `E: 导演台/models`。
+
+    只用末两级，太长的路径在列表里会被截断成看不出区别的一片。
+    """
+    parts = [x for x in p.parts if x not in ("\\", "/")]
+    drive = p.drive.rstrip(":") or ""
+    tail = "/".join(parts[-2:]) if len(parts) >= 2 else (parts[-1] if parts else str(p))
+    return f"{drive}: {tail}" if drive else tail
+
+
 def log(cfg: dict, message: str) -> None:
     """管理器自身日志：只写 <DATA>/logs/farm.log，不动 profile 日志。"""
     from datetime import datetime

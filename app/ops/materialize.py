@@ -237,7 +237,11 @@ def write_extra_model_paths(dirs: dict, profile_dir: Path, scan: dict, cfg: dict
     else:
         lines.append(f"# 来源没有 models 目录（{models_root.as_posix() if models_root else '未登记'}），只挂资产库")
 
-    lib = paths.lib_root(cfg)[0] if cfg else Path(dirs["assets"])
+    if cfg:
+        roots, _fell = paths.lib_roots(cfg)
+    else:
+        roots = [{"path": Path(dirs["assets"]), "label": "中央库", "writable": True, "extra": False}]
+    lib = roots[0]["path"]
     # 库这边挂**全集**，不是「现在有哪些目录」。原因：下载器落盘时会新建分类目录
     # （`assets\checkpoints\` 这类），而 ComfyUI 只在启动时读一次 yaml。若只挂现存的，
     # 下完 checkpoints 仍然看不见，得再点一次「重挂库」——那就不算下载器真接上了。
@@ -264,6 +268,24 @@ def write_extra_model_paths(dirs: dict, profile_dir: Path, scan: dict, cfg: dict
     ]
     for cat in lib_keys:
         lines.append(f"    {cat}: {cat}")
+
+    # 外部模型库：只读挂载，原地不动。
+    # 为什么不复制进中央库：模型常在多个位置各有一份（各整合包自带、旧目录残留、
+    # 公共库放在别的盘），整份拷进来既费空间又会造成版本分叉。Farm 只把路径交给
+    # ComfyUI 读，源文件一个字节都不动，撤掉勾选也只是从 yaml 里消失。
+    # 类别只写「实际存在且 ComfyUI 认识」的，避免多余 key 在启动日志里刷告警。
+    lines += ["", "# 外部模型库（只读挂载：Farm 不复制、不改动其中任何文件）"]
+    if len(roots) == 1:
+        lines.append("# 暂无外部库。在「资产库」页扫描本机模型目录、勾选后重新挂库即可出现在这里。")
+    for idx, root in enumerate(roots[1:], start=1):
+        ext = Path(root["path"])
+        cats = sorted(x.name for x in ext.iterdir() if x.is_dir()) if ext.is_dir() else []
+        cats = [c for c in cats if c in LIB_CATS]
+        lines.append(f"# 外部库 {idx}：{root.get('label') or ext.name}")
+        lines.append(f"farm_ext{idx}:")
+        lines.append(f'    base_path: "{ext.as_posix()}"')
+        for cat in cats:
+            lines.append(f"    {cat}: {cat}")
 
     path = profile_dir / "base" / "extra_model_paths.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -569,6 +569,7 @@
         <button class="btn xs" id="btnRelib" style="margin-left:6px" title="把库根和分类重写进每个环境的 extra_model_paths.yaml。只改 yaml，不复制不移动任何模型；已在 yaml 里的分类，新文件重启 ComfyUI 就能看见，不必重挂">重挂库到环境</button>
         <button class="btn xs" id="btnIntake" style="margin-left:6px" title="只读算账：把各来源包 models 里的模型收进库，要复制多少、能硬链接多少、库里已有多少。会读文件首尾算指纹，几秒；不复制不移动任何文件">入库规划（只读）</button></h2>
       <div class="summary" id="assetSum" style="margin:0 0 8px">单击「重新扫描」进行清点（只读，耗时约 1 秒）</div>
+      <div id="libRootsBox" style="margin:0 0 10px"></div>
       <div class="summary" id="relibOut" style="margin:0 0 8px;display:none"></div>
       <div id="intakeOut" style="display:none;margin:0 0 10px"></div>
       <div id="libqOut" style="margin:0 0 10px"></div>
@@ -965,9 +966,117 @@ function fmtBytes(n) {
   return (n / 1048576).toFixed(0) + ' MB';
 }
 
+// ---- 本机模型库根：扫描整机 → 勾选 → 只读挂载（不复制、不移动、不删除） ----
+// 设计要点：扫描在后台跑（几十秒），这里轮询状态，不阻塞界面；保存只写 config.json，
+// 真正挂进 ComfyUI 还得走「重挂库到环境」——那一步才重写 extra_model_paths.yaml。
+let libScanTimer = null;
+
+function libNorm(p) {
+  return String(p || '').replace(/[\\/]+$/, '').toLowerCase();
+}
+
+async function loadLibRoots() {
+  const box = document.getElementById('libRootsBox');
+  if (!box) return;
+  let d;
+  try {
+    d = await (await fetch('/api/assets/roots', { cache: 'no-store' })).json();
+  } catch (e) {
+    box.innerHTML = `<div class="summary">模型库根读取失败：${esc(String(e))}</div>`;
+    return;
+  }
+  if (!d.ok) { box.innerHTML = `<div class="summary">${esc(d.msg || '读取失败')}</div>`; return; }
+  const cur = d.roots || [];
+  const scan = d.scan || {};
+  const scanning = !!d.scanning || scan.status === 'running';
+
+  const rootRows = cur.map(r => `<div class="pf-row">
+      <span class="mk">${r.writable ? '主' : '读'}</span>
+      <span class="dt" title="${esc(r.path)}">
+        <b>${esc(r.label)}</b>
+        <span class="mono" style="font-size:11px;color:var(--dy-text-dim);word-break:break-all">${esc(r.path)}</span>
+        <span class="bdg">${(r.categories || []).length} 个分类</span>
+        ${r.extra ? '<span class="bdg">外部·只读</span>' : ''}
+        ${r.exists ? '' : '<span class="bdg" style="color:#e0b25a">目录不存在</span>'}
+      </span>
+    </div>`).join('') || '<div class="summary">还没有任何模型库根</div>';
+
+  let scanBlock = '';
+  if (scanning) {
+    scanBlock = '<div class="summary">正在扫描本机目录…（只读，几秒到一分钟，期间可以继续别的操作）</div>';
+  } else if (scan.status === 'done') {
+    const have = new Set(cur.filter(r => r.extra).map(r => libNorm(r.path)));
+    const hits = scan.hits || [];
+    scanBlock = `<div class="summary" style="margin:6px 0 4px">扫描完成：${hits.length} 个候选（访问 ${scan.visited_dirs} 个目录，${scan.elapsed_sec}s${scan.partial ? '，未扫完' : ''}）</div>`
+      + (hits.length
+        ? `<table class="pt"><thead><tr><th style="width:34px"></th><th>模型目录</th><th>体积</th><th>分类</th></tr></thead><tbody>`
+          + hits.map(h => `<tr>
+              <td><input type="checkbox" class="libpick" value="${esc(h.path)}" ${have.has(libNorm(h.path)) ? 'checked' : ''}></td>
+              <td class="mono" style="word-break:break-all">${esc(h.path)}</td>
+              <td class="mono">${h.gb} GB</td>
+              <td class="mono" style="font-size:11px;color:var(--dy-text-dim)">${(h.categories || []).length}</td>
+            </tr>`).join('')
+          + '</tbody></table>'
+          + `<div style="margin:6px 0 0"><button class="btn xs primary" id="btnLibSave">保存勾选</button>
+               <span class="summary" style="margin-left:8px">勾上 = 只读挂载，不复制、不移动任何模型文件</span></div>`
+        : '<div class="summary">没扫到像模型库的目录。可以把范围改成某个盘再扫，或直接编辑 config.json 的 assets.extra_roots。</div>');
+  } else if (scan.status === 'error') {
+    scanBlock = `<div class="summary">扫描失败：${esc(scan.msg || '未知错误')}</div>`;
+  }
+
+  box.innerHTML = `
+    <div class="summary" style="margin:0 0 4px;font-weight:600">模型库根（只读引用，原地不动）
+      <button class="btn xs" id="btnLibScan" style="margin-left:8px" ${scanning ? 'disabled' : ''}>扫描本机模型目录</button>
+      <button class="btn xs" id="btnLibRefresh" style="margin-left:6px">刷新</button>
+    </div>
+    ${rootRows}
+    ${scanBlock}`;
+
+  const br = document.getElementById('btnLibRefresh');
+  if (br) br.onclick = () => loadLibRoots();
+  const bs = document.getElementById('btnLibScan');
+  if (bs) bs.onclick = startLibScan;
+  const sv = document.getElementById('btnLibSave');
+  if (sv) sv.onclick = saveLibRoots;
+
+  if (scanning && !libScanTimer) libScanTimer = setInterval(loadLibRoots, 2500);
+  if (!scanning && libScanTimer) { clearInterval(libScanTimer); libScanTimer = null; }
+}
+
+async function startLibScan() {
+  const bs = document.getElementById('btnLibScan');
+  if (bs) { bs.disabled = true; bs.textContent = '扫描中…'; }
+  try {
+    const d = await (await fetch('/api/assets/scan', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    })).json();
+    if (!d.ok) alert(d.msg || '扫描没起来');
+  } catch (e) {
+    alert('扫描请求失败：' + e);
+  }
+  loadLibRoots();
+}
+
+async function saveLibRoots() {
+  const picks = [...document.querySelectorAll('.libpick:checked')].map(x => x.value);
+  try {
+    const d = await (await fetch('/api/assets/roots', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roots: picks }),
+    })).json();
+    if (!d.ok) { alert(d.msg || '保存失败'); return; }
+    alert(d.note || '已保存');
+    assetsLoaded = false;   // 库根变了，资产账下次重算
+    loadLibRoots();
+  } catch (e) {
+    alert('保存失败：' + e);
+  }
+}
+
 async function loadAssets(force) {
   if (assetsLoaded && !force) return;
   assetsLoaded = true;
+  loadLibRoots();
   const list = document.getElementById('assetList');
   const dups = document.getElementById('assetDups');
   const sum = document.getElementById('assetSum');

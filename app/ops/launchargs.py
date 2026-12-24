@@ -43,6 +43,7 @@ GROUP_OF = {
     "--gpu-only": "显存与性能",
     "--reserve-vram": "显存与性能",
     "--disable-smart-memory": "显存与性能",
+    "--disable-dynamic-vram": "显存与性能",
     "--disable-pinned-memory": "显存与性能",
     "--disable-mmap": "显存与性能",
     "--cache-none": "显存与性能",
@@ -86,6 +87,7 @@ LABEL_OF = {
     "--gpu-only": "全部放显存",
     "--reserve-vram": "预留显存（GB）",
     "--disable-smart-memory": "关智能内存（用完就卸载）",
+    "--disable-dynamic-vram": "关动态显存（全量加载，占满显存）",
     "--disable-pinned-memory": "关锁页内存",
     "--disable-mmap": "关 mmap 加载",
     "--cache-none": "不缓存（省显存）",
@@ -217,13 +219,48 @@ QUICK = [
         "kind": "switch",
         "args": ["--verbose", "--log-stdout"],
     },
+    {
+        "key": "dynvram",
+        "label": "关动态显存（全量加载）",
+        "hint": "打开后按估算一次性把模型全读进显存：显存占满，但跑起来不再反复读盘。"
+                "二三十 GB 的模型连跑多段时开它更稳；还要同时开别的程序就别开。",
+        "kind": "switch",
+        "args": ["--disable-dynamic-vram"],
+    },
+    {
+        "key": "smartmem",
+        "label": "关智能内存（用完即卸）",
+        "hint": "模型一用完立刻卸回内存，不占着显存。与「关动态显存」同开 = 每段跑完"
+                "彻底清空，最不容易出现第二段读不回权重的问题；代价是每段都要重新加载。",
+        "kind": "switch",
+        "args": ["--disable-smart-memory"],
+    },
+    {
+        "key": "cudamalloc",
+        "label": "cudaMallocAsync 分配器",
+        "hint": "改用 CUDA 异步分配器，长跑时显存碎片更少。torch 2.0 以上本来就默认开，"
+                "这里显式勾上是为了和导演台那类启动配置对齐、让界面能看出来。",
+        "kind": "switch",
+        "args": ["--cuda-malloc"],
+    },
 ]
 
-# 预设档：只做「明确、可撤销、不猜硬件」的三档。值随版本存在与否自动裁剪。
+# 预设档：
+# - `default` 全关，`vram` / `fast` / `debug` 是原有三档；
+# - `longrun` 对齐「导演台」那套长片启动配置：关动态显存 + 关智能内存 + SageAttention
+#   + cudaMallocAsync。它的价值不在单次更快，而在**连跑多段时不出现「第二段读不回权重」**
+#   与显存不归还——这是长片一次跑十几分钟时最要命的两件事。
+# 每档的 args 会在 describe() 里按「这个 ComfyUI 版本到底认哪些开关」裁剪，
+# 版本不认的会被剔掉并标在 `dropped` 里，界面上不出现点了没反应的档。
 PRESETS = [
     {"id": "default", "name": "默认（全关）", "args": []},
     {"id": "vram", "name": "保显存（跑大视频）", "args": ["--reserve-vram", "1.5", "--cache-none"]},
     {"id": "fast", "name": "提速度（4080S 可开）", "args": ["--use-sage-attention", "--fast"]},
+    {
+        "id": "longrun",
+        "name": "长片连跑（关动态显存+Sage）",
+        "args": ["--use-sage-attention", "--disable-dynamic-vram", "--disable-smart-memory", "--cuda-malloc"],
+    },
     {"id": "debug", "name": "排查模式", "args": ["--verbose", "--log-stdout"]},
 ]
 
@@ -397,6 +434,39 @@ def write_launch(toml_path: Path, args: list[str], env: dict[str, str]) -> None:
     toml_path.write_text(new, encoding="utf-8")
 
 
+def _prune_args(args: list[str], known: set[str]) -> tuple[list[str], list[str]]:
+    """按「这个版本认不认」裁一遍预设参数；值参数跟着它的 flag 一起进退。"""
+    kept: list[str] = []
+    dropped: list[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if not a.startswith("-"):
+            i += 1  # 裸值不会单独出现（已在上轮随 flag 一起处理），跳过即可
+            continue
+        val = args[i + 1] if i + 1 < len(args) and not args[i + 1].startswith("-") else None
+        if a in known:
+            kept.append(a)
+            if val is not None:
+                kept.append(val)
+        else:
+            dropped.append(a)
+        i += 2 if val is not None else 1
+    return kept, dropped
+
+
+def _presets(known: set[str]) -> list[dict]:
+    """预设档列表。源码都读不到（known 为空）时原样返回，不做裁剪——
+    判不了就别裁，否则界面上一排空档比不显示更让人困惑。"""
+    if not known:
+        return [dict(p) for p in PRESETS]
+    out = []
+    for p in PRESETS:
+        kept, dropped = _prune_args(list(p["args"]), known)
+        out.append({**p, "args": kept, "dropped": dropped})
+    return out
+
+
 def describe(dirs: dict, name: str) -> dict:
     """给界面用：这个版本的开关清单 + 当前清单里存的参数。"""
     pdir = dirs["profiles"] / name
@@ -425,7 +495,7 @@ def describe(dirs: dict, name: str) -> dict:
         "has_cli_args": bool(flags),
         "flags": flags,
         "groups": GROUP_ORDER,
-        "presets": PRESETS,
+        "presets": _presets(known),
         "quick": quick,
         "reserved": sorted(RESERVED),
         "current": read_launch(toml_path) if toml_path.exists() else {"args": [], "env": {}, "broken": False},
