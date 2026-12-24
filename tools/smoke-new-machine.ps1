@@ -1,4 +1,4 @@
-# PigHoush Farm · 新机验收（smoke test）
+﻿# PigHoush Farm · 新机验收（smoke test）
 #
 # 目的：在一台没有 Farm 的机器上，只 clone 源码能不能一路跑到能启动。
 # 做法：临时目录 clone → 配置自举 → 拉 ComfyUI 源码 →（可选）建引擎 → 建环境 → 预检，

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     刷新 Farm 的 Comfy-Org 官方模型索引（app\data\model_urls.json）。
 

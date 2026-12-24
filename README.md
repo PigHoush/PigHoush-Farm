@@ -5,7 +5,7 @@
 **手上只有一份工作流、没有整合包，也能开工**：先把这份 json 要哪些节点、哪些模型只读算清楚，再一步建出能跑它的环境——缺的包自动装，缺什么在开跑前就写在脸上。
 
 <p>
-  <img alt="version" src="https://img.shields.io/badge/version-1.1.4-blue">
+  <img alt="version" src="https://img.shields.io/badge/version-1.1.5-blue">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-lightgrey">
   <img alt="python" src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white">
   <img alt="deps" src="https://img.shields.io/badge/dependencies-0-brightgreen">
@@ -286,6 +286,7 @@ python app\cli.py relink      # 整包迁移至其他磁盘/机器后重挂 junc
 
 | 版本 | 要点 |
 |---|---|
+| v1.1.5 | 把工具当「刚从 GitHub 下载、机器上什么都没有」原样走一遍，修 4 处断点：①预检的模型行把 `configs\*.yaml` 当权重报（11 个配置文件被算成模型）→ 改成按 `files` 现算三分法（权重 / `put_*_here` 占位 / 配置），不再依赖建环境时冻结的 `scan.json`，老环境也报得对；②建环境收尾不说「还有 N 种节点、M 个模型只在旁路节点上」，容易被当成漏装 → 补进收尾那句；③0 环境时左栏「用 CLI 建第一个」、总览「没查出问题」、工作流卡「先选一个环境」三处全是死路（不能点、不能拖）→ 左栏改可点按钮、总览改引导语、**整页任何位置拖入 .json 都直接进向导**；④机器上没有 Python 时抛一整段红色 `Exception` → 改成三行可读提示 + `exit 1`。另新增两件：体检卡的旁路分组加「把这些包也装上（N 个）」，复用 `wfinstall` 补包、装完提示重启环境（实测 VHS 补回后 `object_info` 1586 类型、四种节点全 ✓）；来源不明的缺节点给替代建议——**只有一个标量输出、且没有任何输入接线**时才指出核心自带的 `Primitive*` 能等价顶替（H3 模板的 `Text` → `PrimitiveStringMultiline`，换完 35 种节点 0 缺、界面无红节点），形状不吻合就只说「去 Manager 按类名搜」，不猜包。顺手给 `smoke-new-machine.ps1` 与 `refresh-model-index.ps1` 补 UTF-8 BOM——没 BOM 时 Windows PowerShell 5.1 按 ANSI 读，中文全乱码、脚本直接语法报错 |
 | v1.1.4 | 官方模型兜底地址：作者没填 `url` 的模型，按文件名到 Comfy-Org 官方组织里查（106 个仓、697 个权重文件，完全同名才命中，**随 Farm 发布、离线可用**）。三级来源在界面上分开标：作者指定 / 官方仓 / 去搜；查不到源的也按节点类型标出该放哪个分类目录。`tools\refresh-model-index.ps1` 可刷新索引（3.7 秒）。覆盖边界：官方模型有基本盘，社区魔改模型不在官方仓里、查不到就如实退「去搜」，不硬凑 |
 | v1.1.3 | 缺失模型直接给下载地址：ComfyUI 存工作流时会把节点用到的模型写进 `node.properties.models`（`name` / `url` / `directory`），这是**模板作者自己填的地址**，比任何第三方清单都准，还顺带说明该放哪个分类目录。实测 H3 模板带 5 条、正好覆盖它缺的 3 个拦执行模型（3 个地址 HEAD 全 302 到 HF CDN，确认真实可下），作者没给地址的（旁路节点上那 3 个社区模型）仍退回「去搜」。比原先设想的「按名字全网搜」省掉了猜仓库和误配版本的整条风险；也因此确认不必做一键下载——把地址给准就够了 |
 | v1.1.2 | 按用户真实路径走一遍（拿到工作流 → 建环境 → 装包 → 下模型 → 启动），修 5 个交互断点：①`env_running()` 用 `os.kill(pid,0)` 判活，Windows 上对别的会话拉起的 ComfyUI 抛 `OSError 22` → 恒返回 0，「环境正在运行」这道拦截整年没生效，装包会直接写进正在被读的 `custom_nodes`（改走 `watchdog` 那套 ctypes + 端口兜底）；②预演框不感知运行态、按钮不禁用，用户点到「开始安装」才撞墙（`/api/wfplan` 补 `env_running`，黄条 + 按钮改「先停掉环境」）；③装完按钮写「开始安装（0 个）」却仍挂旧 `fpKeys`，点下去照旧清单再装一遍；④模型缺项只报「缺失」没有任何可点入口，只缺模型时不生成安装按钮 → 死路（每行补「去搜 ↗」跳 HF 搜索 + 「复制名」）；⑤`wfopen` 同名静默覆盖用户在 ComfyUI 里改过的文件，且 `write_text` 把 LF 改成 CRLF（26 万字节的工作流胖出 9 KB），改为存 `-2/-3` 不覆盖、按字节复制并去 BOM。另补：新建向导的比对只比节点不比模型（数据早有、没渲染），建环境前看不到还差多少 GB |
