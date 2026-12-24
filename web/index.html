@@ -504,7 +504,9 @@
           <span class="summary" style="margin:0" id="wfPasteMsg"></span>
         </div>
       </div>
-      <div class="summary" id="wfSum" style="margin:0 0 8px">请先选择环境；分析为只读操作，不修改节点，也不安装任何内容</div>
+      <!-- 静态文案只说「这件事是只读的」：机器上一个环境都没有时，「请先选择环境」是不可能完成的操作，
+           选中状态由 render / wfAnalyze 按实际情况再补，别把一句做不到的指令写死在 HTML 里 -->
+      <div class="summary" id="wfSum" style="margin:0 0 8px">分析为只读操作：不启动 ComfyUI、不改节点、不装任何东西</div>
       <div id="wfList"></div>
     </section>
 
@@ -659,8 +661,10 @@ function render() {
   // 侧栏：环境（点一下 = 切到「环境」视图并选中它）
   const list = document.getElementById('envList');
   if (!state.envs.length) {
-    list.innerHTML = '<div class="empty">尚未有环境。<b>用 CLI 建第一个：</b><br>'
-      + 'propose → materialize → start</div>';
+    // 新机第一屏：别教人敲 CLI，右上角那个按钮就是路，给一个能直接点的
+    list.innerHTML = '<div class="empty">还没有环境。'
+      + '<button class="btn primary" style="margin:6px 0 4px" onclick="document.getElementById(\'btnNew\').click()">新建第一个环境</button>'
+      + '<br>把工作流文件拖进向导，它自己算缺什么。</div>';
   } else {
     if (!selected || !state.envs.some(e => e.name === selected)) selected = state.envs[0].name;
     list.innerHTML = state.envs.map(e =>
@@ -1284,6 +1288,40 @@ async function relib() {
 
 // ---- 工作流体检：文件名/粘贴 → 需要哪些节点 → 这个环境缺哪个 ----
 let wfLast = null;  // 上一次分析用的入参，安装完成包要拿它重运行一遍
+let wfParked = null; // 上一次分析结果：补旁路包要拿它的 parked_by_package
+
+// 剪贴板在无头浏览器 / 未授权 / 没有用户手势时会直接抛异常，退回老办法再试一次，
+// 否则界面上只会回「复制失败」，用户以为按钮坏了，其实是他该手动抄这个名字。
+async function wfCopyText(txt) {
+  try { await navigator.clipboard.writeText(txt); return true; } catch (_) { /* 走兜底 */ }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = txt;
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch (_) { return false; }
+}
+
+// 来源不明的缺节点：能确认「一个标量输出、且没有输入接线」的，直接指出核心自带的哪个节点
+// 能顶替（widget 值可以原样搬过去）；形状不吻合就不猜，只让用户按类名自己搜 ——
+// ComfyUI 里叫 Text / String 的包一搜一大把，猜错一个包的代价比不猜大得多。
+function wfSugRow(t, d, dim) {
+  const r = (d.rows || []).find(x => x.type === t) || {};
+  const s = r.suggest || '';
+  const col = dim ? 'color:#8a93a3' : '';
+  const tail = s
+    ? `没写来源：可用核心 <b class="mono" style="color:#7db6ff">${esc(s)}</b> 顶替`
+      + `<button class="btn" data-copytxt="${esc(s)}" data-cplbl="复制" style="padding:1px 8px;font-size:12px;margin-left:6px">复制</button>`
+    : '没写来源：核心没有等价节点，去 Manager 按类名搜';
+  return `<div class="pf-row${dim ? '' : ' warn'}"><span class="mk" style="${col}">${dim ? '·' : '?'}</span>`
+    + `<span class="dt mono" style="${col}">${esc(t)}</span>`
+    + `<span class="it" style="text-align:right;${col};flex:0 0 380px">${tail}</span></div>`;
+}
 
 function wfRender(d) {
   const sum = document.getElementById('wfSum');
@@ -1312,13 +1350,23 @@ function wfRender(d) {
   const pkgHtml = pkgs.length ? `<div class="summary" style="margin:8px 0 4px">缺的按工作流里记的包线索分组（点下面按钮：先预演，再装）</div>`
     + pkgs.map(([k, v]) => `<div class="pf-row warn"><span class="mk">!</span><span class="dt mono">${esc(k)}</span><span class="it" style="text-align:right">${v.length} 个节点</span></div>`).join('')
     : '';
-  const unkHtml = unknown.length ? `<div class="pf-row warn"><span class="mk">?</span><span class="dt mono">${unknown.map(esc).join('、')}</span><span class="it" style="text-align:right">工作流里没写来源</span></div>` : '';
+  const unkHtml = unknown.length
+    ? `<div class="summary" style="margin:8px 0 4px">缺、且工作流没写包来源（自动装不了）</div>`
+      + unknown.map(t => wfSugRow(t, d, false)).join('')
+    : '';
   const parkedPkgs = Object.entries(d.parked_by_package || {});
   const parkedUnknown = d.parked_unknown || [];
+  wfParked = d;
+  // 旁路节点现在是「装不装都不影响运行」，但用户一旦取消旁路就会真缺。
+  // 所以给一个显式入口把包补上，而不是等他撞了再回头查是哪个包。
   const parkedHtml = (parkedPkgs.length || parkedUnknown.length)
-    ? `<div class="summary" style="margin:12px 0 4px;color:#8a93a3">以下只在被旁路/静音的节点上用到，装不装都不影响这次运行</div>`
+    ? `<div class="summary" style="margin:12px 0 4px;color:#8a93a3">以下只在被旁路/静音的节点上用到，不影响这次运行；取消旁路后就缺</div>`
       + parkedPkgs.map(([k, v]) => `<div class="pf-row"><span class="mk" style="color:#8a93a3">·</span><span class="dt mono" style="color:#8a93a3">${esc(k)}</span><span class="it" style="text-align:right;color:#8a93a3">${v.length} 个节点</span></div>`).join('')
-      + (parkedUnknown.length ? `<div class="pf-row"><span class="mk" style="color:#8a93a3">·</span><span class="dt mono" style="color:#8a93a3">${parkedUnknown.map(esc).join('、')}</span><span class="it" style="text-align:right;color:#8a93a3">工作流里没写来源</span></div>` : '')
+      + (parkedUnknown.length ? parkedUnknown.map(t => wfSugRow(t, d, true)).join('') : '')
+      + (parkedPkgs.length
+        ? `<div style="margin:8px 0 0"><button class="btn" onclick="wfParkFill()">把这些包也装上（${parkedPkgs.length} 个）</button>`
+          + '<span class="summary" style="margin:0 0 0 10px">装完重启这个环境才生效；需要环境先停着</span></div>'
+        : '')
     : '';
   const rows = d.rows.map(r => {
     const tag = r.found === 'core' ? '<span class="bdg pk">核心</span>'
@@ -1402,24 +1450,24 @@ function wfRender(d) {
   if (wl && !wl.dataset.copyBound) {
     wl.dataset.copyBound = '1';
     wl.addEventListener('click', async (e) => {
-      const b = e.target.closest('[data-copymodel]');
+      const b = e.target.closest('[data-copymodel],[data-copytxt]');
       if (!b) return;
-      const txt = b.getAttribute('data-copymodel') || '';
+      const txt = b.getAttribute('data-copymodel') || b.getAttribute('data-copytxt') || '';
       const lb = b.getAttribute('data-cplbl') || '复制';
-      try {
-        await navigator.clipboard.writeText(txt);
-        b.textContent = '已复制';
-        setTimeout(() => { b.textContent = lb; }, 1400);
-      } catch (_) {
-        b.textContent = '复制失败';
-        setTimeout(() => { b.textContent = lb; }, 1400);
-      }
+      b.textContent = (await wfCopyText(txt)) ? '已复制' : '复制失败';
+      setTimeout(() => { b.textContent = lb; }, 1400);
     });
   }
 }
 
 async function wfAnalyze(payload) {
-  if (!selected) { document.getElementById('wfSum').textContent = '先选一个环境'; return; }
+  if (!selected) {
+    // 新机在这里只有一句「先选一个环境」等于死路：一个环境都没有，选无可选
+    document.getElementById('wfSum').textContent = (state && state.envs && state.envs.length)
+      ? '先在左栏点一个环境，再分析'
+      : '还没有环境：点右上角「新建环境」，把这份工作流拖进向导，那边能直接选引擎、建环境';
+    return;
+  }
   wfLast = payload;
   document.getElementById('wfSum').textContent = '正在分析（首次建索引约 2 秒）…';
   document.getElementById('wfList').innerHTML = '';
@@ -1432,6 +1480,48 @@ async function wfAnalyze(payload) {
     wfRender(d);
   } catch (e) {
     document.getElementById('wfSum').textContent = '分析失败：' + e.message;
+  }
+}
+
+// 补旁路节点用的包：旁路节点的缺包不会拦执行，所以建环境时默认不装；
+// 这里给一个显式入口，装完重启就齐了。复用 /api/wfinstall，不另开后端口子。
+async function wfParkFill() {
+  const d = wfParked;
+  const pkgs = Object.entries((d && d.parked_by_package) || {});
+  if (!pkgs.length) return;
+  const sum = document.getElementById('wfSum');
+  const env = (state.envs || []).find(e => e.name === selected);
+  if (env && env.running) {
+    // 装包要写 base\custom_nodes，一边被 import 一边改会装出半成品
+    sum.innerHTML = '<span style="color:#e0b25a">这个环境正在运行，先停掉再补包</span>（装包要写 custom_nodes）';
+    return;
+  }
+  const keys = pkgs.map(([k]) => k);
+  const need = Object.fromEntries(pkgs);
+  sum.textContent = `正在补 ${keys.length} 个包 …`;
+  try {
+    const r = await fetch('/api/wfinstall?name=' + encodeURIComponent(selected), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ keys, need }),
+    });
+    const j = await r.json();
+    if (!j.ok) { sum.textContent = j.msg || '补包失败'; return; }
+    const t0 = Date.now();
+    while (Date.now() - t0 < 15 * 60 * 1000) {
+      await new Promise(x => setTimeout(x, 2000));
+      const job = await (await fetch('/api/job?name=' + encodeURIComponent(selected), { cache: 'no-store' })).json();
+      if (job.status !== 'running') {
+        const bad = (job.failed || []).length;
+        const ok = job.ok != null ? job.ok : keys.length - bad;
+        sum.innerHTML = bad
+          ? `<span style="color:#e0b25a">补好了 ${ok} 个，${bad} 个失败</span>：${(job.failed || []).map(esc).join('、')}`
+          : `<span style="color:#4caf7d">补好了 ${ok} 个包</span>，重启这个环境后生效`;
+        return;
+      }
+    }
+    sum.textContent = '补包还在跑，等它结束再看这张卡';
+  } catch (e) {
+    sum.textContent = '补包失败：' + e.message;
   }
 }
 
@@ -2648,7 +2738,8 @@ function ovwRender() {
   const c = ovw.counts || {}, sh = ovw.shared || {}, a = ovw.assets || {};
   document.getElementById('ovwSub').textContent = c.warn
     ? `${c.todo} 件待办，其中 ${c.warn} 件要动手`
-    : (c.todo ? `${c.todo} 件待办，都是能同时处理的` : '没查出问题');
+    : (c.todo ? `${c.todo} 件待办，都是能同时处理的`
+      : (c.envs ? '没查出问题' : '还没有环境，先建一个'));
   const kpi = [
     ['环境', c.envs, c.running ? `${c.running} 个运行中` : '全部已停止'],
     ['引擎池', sh.engines, '只读共用，不复制'],
@@ -2662,7 +2753,10 @@ function ovwRender() {
 
   const box = document.getElementById('ovwTodo');
   if (!(ovw.todo || []).length) {
-    box.innerHTML = '<div class="empty" style="padding:6px 0">环境均可正常运行，且无可回收的重复数据。</div>';
+    // 一台机器一个环境都没有时，「环境均可正常运行」是句假话：没有环境可运行
+    box.innerHTML = c.envs
+      ? '<div class="empty" style="padding:6px 0">环境均可正常运行，且无可回收的重复数据。</div>'
+      : '<div class="empty" style="padding:6px 0">还没有环境。点右上角「新建环境」，把一份工作流拖进去就能开始。</div>';
     return;
   }
   box.innerHTML = ovw.todo.map((t, i) => `
@@ -2992,7 +3086,12 @@ document.getElementById('btnOpenUi').onclick = () => {
 // 界面左侧「工作流」里就能点开。只复制文件——不改内容、不装节点、不跑片。
 document.getElementById('btnWfOpenUi').onclick = async () => {
   const sum = document.getElementById('wfSum');
-  if (!selected) { sum.textContent = '先选一个环境'; return; }
+  if (!selected) {
+    sum.textContent = (state && state.envs && state.envs.length)
+      ? '先在左栏点一个环境'
+      : '还没有环境：点右上角「新建环境」先建一个';
+    return;
+  }
   const p = document.getElementById('wfPath').value.trim();
   if (!p) { sum.textContent = '把工作流 JSON 的路径填在左边输入框，再点这个'; return; }
   sum.textContent = '正在把工作流复制进这个环境的界面 …';
@@ -3860,6 +3959,18 @@ newWfInput.addEventListener('change', () => newWfReadFile(newWfInput.files && ne
 newWfBox.addEventListener('drop', e => {
   const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
   if (f) newWfReadFile(f);
+});
+
+// 整页也接 drop：新用户第一反应是把 .json 拖到页面上，拖到空白处一点反应都没有
+// 就等于死路（之前只有向导那块虚线框认拖拽）。拖进来就打开向导、把文件读给它，
+// 后面读形状、算缺包、选引擎建环境全部复用向导那套，不另写一条路。
+document.addEventListener('dragover', e => { e.preventDefault(); });
+document.addEventListener('drop', e => {
+  const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  if (!f) return;
+  e.preventDefault();
+  if (dlg.style.display !== 'block') document.getElementById('btnNew').click();
+  newWfReadFile(f);
 });
 
 // 贴路径：浏览器读不到本机文件，交给后端只读解析

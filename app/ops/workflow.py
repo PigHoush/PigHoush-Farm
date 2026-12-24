@@ -185,6 +185,35 @@ def env_index(dirs: dict, name: str) -> dict:
     return {"index": index, "packages": packages, "base": str(base), "source": str(src or "")}
 
 
+# ComfyUI 核心自带的「取值节点」：一个 widget 进、一个标量出。
+# 缺的自定义节点只要是这个形状，就能用核心节点顶替，不必为一个来源不明的包去赌。
+_CORE_PRIM = {
+    "STRING": "PrimitiveStringMultiline",
+    "INT": "PrimitiveInt",
+    "FLOAT": "PrimitiveFloat",
+    "BOOLEAN": "PrimitiveBoolean",
+}
+
+
+def _ports(n: dict) -> tuple[list[str], bool]:
+    """节点的「输出类型清单」和「是否已有输入接线」。
+
+    要不要建议用核心节点顶替，全靠这两个量：只有一个标量输出、且没有任何输入接线，
+    换成核心 Primitive* 才真正等价（widget 值可以原样搬过去）；多输出、或输入接着上游的，
+    换了会丢端口、断连线，那不叫顶替，叫把工作流改坏。
+    """
+    outs = [str((o or {}).get("type") or "") for o in (n.get("outputs") or []) if isinstance(o, dict)]
+    linked = any((i or {}).get("link") not in (None, []) for i in (n.get("inputs") or []) if isinstance(i, dict))
+    return outs, linked
+
+
+def core_equiv(outs: list[str], linked: bool) -> str:
+    """能等价顶替就返回核心节点名，否则返回空串（拿不准一律不猜）。"""
+    if linked or len(outs) != 1:
+        return ""
+    return _CORE_PRIM.get(str(outs[0]).upper(), "")
+
+
 def parse_workflow(doc: dict) -> list[dict]:
     """取出节点清单：类型 + 工作流自带的包线索（cnr_id / aux_id / ver）+ 是否被旁路。
 
@@ -198,7 +227,8 @@ def parse_workflow(doc: dict) -> list[dict]:
     if nodes is None:
         # API 格式（prompt）：{id: {"class_type": ...}}，这种格式只含真正要执行的节点
         if isinstance(doc, dict) and all(isinstance(v, dict) and "class_type" in v for v in doc.values()):
-            return [{"id": k, "type": v.get("class_type"), "cnr_id": "", "aux_id": "", "ver": "", "mode": 0}
+            return [{"id": k, "type": v.get("class_type"), "cnr_id": "", "aux_id": "", "ver": "", "mode": 0,
+                     "outs": [], "linked": False}
                     for k, v in doc.items()]
         return []
     out: list[dict] = []
@@ -210,6 +240,7 @@ def parse_workflow(doc: dict) -> list[dict]:
             mode = int(n.get("mode") or 0)
         except (TypeError, ValueError):
             mode = 0
+        outs, linked = _ports(n)
         out.append({
             "id": n.get("id"),
             "type": str(n.get("type") or ""),
@@ -217,6 +248,8 @@ def parse_workflow(doc: dict) -> list[dict]:
             "aux_id": str(props.get("aux_id") or ""),
             "ver": str(props.get("ver") or ""),
             "mode": mode,
+            "outs": outs,
+            "linked": linked,
         })
     # 子图内部的节点也要算（type 形如 "xxx" 的自定义子图本身不需要装）
     for sub in (doc.get("definitions") or {}).get("subgraphs") or []:
@@ -227,9 +260,11 @@ def parse_workflow(doc: dict) -> list[dict]:
                     mode = int(n.get("mode") or 0)
                 except (TypeError, ValueError):
                     mode = 0
+                outs, linked = _ports(n)
                 out.append({"id": n.get("id"), "type": str(n.get("type") or ""),
                             "cnr_id": str(props.get("cnr_id") or ""), "aux_id": str(props.get("aux_id") or ""),
-                            "ver": str(props.get("ver") or ""), "mode": mode})
+                            "ver": str(props.get("ver") or ""), "mode": mode,
+                            "outs": outs, "linked": linked})
     return out
 
 
@@ -303,7 +338,8 @@ def analyze(dirs: dict, name: str, doc: dict, with_models: bool = True) -> dict:
             continue
         if t not in seen:
             seen[t] = {"type": t, "count": 0, "active": 0, "bypass": 0,
-                       "cnr_id": n["cnr_id"], "aux_id": n["aux_id"], "ver": n["ver"]}
+                       "cnr_id": n["cnr_id"], "aux_id": n["aux_id"], "ver": n["ver"],
+                       "outs": list(n.get("outs") or []), "linked": bool(n.get("linked"))}
         seen[t]["count"] += 1
         if n.get("mode") in BYPASS_MODES:
             seen[t]["bypass"] += 1
@@ -311,6 +347,10 @@ def analyze(dirs: dict, name: str, doc: dict, with_models: bool = True) -> dict:
             seen[t]["active"] += 1
         seen[t]["cnr_id"] = seen[t]["cnr_id"] or n["cnr_id"]
         seen[t]["aux_id"] = seen[t]["aux_id"] or n["aux_id"]
+        # 同一种节点可能有好几个，第一个没取到端口信息就往后补一个
+        if not seen[t]["outs"]:
+            seen[t]["outs"] = list(n.get("outs") or [])
+            seen[t]["linked"] = bool(n.get("linked"))
 
     rows = []
     cn = dirs["profiles"] / name / "base" / "custom_nodes"
@@ -324,10 +364,17 @@ def analyze(dirs: dict, name: str, doc: dict, with_models: bool = True) -> dict:
         if not where and not subgraph:
             where = _frontend_hit(cn, idx["packages"], t) if cn.is_dir() else ""
         missing = not where and not subgraph
+        # 认不出来源（工作流没写 cnr_id/aux_id）的缺项，如果形状正好是「一个标量输出 +
+        # 没有输入接线」，就直接指出核心自带的哪个节点能顶替。这类节点去 Registry 瞎猜包是
+        # 撞运气（ComfyUI 里叫 Text / String 的包一搜一大把），而核心 Primitive* 是等价的，
+        # 用户手上就有。形状不吻合就只给一句「自己搜」，不猜。
+        suggest = "" if not (missing and not (row["cnr_id"] or row["aux_id"])) else \
+            core_equiv(row["outs"], row["linked"])
         # 只有「还有节点是激活状态」的缺失才会拦住执行；全组都被旁路/静音的，缺了也能跑，
         # 只是界面上会把这个节点标红。两者分开报，见 parse_workflow 的说明。
         rows.append({**row, "found": where, "missing": missing, "ui_only": subgraph,
-                     "blocking": missing and row["active"] > 0})
+                     "blocking": missing and row["active"] > 0,
+                     "suggest": suggest})
 
     missing = [r for r in rows if r["missing"]]
     blocking = [r for r in missing if r["blocking"]]
@@ -379,6 +426,8 @@ def analyze(dirs: dict, name: str, doc: dict, with_models: bool = True) -> dict:
         "missing_unknown": unknown,
         "parked_by_package": parked_by_pkg,
         "parked_unknown": parked_unknown,
+        # 来源不明、但能用核心节点等价顶替的：{缺的类名: 核心节点名}
+        "suggest_core": {r["type"]: r["suggest"] for r in missing if r.get("suggest")},
         "packages_installed": idx["packages"],
         "models": mres,
         "models_missing": len(mres.get("missing_blocking") or []),

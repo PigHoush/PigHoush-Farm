@@ -829,9 +829,22 @@ def run_wfnew(cfg: dict, dirs: dict, name: str, source: str, engine: str, doc: d
     st["preflight"] = {"block": pf.get("block"), "warn": pf.get("warn"), "ok": pf.get("ok"),
                        "rows": pf.get("rows") or []}
     block = pf.get("block") or 0
+    # 旁路/静音节点上的缺失既不装包也不拦执行，但打开界面会看到它们标红。
+    # 只说「可以直接启动」，用户进 ComfyUI 看到一片红节点会以为环境建坏了——
+    # 实测一份 97 节点的工作流就有 5 种 12 个红节点，必须在这里先讲清楚。
+    parked_nodes = int(ana.get("missing_parked") or 0)
+    parked_models = int(ana.get("models_missing_parked") or 0)
+    parked_note = ""
+    if parked_nodes or parked_models:
+        bits = []
+        if parked_nodes:
+            bits.append(f"{parked_nodes} 种节点")
+        if parked_models:
+            bits.append(f"{parked_models} 个模型")
+        parked_note = f"；另有 {'、'.join(bits)}只在旁路/静音节点上，界面里会标红，不影响运行"
     mark("preflight", "收尾预检", "done", "可以直接启动" if not block else f"还有 {block} 项要处理")
     st["status"] = "done"
-    st["msg"] = "环境建好了，可以直接启动" if not block else f"环境建好了，但预检还有 {block} 项阻塞"
+    st["msg"] = ("环境建好了，可以直接启动" if not block else f"环境建好了，但预检还有 {block} 项阻塞") + parked_note
     save()
     paths.log(cfg, f"web wfnew {name}: done port={st['port']} keys={len(keys)} block={block}")
 

@@ -8,6 +8,9 @@ import json
 import re
 from pathlib import Path
 
+# 权重/占位/配置三分法只在 scan 里定义一次，预检这边复用，别写两份判据
+from .scan import _model_kind
+
 # 与 CUDA / torch 绑死、必须随引擎走的包（出现冲突时派生引擎，不是装进 overlay）
 ENGINE_BOUND = (
     "torch",
@@ -135,13 +138,38 @@ def preflight(scan: dict, cfg: dict) -> list[dict]:
         )
 
     models = scan["models"]
-    out.append(
-        {
-            "level": "ok",
-            "item": "模型",
-            "detail": f"{models['count']} 个文件 / {models['bytes'] / 1073741824:.1f} GB，{len(models['totals'])} 类",
-        }
-    )
+    # 源码快照的 models\ 里只有 put_xxx_here 占位说明和 configs\*.yaml，一个权重都没有。
+    # 直接报「36 个文件」会让人以为模型齐了，所以把真权重单独拎出来说。
+    #
+    # 注意：预检读的是建环境时冻结的 state\scan.json，老清单里的 files 没有 kind 字段，
+    # 所以这里按文件名和体积现算一遍，不依赖扫描时打好的标记——否则已经建好的环境
+    # 会一直显示旧口径，改代码等于没改。
+    files = models.get("files") or []
+    wt = wtb = ph = aux = 0
+    for f in files:
+        k = f.get("kind") or _model_kind(Path(str(f.get("path") or "")).name, int(f.get("bytes") or 0))
+        if k == "weight":
+            wt += 1
+            wtb += int(f.get("bytes") or 0)
+        elif k == "placeholder":
+            ph += 1
+        else:
+            aux += 1
+    if not files:  # 没有明细（老清单 / 空目录）：退回原口径，别凭空说 0 个权重
+        wt, wtb = models.get("count", 0), models.get("bytes", 0)
+    if not wt and (ph or aux):
+        why = []
+        if ph:
+            why.append(f"{ph} 个 put_*_here 占位说明")
+        if aux:
+            why.append(f"{aux} 个配置/示例文件")
+        detail = f"0 个权重（models\\ 里只有 {'、'.join(why)}，都不是模型）"
+    elif ph or aux:
+        detail = (f"{wt} 个权重 / {wtb / 1073741824:.1f} GB，{len(models['totals'])} 类"
+                  f"（另有 {ph + aux} 个占位/配置文件未计）")
+    else:
+        detail = f"{wt} 个文件 / {models['bytes'] / 1073741824:.1f} GB，{len(models['totals'])} 类"
+    out.append({"level": "ok", "item": "模型", "detail": detail})
 
     data_root = Path(cfg["_data"])
     if data_root.drive:

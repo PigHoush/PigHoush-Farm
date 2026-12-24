@@ -81,19 +81,27 @@ function Resolve-Python {
     $l = Resolve-Exe 'py'
     if ($l -and (Test-PythonOk $l @('-3'))) { return @{ Exe = $l; Extra = @('-3') } }
 
-    throw @"
-找不到可用的 Python（需要 3.11 或更高）。查过这几处：
-  1. config.json 的 runtime.python  —— 现在是「$(Expand-Cfg ([string]$cfg.runtime.python))」
-  2. engines\*\python\python.exe   —— 没有引擎时这里是空的
-  3. PATH 上的 python / python3
-  4. py 启动器（py -3）
-
-界面本身零第三方依赖，装一个 Python 3.11+ 就能把它拉起来；引擎可以在界面里再建。
-下载： https://www.python.org/downloads/windows/ （安装时勾 Add python.exe to PATH）
-"@
+    # 不用 throw：PowerShell 会把整段提示包成 `Exception: ... Line | 84 | throw @"` 的
+    # 红字堆栈，新机用户看到的第一反应是「程序崩了」，其实只是缺个 Python。
+    Write-Host ''
+    Write-Host '  这台机器上没找到能用的 Python（Farm 需要 3.11 或更高）。' -ForegroundColor Yellow
+    Write-Host ''
+    Write-Host '  查过这几处：'
+    Write-Host "    1. config.json 的 runtime.python  —— 现在是「$(Expand-Cfg ([string]$cfg.runtime.python))」"
+    Write-Host '    2. engines\*\python\python.exe   —— 没有引擎时这里是空的'
+    Write-Host '    3. PATH 上的 python / python3'
+    Write-Host '    4. py 启动器（py -3）'
+    Write-Host ''
+    Write-Host '  界面本身零第三方依赖，装一个 Python 3.11+ 就能把它拉起来；引擎可以在界面里再建。'
+    Write-Host ''
+    Write-Host '    下载   https://www.python.org/downloads/windows/'
+    Write-Host '    安装时第一屏勾上「Add python.exe to PATH」'
+    Write-Host ''
+    return $null
 }
 
 $resolved = Resolve-Python
+if (-not $resolved) { exit 1 }
 $py = $resolved.Exe
 $extra = @($resolved.Extra)
 

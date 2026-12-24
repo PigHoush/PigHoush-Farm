@@ -189,12 +189,32 @@ def scan_nodes(comfy: Path, sizes: bool = True) -> list[dict]:
     return out
 
 
+_WEIGHT_EXT = (".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf", ".sft", ".onnx")
+
+
+def _model_kind(name: str, size: int) -> str:
+    """models\\ 下的文件分三类：weight（真权重）/ placeholder（源码占位说明）/ aux（配置、示例图）。
+
+    为什么要分：从 GitHub 拉一版 ComfyUI 源码后，models\\ 里会有 36 个文件，但一个权重都没有——
+    25 个是 `put_xxx_here` 占位说明，11 个是 `configs/*.yaml` 这类辅助配置。
+    不分开的话预检会报「36 个文件 / 0.0 GB」，新用户看到就以为模型齐了。
+    """
+    low = name.lower()
+    if size < 1048576 and low.startswith("put_") and "_here" in low:
+        return "placeholder"
+    if low.endswith(_WEIGHT_EXT):
+        return "weight"
+    return "aux"
+
+
 def scan_models(comfy: Path) -> dict:
     root = comfy / "models"
     files: list[dict] = []
     totals: dict[str, int] = {}
+    empty = {"files": [], "totals": {}, "count": 0, "bytes": 0, "weight_count": 0,
+             "weight_bytes": 0, "placeholder_count": 0, "aux_count": 0}
     if not root.is_dir():
-        return {"files": [], "totals": {}, "count": 0, "bytes": 0}
+        return empty
     for cat in sorted(os.scandir(root), key=lambda e: e.name.lower()):
         if not cat.is_dir():
             continue
@@ -213,15 +233,24 @@ def scan_models(comfy: Path) -> dict:
                             "category": cat.name,
                             "path": os.path.relpath(full, root).replace("\\", "/"),
                             "bytes": size,
+                            "kind": _model_kind(name, size),
                         }
                     )
         totals[cat.name] = cat_bytes
     files.sort(key=lambda x: -x["bytes"])
+    w = [f for f in files if f["kind"] == "weight"]
+    ph = sum(1 for f in files if f["kind"] == "placeholder")
     return {
         "files": files,
         "totals": totals,
+        # count/bytes 保持原语义（含占位与配置），避免影响物化那边「哪些分类有内容」的判断；
+        # 给人看的真实权重数另放 weight_count / weight_bytes。
         "count": len(files),
         "bytes": sum(totals.values()),
+        "weight_count": len(w),
+        "weight_bytes": sum(f["bytes"] for f in w),
+        "placeholder_count": ph,
+        "aux_count": len(files) - len(w) - ph,
     }
 
 
