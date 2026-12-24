@@ -38,6 +38,24 @@ function Pass([string]$Text) { Write-Output "     PASS  $Text" }
 function Fail([string]$Text) { Write-Output "     FAIL  $Text"; $script:fails += $Text }
 function Note([string]$Text) { Write-Output "     ..    $Text" }
 
+# Windows PowerShell 5.1 下，原生命令只要往 stderr 写一句话（`git clone` 的
+# "Cloning into ..." 就够），配上 `2>&1` 和本脚本的 $ErrorActionPreference='Stop'，
+# 会抛 NativeCommandError 把整个验收脚本当场掐断——而真正的新机恰恰是 5.1。
+# 统一走这个包装：调用期间把偏好降成 Continue，退出码单独存 $script:lastRc，
+# 输出按行转成字符串再返回（免得 ErrorRecord 对象混进字符串流）。
+function Invoke-Native {
+    param([scriptblock]$Block)
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $lines = @(& $Block 2>&1 | ForEach-Object { "$_" })
+    } finally {
+        $script:lastRc = $LASTEXITCODE
+        $ErrorActionPreference = $prev
+    }
+    return $lines
+}
+
 # 调本机 API。请求 127.0.0.1 前必须摘掉 HTTP(S)_PROXY，否则会走代理拿到 502；
 # 摘完要还原，因为后面的 git 下载仍需要它。
 function Invoke-Api {
@@ -136,8 +154,8 @@ Step 'clone 公开仓（--depth 1）'
 $cloneArgs = @()
 if ($Proxy) { $cloneArgs += @('-c', "http.proxy=$Proxy") }
 $cloneArgs += @('clone', '--depth', '1', $Repo, $tmp)
-& git @cloneArgs 2>&1 | ForEach-Object { "     $_" }
-if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $tmp 'app\serve.py'))) {
+Invoke-Native { & git @cloneArgs } | ForEach-Object { "     $_" }
+if ($script:lastRc -ne 0 -or -not (Test-Path (Join-Path $tmp 'app\serve.py'))) {
     Fail 'clone 失败'
     Write-Output ''
     Write-Output '结论：clone 未通过。'
@@ -164,7 +182,11 @@ if ($PythonExe) {
     if (-not $cfg.runtime) { $cfg | Add-Member -NotePropertyName runtime -NotePropertyValue ([pscustomobject]@{}) -Force }
     $cfg.runtime | Add-Member -NotePropertyName python -NotePropertyValue $PythonExe -Force
 }
-$cfg | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $cfgPath -Encoding UTF8
+# 别用 Set-Content -Encoding UTF8：Windows PowerShell 5.1 会写 BOM，
+    # 而 Farm 读 config.json 的是 json.load —— 带 BOM 直接抛
+    # 「Unexpected UTF-8 BOM」。5.1 是本脚本的主场，所以这里显式写无 BOM。
+    $json = $cfg | ConvertTo-Json -Depth 8
+    [IO.File]::WriteAllText($cfgPath, $json, (New-Object System.Text.UTF8Encoding($false)))
 Pass "config.json 已生成（port=$Port$(if ($Proxy) { "，net.proxy=$Proxy" })）"
 
 # ---- 4. 起服务 ----
@@ -175,7 +197,7 @@ Step '拉起本地服务（仓库自带 tools\start-farm.ps1）'
 $startScript = Join-Path $tmp 'tools\start-farm.ps1'
 $launched = $true
 try {
-    & $startScript -NoBrowser 2>&1 | ForEach-Object { "     $_" }
+    Invoke-Native { & $startScript -NoBrowser } | ForEach-Object { "     $_" }
 } catch {
     Fail "启动脚本失败：$(Err-Text $_)"
     $launched = $false
@@ -315,7 +337,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     ) -PassThru
     try {
         Start-Sleep -Seconds 6
-        $raw = & node $jsPath $Port $cdpPort 2>&1 | ForEach-Object { "$_" }
+        $raw = Invoke-Native { & node $jsPath $Port $cdpPort }
         $line = @($raw | Where-Object { $_ -match '^RESULT ' }) | Select-Object -Last 1
         if (-not $line) {
             Fail "界面断言没有输出：$($raw -join ' / ')"

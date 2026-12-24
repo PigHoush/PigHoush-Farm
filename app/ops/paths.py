@@ -42,7 +42,11 @@ def load_config() -> dict:
                 "把 config.example.json 放回工具根后重试。"
             )
         shutil.copyfile(example, cfg_path)
-    with open(cfg_path, "r", encoding="utf-8") as f:
+    # utf-8-sig：Windows 记事本、以及 Windows PowerShell 5.1 的
+    # `Set-Content -Encoding UTF8` 都会给 config.json 写上 BOM。用 utf-8 读会直接
+    # 抛「Unexpected UTF-8 BOM」，而这时候用户看到的是一整段 Traceback —— 他可能
+    # 只是拿记事本改了个端口。BOM 是文件头的三个字节，读进来就当没有，别为它报错。
+    with open(cfg_path, "r", encoding="utf-8-sig") as f:
         cfg = json.load(f)
     cfg["_root"] = str(ROOT)
     # data_root 允许写 token：单目录便携包 = "<ROOT>"（代码与数据同一根），
