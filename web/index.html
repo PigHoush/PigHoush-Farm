@@ -2615,6 +2615,9 @@ btnEgGoRebuild.onclick = () => egApply(true);
 const cvDlg = document.getElementById('cvDlg');
 let cvDoc = null;
 
+let cvPage = 0;        // 远端 tag 分页（0 起），翻到最后一页就是到底
+const CV_PAGE = 20;    // 每页 20 个：远端现有 245 个版本约 13 页，一屏扫得动又不至于太长
+
 function cvClose() { cvDlg.style.display = 'none'; }
 
 async function cvOpen(refresh) {
@@ -2630,6 +2633,7 @@ async function cvOpen(refresh) {
     document.getElementById('cvBody').innerHTML = `<div class="empty">取清单失败：${esc(e.message)}</div>`;
     return;
   }
+  cvPage = 0;
   cvRender();
 }
 
@@ -2646,7 +2650,7 @@ function cvRender() {
   const env = (state.envs || []).find(e => e.name === selected) || {};
   const cur = (env.comfyui || '');
   const loc = cvDoc.local || [], tags = cvDoc.tags || [];
-  const lset = new Set(loc.map(x => x.commit));
+  const lbySha = new Map(loc.map(x => [String(x.commit || '').slice(0, 12), x]));
   let html = '<div class="summary" style="margin:0 0 4px">本地已有快照 —— 换到这些是秒切，不下载</div>';
   html += loc.map(x => {
     const mine = cur && x.commit.startsWith(cur);
@@ -2656,16 +2660,41 @@ function cvRender() {
     return cvRow(`${x.version ? 'v' + x.version : '未标版本'} · ${x.commit}`,
       `${x.mb} MB · ${x.path}`, badge, x.commit, mine);
   }).join('');
-  const fresh = tags.filter(t => !lset.has(t.sha.slice(0, 12))).slice(0, 12);
-  html += `<div class="summary" style="margin:14px 0 4px">远端 tag ${tags.length ? `（共 ${tags.length} 个，列最新 12 个）` : ''}${
+
+  // 远端 tag 全部列出并分页：以前只 slice(0, 12)，远端 245 个版本里 233 个在界面上根本不出现，
+  // 想换到某个具体旧版只能靠猜。现在一页 20 个、翻到最后一页就到底。
+  // 本地已有快照的那些也留在列表里（标"已有快照"），不再从远端清单里过滤掉——过滤掉会让人以为远端没这个版本。
+  const pages = Math.max(1, Math.ceil(tags.length / CV_PAGE));
+  if (cvPage > pages - 1) cvPage = pages - 1;
+  if (cvPage < 0) cvPage = 0;
+  const pageTags = tags.slice(cvPage * CV_PAGE, cvPage * CV_PAGE + CV_PAGE);
+  html += `<div class="summary" style="margin:14px 0 4px">远端 tag ${tags.length
+    ? `（共 ${tags.length} 个 · 第 ${cvPage + 1} / ${pages} 页）` : ''}${
     cvDoc.tags_ok === false ? ' —— 远端没取到，下面是缓存：' + esc(cvDoc.tags_msg || '') : ''}</div>`;
-  html += fresh.length ? fresh.map(t =>
-    cvRow(t.tag, t.sha.slice(0, 12) + ' · 要下载源码（首次会建本地镜像）', '', t.tag, false)
-  ).join('') : '<div class="empty">远端没有比本地更新的版本了</div>';
+  html += pageTags.length ? pageTags.map(t => {
+    const sha12 = String(t.sha || '').slice(0, 12);
+    const hit = lbySha.get(sha12);
+    const isCur = hit && cur ? (String(hit.commit).startsWith(cur) || cur.startsWith(String(hit.commit))) : false;
+    const badge = isCur ? '<span class="bdg pk">当前</span>'
+      : hit ? '<span class="bdg use">已有快照</span>' : '';
+    return cvRow(t.tag,
+      `${sha12} · ${hit ? `本地已有 ${hit.mb} MB，秒切` : '要下载源码（首次会建本地镜像）'}`,
+      badge, t.tag, false);
+  }).join('') : '<div class="empty">远端没有版本了</div>';
+  if (pages > 1) {
+    html += `<div class="toolbar" style="padding:12px 0 2px;gap:10px;align-items:center;flex-wrap:wrap">
+        <button class="btn" id="cvPrev"${cvPage === 0 ? ' disabled' : ''}>← 上一页</button>
+        <span class="summary" style="margin:0">第 ${cvPage + 1} / ${pages} 页 · 共 ${tags.length} 个版本</span>
+        <button class="btn" id="cvNext"${cvPage >= pages - 1 ? ' disabled' : ''}>下一页 →</button>
+      </div>`;
+  }
   document.getElementById('cvBody').innerHTML = html;
   document.getElementById('cvBody').querySelectorAll('button.go').forEach(b => {
     b.onclick = () => cvApply(b.dataset.ref);
   });
+  const prev = document.getElementById('cvPrev'), next = document.getElementById('cvNext');
+  if (prev) prev.onclick = () => { cvPage = Math.max(0, cvPage - 1); cvRender(); };
+  if (next) next.onclick = () => { cvPage = Math.min(pages - 1, cvPage + 1); cvRender(); };
 }
 
 async function cvApply(ref) {
@@ -4234,7 +4263,9 @@ async function loadPullTags() {
   try {
     const d = await (await fetch('/api/comfyver', { cache: 'no-store' })).json();
     const tags = d.tags || [];
-    sel.innerHTML = tags.slice(0, 80).map(t =>
+    // 这里以前 slice(0, 80)：远端 245 个 tag 时，新建环境根本选不到 v0.23 之前的老版本。
+    // 下拉本身可滚动，直接全量列，顺序与换版本面板一致（新到旧）。
+    sel.innerHTML = tags.map(t =>
       `<option value="${esc(t.tag)}">${esc(t.tag)}${t.sha ? ' · ' + esc(String(t.sha).slice(0, 7)) : ''}</option>`
     ).join('') || `<option value="">${esc(d.tags_msg || '远端读不到 tag')}</option>`;
     tagsLoaded = tags.length > 0;
