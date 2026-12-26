@@ -63,11 +63,14 @@ def _collect(dirs: dict, cfg: dict) -> tuple[dict[str, dict], list[Path]]:
       1. 各环境 extra_model_paths.yaml —— 整合包自带的 models 与资产库，是"正在用"的
       2. config 的主库 + 外部库 —— 一个环境都没挂时也要能看见
     同一目录被多个环境引用只留一条，envs 里记全部引用者。
+
+    **失效的根也要收**：目录被删、盘符变了以后，登记还留在 yaml/config 里。这里
+    漏掉它们，界面上就只剩一句"库少了"，用户连是哪条、该删哪条都看不见。
     """
     profiles = dirs["profiles"]
     bins: dict[str, dict] = {}
 
-    def add(path_text: str, role: str, env: str | None) -> None:
+    def add(path_text: str, role: str, env: str | None, extra: bool = False) -> None:
         raw = str(path_text or "").strip()
         if not raw:
             return
@@ -78,6 +81,7 @@ def _collect(dirs: dict, cfg: dict) -> tuple[dict[str, dict], list[Path]]:
             cur = bins[key] = {
                 "path": str(p),
                 "role": role if role in ROLE_TEXT else "source",
+                "extra": bool(extra),
                 "envs": [],
                 "files": 0,
                 "bytes": 0,
@@ -86,6 +90,8 @@ def _collect(dirs: dict, cfg: dict) -> tuple[dict[str, dict], list[Path]]:
         elif cur["role"] != "assets" and role == "assets":
             # 同一个目录既是中央库又被某个环境引用时，按「Farm 库」显示
             cur["role"] = "assets"
+        if extra:
+            cur["extra"] = True
         if env and env not in cur["envs"]:
             cur["envs"].append(env)
 
@@ -105,11 +111,13 @@ def _collect(dirs: dict, cfg: dict) -> tuple[dict[str, dict], list[Path]]:
             add(rt["path"], rt.get("role") or "source", pdir.name)
 
     try:
-        libs, _fell = _paths.lib_roots(cfg)
+        # include_missing：失效的外部库登记要在界面上露出来，否则删不掉
+        libs, _fell = _paths.lib_roots(cfg, include_missing=True)
     except (OSError, ValueError):
         libs = []
     for r in libs:
-        add(str(r["path"]), "assets" if r.get("writable") else "external", None)
+        add(str(r["path"]), "assets" if r.get("writable") else "external", None,
+            extra=bool(r.get("extra")))
     return bins, pdirs
 
 
@@ -156,15 +164,18 @@ def build(dirs: dict, cfg: dict | None = None) -> dict:
             c["models"].sort(key=lambda m: (-m["bytes"], m["name"].lower()))
         item["cats"] = ordered
 
-    # 4) 按盘分组：盘符升序，组内体积降序（空库沉底）
+    # 4) 按盘分组：盘符升序，组内体积降序（失效库沉底）
     drives: dict[str, dict] = {}
     for item in bins.values():
         letter = (Path(item["path"]).drive or "?").upper().rstrip("\\")
         letter = letter or "?"
-        g = drives.setdefault(letter, {"drive": letter, "roots": [], "files": 0, "bytes": 0})
+        g = drives.setdefault(letter, {"drive": letter, "roots": [], "files": 0,
+                                      "bytes": 0, "missing": 0})
         g["roots"].append(item)
         g["files"] += item["files"]
         g["bytes"] += item["bytes"]
+        if item.get("missing"):
+            g["missing"] += 1
 
     groups = []
     for letter in sorted(drives):
@@ -172,18 +183,26 @@ def build(dirs: dict, cfg: dict | None = None) -> dict:
         g["roots"].sort(key=lambda r: (1 if r.get("missing") else 0, -r["bytes"], r["label"].lower()))
         groups.append(g)
 
-    total_files = sum(it["files"] for it in bins.values())
+    live = [it for it in bins.values() if it["exists"]]
+    gone = [it for it in bins.values() if not it["exists"]]
     return {
         "at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "drives": groups,
         "totals": {
             "drives": len(groups),
-            "roots": sum(1 for it in bins.values() if it["exists"]),
-            "files": total_files,
+            "roots": len(live),
+            "roots_missing": len(gone),
+            "files": sum(it["files"] for it in bins.values()),
             "bytes": sum(it["bytes"] for it in bins.values()),
             "envs": len(pdirs),
         },
     }
+
+
+def invalidate() -> None:
+    """丢掉内存缓存：库根登记变了（新增/移除）之后必须调，否则界面还拿旧账。"""
+    _CACHE["doc"] = None
+    _CACHE["at"] = 0.0
 
 
 def cached(dirs: dict, cfg: dict | None = None, fresh: bool = False, ttl: float = 300.0) -> dict:

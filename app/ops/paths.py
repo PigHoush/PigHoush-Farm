@@ -127,7 +127,7 @@ def lib_root(cfg: dict) -> tuple[Path, bool]:
     return data_dirs(cfg)["assets"], bool(raw)
 
 
-def lib_roots(cfg: dict) -> tuple[list[dict], bool]:
+def lib_roots(cfg: dict, include_missing: bool = False) -> tuple[list[dict], bool]:
     """所有模型库根：主库在前，外部库在后。**只读引用，原地不动。**
 
     为什么需要多个：模型通常散在多个位置（各整合包自带一份、旧机器留下的目录、
@@ -138,12 +138,15 @@ def lib_roots(cfg: dict) -> tuple[list[dict], bool]:
     - `path` / `label`：展开后的绝对路径与界面显示名（跨盘重名时自动加盘符）
     - `writable`：只有主库为 True。外部库一律只读挂载，下载器永不往那里写。
     - `extra`：是否来自 `assets.extra_roots`
+    - `missing`：该路径当前不存在（设置登记还在，目录已经没了）
 
-    外部库失效（盘符变了、目录被删）时**静默跳过不报错**，只从列表里消失；
-    是否回落由调用方决定怎么提示——启动路径判定不该因为一块外接盘不在就失败。
+    外部库失效（盘符变了、目录被删）时默认**跳过不报错**——挂载/启动判定不该
+    因为一块外接盘不在就失败。要展示"这条登记已经失效、请清理"的界面必须传
+    `include_missing=True`，否则记录会从列表里彻底消失、用户连删都找不到入口。
     """
     main, fell = lib_root(cfg)
-    out: list[dict] = [{"path": main, "label": "中央库", "writable": True, "extra": False}]
+    out: list[dict] = [{"path": main, "label": "中央库", "writable": True,
+                        "extra": False, "missing": not main.is_dir()}]
     seen = {_norm_key(main)}
     raw = (cfg.get("assets") or {}).get("extra_roots") or []
     if isinstance(raw, str):
@@ -153,13 +156,15 @@ def lib_roots(cfg: dict) -> tuple[list[dict], bool]:
         if not text:
             continue
         p = Path(expand(text, cfg))
-        if not p.is_dir():
+        alive = p.is_dir()
+        if not alive and not include_missing:
             continue
         key = _norm_key(p)
         if key in seen:
             continue
         seen.add(key)
-        out.append({"path": p, "label": _lib_label(p), "writable": False, "extra": True})
+        out.append({"path": p, "label": _lib_label(p), "writable": False,
+                    "extra": True, "missing": not alive})
     return out, fell
 
 

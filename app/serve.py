@@ -588,6 +588,77 @@ def save_extra_roots(cfg: dict, roots: list[str]) -> list[str]:
     return clean
 
 
+def remove_extra_root(cfg: dict, target: str) -> list[str]:
+    """从 config.json 的 `assets.extra_roots` 摘掉一条登记（**只动配置，不动目录**）。
+
+    为什么必须有这条通道：被删掉的目录扫不出来，界面上的勾选框里也就没有它，
+    于是"取消勾选"永远取消不到它——登记会一直躺在配置里。失效记录只能按路径
+    精确摘除，不能指望重新扫描来顺带清掉。
+    """
+    cfg_path = Path(cfg["_root"]) / "config.json"
+    try:
+        doc = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"读不了 config.json：{exc}") from exc
+    assets = doc.get("assets")
+    if not isinstance(assets, dict):
+        return []
+    raw = assets.get("extra_roots") or []
+    if isinstance(raw, str):
+        raw = [raw]
+    want = paths._norm_key(Path(paths.expand(target, cfg)))
+    keep: list[str] = []
+    gone: list[str] = []
+    for item in raw:
+        text = str(item or "").strip()
+        if not text:
+            continue
+        try:
+            key = paths._norm_key(Path(paths.expand(text, cfg)))
+        except (OSError, ValueError):
+            key = ""
+        if key == want:
+            gone.append(text)
+            continue
+        keep.append(text)
+    if not gone:
+        return []
+    assets["extra_roots"] = keep
+    doc["assets"] = assets
+    cfg_path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    live = cfg.setdefault("assets", {})
+    if isinstance(live, dict):
+        live["extra_roots"] = keep
+    return gone
+
+
+def _ask_directory(title: str, initial: str = "") -> str:
+    """在本机桌面弹一个系统选目录框，返回选中的绝对路径（取消返回空串）。
+
+    为什么要在服务端弹：浏览器 `<input webkitdirectory>` 只给相对文件列表，拿不到
+    可直接写进 config.json 的绝对路径。做法与 PigHoush Tela 的 `/api/pick-folder`
+    一致（tkinter `askdirectory` + 置顶）。请求线程会被阻塞到用户选完为止——
+    服务是 ThreadingHTTPServer，一请求一线程，不挡其他操作。
+    """
+    import tkinter as tk
+    from tkinter import filedialog
+
+    root = tk.Tk()
+    try:
+        root.withdraw()
+        root.wm_attributes("-topmost", True)
+        kwargs: dict = {"title": title or "选目录", "mustexist": True}
+        if initial and Path(initial).is_dir():
+            kwargs["initialdir"] = str(Path(initial))
+        chosen = filedialog.askdirectory(parent=root, **kwargs)
+    finally:
+        try:
+            root.destroy()
+        except Exception:  # noqa: BLE001 — 关窗失败不该把请求变成 500
+            pass
+    return str(chosen or "").replace("/", "\\")
+
+
 # 启动单独一本账：启动是「一次性动作 + 结果」，不是装包那种带 rows 的批次任务。
 # 混进 web_job.json 会把上一次「工作流安装结果」的 rows 冲掉（前端那个面板就直接空了），
 # 所以另放 state\start_job.json，由 /api/job 作为 start 字段附送给界面。
@@ -1552,7 +1623,9 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/api/assets/roots":
             # 当前生效的模型库根（主库 + 外部库）与最近一次扫描结果。
             # 这里只列目录名、不算体积：资产页真正的体积账在 /api/assets。
-            roots, fell = paths.lib_roots(cfg)
+            # include_missing=True：被删掉的外部库根也要列出来，否则登记还在、界面
+            # 上却找不到它，用户没有入口清理这条失效记录。
+            roots, fell = paths.lib_roots(cfg, include_missing=True)
             items = []
             for r in roots:
                 p: Path = r["path"]
@@ -1566,6 +1639,7 @@ class Handler(BaseHTTPRequestHandler):
                     "writable": bool(r["writable"]),
                     "extra": bool(r["extra"]),
                     "exists": p.is_dir(),
+                    "missing": not p.is_dir(),
                     "categories": cats,
                 })
             self._json({"ok": True, "roots": items, "main_fallback": fell,
@@ -1724,6 +1798,7 @@ class Handler(BaseHTTPRequestHandler):
                         "/api/lib/intake", "/api/lib/queue", "/api/lib/queue/ctl",
                         "/api/wfpeek",
                         "/api/assets/scan", "/api/assets/roots",
+                        "/api/pick-folder",
                         "/api/modelfile",
                         "/api/reveal",
                         "/api/uvboot")  # 不属于某个环境的全局动作（入库规划/入库是跨环境的；wfpeek 是还没建环境时先看工作流；拉 ComfyUI 源码与补 uv 是给还没有环境的机器用的；reveal 带 what=all 时没有 name）
@@ -1872,6 +1947,41 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "msg": "请求体不是合法 JSON"}, 400)
                 return
             roots = body.get("roots")
+            remove = str(body.get("remove") or "").strip()
+            add = body.get("add")
+            if remove:
+                # 移除一条失效登记：目录本来就不在了，这里只摘配置里的路径，不碰磁盘。
+                try:
+                    gone = remove_extra_root(cfg, remove)
+                except (OSError, ValueError) as exc:
+                    self._json({"ok": False, "msg": f"移除登记失败：{exc}"}, 400)
+                    return
+                if not gone:
+                    self._json({"ok": False, "msg": "配置里没有这条外部库登记（可能已经移除过）"}, 404)
+                    return
+                modellib.invalidate()
+                self._json({"ok": True, "removed": gone,
+                            "note": "已从配置摘掉这条库根登记，磁盘上没有删任何文件。"
+                                    "到环境页点「重挂库」让 extra_model_paths.yaml 同步。"})
+                return
+            if add is not None:
+                # 追加一条登记（选目录加库用）。追加而不是覆盖：扫描只扫了一个目录，
+                # 全量覆盖会把没参与这次扫描的已登记库一起冲掉。
+                if not isinstance(add, list):
+                    self._json({"ok": False, "msg": "add 必须是路径数组"}, 400)
+                    return
+                cur = (cfg.get("assets") or {}).get("extra_roots") or []
+                if isinstance(cur, str):
+                    cur = [cur]
+                try:
+                    clean = save_extra_roots(cfg, [str(x) for x in cur] + [str(x) for x in add])
+                except ValueError as exc:
+                    self._json({"ok": False, "msg": str(exc)}, 400)
+                    return
+                modellib.invalidate()
+                self._json({"ok": True, "extra_roots": clean,
+                            "note": "已加入配置。到环境页点「重挂库」后重启 ComfyUI 才会挂上这些库。"})
+                return
             if not isinstance(roots, list):
                 self._json({"ok": False, "msg": "roots 必须是路径数组"}, 400)
                 return
@@ -1880,8 +1990,27 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._json({"ok": False, "msg": str(exc)}, 400)
                 return
+            modellib.invalidate()
             self._json({"ok": True, "extra_roots": clean,
                         "note": "已写入配置。到环境页点「重挂库」后重启 ComfyUI 才会挂上这些库。"})
+            return
+
+        if u.path == "/api/pick-folder":
+            # 服务端在桌面弹系统选目录框（与 PigHoush Tela 的 /api/pick-folder 同款）。
+            # 会阻塞这次请求直到用户选完或取消，一请求一线程，不挡别的操作。
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads((self.rfile.read(length) or b"{}").decode("utf-8"))
+            except ValueError:
+                body = {}
+            title = str(body.get("title") or "选一个目录")
+            initial = str(body.get("initial") or "")
+            try:
+                chosen = _ask_directory(title, initial)
+            except Exception as exc:  # noqa: BLE001 — 没桌面/没 tk 都要能报出来
+                self._json({"ok": False, "msg": f"弹不出选目录框：{type(exc).__name__} {exc}"}, 500)
+                return
+            self._json({"ok": True, "cancelled": not chosen, "path": chosen})
             return
 
         if u.path == "/api/lib/intake":

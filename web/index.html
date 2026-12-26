@@ -169,6 +169,9 @@
   .ml-drive b{font-size:13.5px;color:var(--dy-text);font-weight:600}
   .ml-drive .ln{flex:1 1 auto;height:1px;background:var(--dy-hairline);align-self:center}
   .ml-lib{border:1px solid var(--dy-hairline);border-radius:4px;margin-bottom:8px}
+  /* 失效的库根：目录已经不在了，整条压暗、左侧留一道警示边，避免和真库混在一起数 */
+  .ml-lib.dead{border-color:rgba(224,178,90,.45);background:rgba(224,178,90,.05)}
+  .ml-lib.dead .nm{color:var(--dy-text-dim)}
   .ml-lib > .h{display:flex;align-items:center;gap:8px;padding:7px 10px;cursor:pointer;flex-wrap:wrap}
   .ml-lib > .h:hover{background:rgba(127,168,224,.07)}
   .ml-lib .nm{font-family:ui-monospace,Consolas,monospace;font-size:12.5px;font-weight:600;word-break:break-all}
@@ -642,9 +645,11 @@
 
     <section class="card" id="cardModelLib" data-view="modellib">
       <h2>模型库 <span class="summary" style="font-weight:400">本机每个盘上的模型库：在哪、多大、被哪些工作流挂着。只读引用，不复制不移动</span>
-        <button class="btn xs" id="btnMlScan" style="margin-left:8px" title="重新扫一遍各库的分类与体积。平时复用 5 分钟内的结果，这里强制重扫（约 0.2 秒）">重扫</button>
+        <button class="btn xs" id="btnMlPick" style="margin-left:8px" title="在桌面弹系统选目录框，只扫你选中的那一个目录（不扫全盘），扫到像模型库的子目录后勾选加入">选目录加库</button>
+        <button class="btn xs" id="btnMlScan" style="margin-left:6px" title="重新扫一遍各库的分类与体积。平时复用 5 分钟内的结果，这里强制重扫（约 0.2 秒）">重扫</button>
       </h2>
       <div class="summary" id="mlSum" style="margin:0 0 10px">切换到本页时自动清点</div>
+      <div id="mlAddBox" style="margin:0 0 10px"></div>
       <div id="mlBody" class="empty" style="padding:6px 0">—</div>
     </section>
 
@@ -1150,22 +1155,36 @@ async function loadModelLib(fresh) {
   render();   // 侧栏「模型库 N 库」跟着刷新
 }
 
+// 库根失效时说清"该怎么办"：三种来源的失效处理方式完全不同，不能都只挂个红标
+function mlMissNote(r) {
+  if (r.role === 'external') return '登记还在 config.json 里，目录已经不在了。这不是模型被删，是这条库根记录过期了——点右边「移除登记」清掉它，不会动任何文件。';
+  if (r.role === 'assets') return '中央库目录不存在：config.json 的 assets.library 指向了一个不存在的路径，模型下载会落到回落目录。';
+  return '挂这个库的整合包 models 目录已经不在了：重挂来源包，或者把这些工作流环境删掉。';
+}
+
 function mlLibHtml(r) {
   const roleCls = r.role === 'assets' ? 'pk' : (r.role === 'external' ? 'use' : 'src');
   const miss = r.missing ? ' <span class="bdg warn">目录不在了</span>' : '';
   const who = (r.envs && r.envs.length) ? `被 ${r.envs.map(esc).join('、')} 引用` : '没有工作流挂它';
   // 中央库空着时要说明一句，否则"6 个库 736.8 GB"下面挂一个「0 个 · 0 MB」的中央库很费解
-  const emptyMain = (r.role === 'assets' && !r.files)
+  const emptyMain = (r.role === 'assets' && !r.files && !r.missing)
     ? '还没往里放模型：各工作流的模型现在都来自整合包自带的库，想集中管理再往这里收'
     : '';
-  return `<div class="ml-lib" data-path="${esc(r.path)}">
+  // 失效的库根：能不能移除，取决于是谁登记的——只有 config 的外部库登记能就地摘掉
+  const rmBtn = (r.missing && r.role === 'external')
+    ? `<button class="btn xs ml-rm" data-path="${esc(r.path)}" title="只从 config.json 摘掉这条路径，不删任何文件">移除登记</button>`
+    : '';
+  const openBtn = r.missing ? ''
+    : `<button class="btn xs ml-open" data-path="${esc(r.path)}">打开目录</button>`;
+  return `<div class="ml-lib${r.missing ? ' dead' : ''}" data-path="${esc(r.path)}">
     <div class="h"><span class="ml-arrow">▸</span><span class="nm">${esc(r.label)}</span>
       <span class="bdg ${roleCls}">${esc(r.role_text)}</span>${miss}
       <span class="grow"></span>
       <span class="meta">${r.files} 个 · ${fmtGB(r.bytes / 1073741824)}</span>
-      <button class="btn xs ml-open" data-path="${esc(r.path)}">打开目录</button></div>
+      ${rmBtn}${openBtn}</div>
     <div class="pth">${esc(r.path)}</div>
     <div class="ml-body"><div class="ml-envs">${who}${emptyMain ? '<br>' + emptyMain : ''}</div>
+      ${r.missing ? `<div class="ml-envs" style="color:var(--dy-warn,#e0b25a)">${mlMissNote(r)}</div>` : ''}
       ${(r.cats || []).map(c => `<div class="ml-cat" data-path="${esc(r.path)}" data-cat="${esc(c.name)}">
         <span class="ml-arrow">▸</span><span class="cn">${esc(c.name)}</span>
         <span class="cv">${c.files} 个 · ${fmtGB(c.bytes / 1073741824)}</span></div>
@@ -1184,13 +1203,17 @@ function mlRender() {
     return;
   }
   const t = mlDoc.totals || {};
+  const missSum = t.roots_missing
+    ? `<span style="margin-left:12px;color:#e0b25a">· <b>${t.roots_missing}</b> 条库根已失效（目录被删，登记还在，可逐条移除）</span>`
+    : '';
   sum.innerHTML = `<b>${t.roots}</b> 个库 · <b>${t.files}</b> 个模型 · <b>${fmtGB((t.bytes || 0) / 1073741824)}</b>`
-    + `<span style="margin-left:12px;color:var(--dy-text-dim)">· ${t.envs} 个工作流在引用 · 同一份字节只算一次 · 清点于 ${esc(mlDoc.at)}</span>`;
+    + `<span style="margin-left:12px;color:var(--dy-text-dim)">· ${t.envs} 个工作流在引用 · 同一份字节只算一次 · 清点于 ${esc(mlDoc.at)}</span>`
+    + missSum;
   const drives = mlDoc.drives || [];
   if (!drives.length) { body.className = 'empty'; body.textContent = '没找到模型库根'; return; }
   body.className = '';
   body.innerHTML = drives.map(g => `<div class="ml-drive"><b>${esc(g.drive)}</b>`
-    + `<span>${g.roots.length} 个库 · ${fmtGB(g.bytes / 1073741824)}</span><span class="ln"></span></div>`
+    + `<span>${g.roots.length} 个库${g.missing ? `（其中 ${g.missing} 个已失效）` : ''} · ${fmtGB(g.bytes / 1073741824)}</span><span class="ln"></span></div>`
     + g.roots.map(mlLibHtml).join('')).join('');
 
   body.querySelectorAll('.ml-lib').forEach(el => {
@@ -1218,6 +1241,35 @@ function mlRender() {
   body.querySelectorAll('.ml-open').forEach(b => {
     b.onclick = ev => { ev.stopPropagation(); revealLib(b.dataset.path); };
   });
+  body.querySelectorAll('.ml-rm').forEach(b => {
+    b.onclick = ev => { ev.stopPropagation(); removeLibRoot(b.dataset.path, b); };
+  });
+}
+
+// 移除一条已失效的外部库登记：只写 config.json，磁盘一个文件都不动
+async function removeLibRoot(p, btn) {
+  if (!confirm('从配置里移除这条库根登记？\n\n' + p
+    + '\n\n只删 config.json 里这一条记录，磁盘上不会删任何文件。')) return;
+  if (btn) { btn.disabled = true; btn.textContent = '移除中…'; }
+  let d;
+  try {
+    d = await (await fetch('/api/assets/roots', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ remove: p }),
+    })).json();
+  } catch (e) {
+    alert('移除失败：' + e.message);
+    if (btn) { btn.disabled = false; btn.textContent = '移除登记'; }
+    return;
+  }
+  if (!d.ok) {
+    alert(d.msg || '移除失败');
+    if (btn) { btn.disabled = false; btn.textContent = '移除登记'; }
+    return;
+  }
+  assetsLoaded = false;
+  if (document.getElementById('libRootsBox')) loadLibRoots();
+  await loadModelLib(true);
 }
 
 // 打开库根：后端只放行已登记的根，任意路径一律 400
@@ -1228,10 +1280,121 @@ async function revealLib(p) {
   } catch (e) { alert('打不开目录：' + e.message); }
 }
 
+// ---- 选目录加库：桌面弹系统选目录框 → 只扫这一个目录 → 勾选加入（不扫全盘） ----
+// 为什么不扫全盘：整机 BFS 几十秒还可能扫到一堆无关 models；用户心里有明确的位置，
+// 让他自己指一个目录，两层深扫几秒就出结果。做法与 PigHoush Tela 的 /api/pick-folder 同款。
+let mlAddHits = [];
+
+async function pickLibDir() {
+  const b = document.getElementById('btnMlPick');
+  const box = document.getElementById('mlAddBox');
+  if (b) { b.disabled = true; b.textContent = '等你在桌面选目录…'; }
+  let path = '';
+  try {
+    const d = await (await fetch('/api/pick-folder', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '选一个目录：扫它下面像 ComfyUI 模型库的子目录' }),
+    })).json();
+    if (!d.ok) throw new Error(d.msg || '选目录框没弹出来');
+    if (d.cancelled) { if (box) box.innerHTML = ''; return; }
+    path = d.path;
+  } catch (e) {
+    alert('选目录失败：' + e.message);
+    return;
+  } finally {
+    if (b) { b.disabled = false; b.textContent = '选目录加库'; }
+  }
+  mlAddHits = [];
+  if (box) box.innerHTML = `<div class="summary">正在扫 ${esc(path)} …（只读，几秒）</div>`;
+  try {
+    const r = await (await fetch('/api/assets/scan', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roots: [path], depth: 3 }),
+    })).json();
+    if (!r.ok) throw new Error(r.msg || '扫描没起来');
+  } catch (e) {
+    if (box) box.innerHTML = `<div class="summary">扫描失败：${esc(String(e.message || e))}</div>`;
+    return;
+  }
+  pollScanForAdd(path);
+}
+
+function pollScanForAdd(root) {
+  const box = document.getElementById('mlAddBox');
+  if (!box) return;
+  let ticks = 0;
+  const tick = async () => {
+    ticks += 1;
+    let d = null;
+    try { d = await (await fetch('/api/assets/roots', { cache: 'no-store' })).json(); } catch (e) { /* 下一轮再试 */ }
+    const sc = (d && d.scan) || {};
+    if ((d && d.scanning) || sc.status === 'running') {
+      if (ticks > 90) { box.innerHTML = '<div class="summary">扫描太久没结束，稍后再点一次「选目录加库」</div>'; return; }
+      box.innerHTML = `<div class="summary">正在扫 ${esc(root)} …（${ticks * 2}s，只读，可以继续别的操作）</div>`;
+      setTimeout(tick, 2000);
+      return;
+    }
+    if (sc.status === 'error') { box.innerHTML = `<div class="summary">扫描失败：${esc(sc.msg || '未知错误')}</div>`; return; }
+    const have = new Set(((d && d.roots) || []).filter(r => r.extra).map(r => libNorm(r.path)));
+    // 只认这次扫描范围内的命中：libscan.json 是全机扫描的历史结果，会带别的目录
+    const all = (sc.hits || []).filter(h => libNorm(h.path).startsWith(libNorm(root)));
+    mlAddHits = all.filter(h => !have.has(libNorm(h.path)));
+    renderAddBox(root, all);
+  };
+  tick();
+}
+
+function renderAddBox(root, all) {
+  const box = document.getElementById('mlAddBox');
+  if (!box) return;
+  if (!all.length) {
+    box.innerHTML = `<div class="pf-row"><span class="mk">!</span><span class="dt">在 <span class="mono">${esc(root)}</span> 下面没扫到像模型库的目录。
+      判据是有 diffusion_models / checkpoints / loras 这类分类子目录。可以直接把 <span class="mono">…\\ComfyUI\\models</span> 选进来，或换个上层目录。</span></div>`;
+    return;
+  }
+  if (!mlAddHits.length) {
+    box.innerHTML = `<div class="pf-row"><span class="mk">✓</span><span class="dt">这次扫到的 ${all.length} 个目录都已经登记过了，不用再加。</span></div>`;
+    return;
+  }
+  box.innerHTML = `<div class="summary" style="margin:0 0 4px">在 ${esc(root)} 下扫到 ${all.length} 个模型库目录，其中 ${mlAddHits.length} 个还没登记（勾上加入，只读挂载，不复制不移动）</div>`
+    + `<table class="pt"><thead><tr><th style="width:34px"></th><th>模型目录</th><th>体积</th><th>分类</th></tr></thead><tbody>`
+    + mlAddHits.map((h, i) => `<tr>
+        <td><input type="checkbox" class="mladd" data-i="${i}" checked></td>
+        <td class="mono" style="word-break:break-all">${esc(h.path)}</td>
+        <td class="mono">${h.gb} GB</td>
+        <td class="mono" style="font-size:11px;color:var(--dy-text-dim)">${(h.categories || []).length}</td>
+      </tr>`).join('')
+    + `</tbody></table><div style="margin:6px 0 0"><button class="btn xs primary" id="btnMlAdd">加入模型库</button>
+        <button class="btn xs" id="btnMlAddCancel" style="margin-left:6px">取消</button>
+        <span class="summary" style="margin-left:8px">加入后到环境页点「重挂库」让 ComfyUI 看见</span></div>`;
+  document.getElementById('btnMlAdd').onclick = addPickedLibs;
+  document.getElementById('btnMlAddCancel').onclick = () => { mlAddHits = []; box.innerHTML = ''; };
+}
+
+async function addPickedLibs() {
+  const box = document.getElementById('mlAddBox');
+  const picks = [...document.querySelectorAll('.mladd:checked')].map(x => mlAddHits[+x.dataset.i].path);
+  if (!picks.length) { if (box) box.innerHTML = '<div class="summary">一个都没勾选</div>'; return; }
+  let d;
+  try {
+    d = await (await fetch('/api/assets/roots', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ add: picks }),
+    })).json();
+  } catch (e) { alert('加入失败：' + e.message); return; }
+  if (!d.ok) { alert(d.msg || '加入失败'); return; }
+  mlAddHits = [];
+  if (box) box.innerHTML = `<div class="pf-row"><span class="mk">✓</span><span class="dt">已加入 ${picks.length} 个模型库：<span class="mono">${picks.map(esc).join('<br>')}</span></span></div>`;
+  assetsLoaded = false;
+  await loadModelLib(true);
+}
+
 // 给 switchView 用的门把手（见上面 TDZ 那段注释）
 window.mlReady = () => { if (!mlFetched) loadModelLib(); };
 const btnMlScan = document.getElementById('btnMlScan');
 if (btnMlScan) btnMlScan.onclick = () => loadModelLib(true);
+const btnMlPick = document.getElementById('btnMlPick');
+if (btnMlPick) btnMlPick.onclick = pickLibDir;
 // 刷新后停在模型库页时，补一次清点
 if (curView === 'modellib') loadModelLib();
 
@@ -1266,7 +1429,9 @@ async function loadLibRoots() {
         <span class="mono" style="font-size:11px;color:var(--dy-text-dim);word-break:break-all">${esc(r.path)}</span>
         <span class="bdg">${(r.categories || []).length} 个分类</span>
         ${r.extra ? '<span class="bdg">外部·只读</span>' : ''}
-        ${r.exists ? '' : '<span class="bdg" style="color:#e0b25a">目录不存在</span>'}
+        ${r.exists ? '' : '<span class="bdg" style="color:#e0b25a">目录不在了</span>'}
+        ${(!r.exists && r.extra) ? `<button class="btn xs ml-rm" data-path="${esc(r.path)}" style="margin-left:6px" title="只从 config.json 摘掉这条路径，不删任何文件">移除登记</button>` : ''}
+        ${(!r.exists && !r.extra) ? '<span class="summary" style="margin-left:6px">主库路径不存在：改 config.json 的 assets.library</span>' : ''}
       </span>
     </div>`).join('') || '<div class="summary">还没有任何模型库根</div>';
 
@@ -1275,20 +1440,26 @@ async function loadLibRoots() {
     scanBlock = '<div class="summary">正在扫描本机目录…（只读，几秒到一分钟，期间可以继续别的操作）</div>';
   } else if (scan.status === 'done') {
     const have = new Set(cur.filter(r => r.extra).map(r => libNorm(r.path)));
-    const hits = scan.hits || [];
-    scanBlock = `<div class="summary" style="margin:6px 0 4px">扫描完成：${hits.length} 个候选（访问 ${scan.visited_dirs} 个目录，${scan.elapsed_sec}s${scan.partial ? '，未扫完' : ''}）</div>`
+    const all = scan.hits || [];
+    // 已登记的不再出现在候选里：加入只走 append、移除只走行末的「移除登记」，
+    // 两边都不做"全量覆盖"，这样一次只扫一个盘也不会把别的库冲掉。
+    const hits = all.filter(h => !have.has(libNorm(h.path)));
+    const known = all.length - hits.length;
+    scanBlock = `<div class="summary" style="margin:6px 0 4px">扫描完成：${all.length} 个候选（访问 ${scan.visited_dirs} 个目录，${scan.elapsed_sec}s${scan.partial ? '，未扫完' : ''}）`
+      + (known ? `，其中 ${known} 个已经登记过` : '') + '</div>'
       + (hits.length
         ? `<table class="pt"><thead><tr><th style="width:34px"></th><th>模型目录</th><th>体积</th><th>分类</th></tr></thead><tbody>`
           + hits.map(h => `<tr>
-              <td><input type="checkbox" class="libpick" value="${esc(h.path)}" ${have.has(libNorm(h.path)) ? 'checked' : ''}></td>
+              <td><input type="checkbox" class="libpick" value="${esc(h.path)}" checked></td>
               <td class="mono" style="word-break:break-all">${esc(h.path)}</td>
               <td class="mono">${h.gb} GB</td>
               <td class="mono" style="font-size:11px;color:var(--dy-text-dim)">${(h.categories || []).length}</td>
             </tr>`).join('')
           + '</tbody></table>'
-          + `<div style="margin:6px 0 0"><button class="btn xs primary" id="btnLibSave">保存勾选</button>
-               <span class="summary" style="margin-left:8px">勾上 = 只读挂载，不复制、不移动任何模型文件</span></div>`
-        : '<div class="summary">没扫到像模型库的目录。可以把范围改成某个盘再扫，或直接编辑 config.json 的 assets.extra_roots。</div>');
+          + `<div style="margin:6px 0 0"><button class="btn xs primary" id="btnLibSave">加入勾选的库</button>
+               <span class="summary" style="margin-left:8px">勾上 = 只读挂载，不复制、不移动任何模型文件；要移除已登记的库用行末「移除登记」</span></div>`
+        : (known ? '<div class="summary">这次扫到的目录都已经登记过了，没有新候选。</div>'
+                 : '<div class="summary">没扫到像模型库的目录。可以在模型库页点「选目录加库」直接指定一个目录，或把范围改成某个盘再扫。</div>'));
   } else if (scan.status === 'error') {
     scanBlock = `<div class="summary">扫描失败：${esc(scan.msg || '未知错误')}</div>`;
   }
@@ -1307,6 +1478,9 @@ async function loadLibRoots() {
   if (bs) bs.onclick = startLibScan;
   const sv = document.getElementById('btnLibSave');
   if (sv) sv.onclick = saveLibRoots;
+  box.querySelectorAll('.ml-rm').forEach(b => {
+    b.onclick = () => removeLibRoot(b.dataset.path, b);
+  });
 
   if (scanning && !libScanTimer) libScanTimer = setInterval(loadLibRoots, 2500);
   if (!scanning && libScanTimer) { clearInterval(libScanTimer); libScanTimer = null; }
@@ -1328,17 +1502,21 @@ async function startLibScan() {
 
 async function saveLibRoots() {
   const picks = [...document.querySelectorAll('.libpick:checked')].map(x => x.value);
+  if (!picks.length) { alert('一个都没勾选'); return; }
   try {
+    // 用 add（追加）而不是 roots（全量覆盖）：扫描往往只覆盖一个盘，
+    // 覆盖式保存会把这次没扫到的已登记库一起冲掉。
     const d = await (await fetch('/api/assets/roots', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ roots: picks }),
+      body: JSON.stringify({ add: picks }),
     })).json();
-    if (!d.ok) { alert(d.msg || '保存失败'); return; }
-    alert(d.note || '已保存');
+    if (!d.ok) { alert(d.msg || '加入失败'); return; }
+    alert(d.note || '已加入');
     assetsLoaded = false;   // 库根变了，资产账下次重算
     loadLibRoots();
+    if (curView === 'modellib') loadModelLib(true);
   } catch (e) {
-    alert('保存失败：' + e);
+    alert('加入失败：' + e);
   }
 }
 
