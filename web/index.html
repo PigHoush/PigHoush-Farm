@@ -59,11 +59,20 @@
   .la-preset{display:inline-block;margin:0 6px 6px 0}
   /* 启动常改项：第一屏只放这几行，全部开关收进 .la-all */
   .la-quick{margin:4px 0 2px}
-  .la-qrow{display:flex;align-items:flex-start;gap:16px;padding:10px 0;border-bottom:1px dashed var(--dy-hairline)}
+  .la-qrow{display:flex;flex-wrap:wrap;align-items:flex-start;gap:4px 16px;padding:6px 0;border-bottom:1px dashed var(--dy-hairline)}
   .la-qrow:last-child{border-bottom:0}
   .la-qlabel{flex:0 0 170px;font-size:12.5px;font-weight:700;line-height:1.6}
-  .la-qhint{display:block;font-weight:400;color:var(--dy-text-mid);font-size:11.5px;margin-top:3px;line-height:1.55}
+  /* 取值单独一列，说明在宽屏下吃满右侧（原来说明锁死在 170px 的名字列里，右侧一片空白） */
+  .la-qbd{flex:0 0 auto;line-height:1.6}
+  .la-qhint{display:block;flex:1 1 100%;font-weight:400;color:var(--dy-text-mid);font-size:11.5px;margin-left:186px;line-height:1.6}
   .la-qnote{display:block;font-weight:400;color:var(--dy-accent);font-size:11.5px;margin-top:3px}
+  /* 宽屏时启动常改项一行三列：名字 / 取值 / 说明。必须放在上面几条基础规则之后 ——
+     同优先级下后出现的胜出，写在前面会被 flex-wrap:wrap 与 margin-left:186px 反覆盖。 */
+  @container (min-width:900px){
+    .la-qrow{flex-wrap:nowrap;align-items:baseline}
+    .la-qbd{min-width:348px}
+    .la-qhint{flex:1 1 auto;margin-left:0;margin-top:0}
+  }
   .la-seg{display:flex;flex-wrap:wrap;gap:6px;flex:1;min-width:0}
   .la-segb{background:var(--dy-slot);border:1px solid var(--dy-hairline);color:var(--dy-text-mid);
     border-radius:3px;padding:5px 12px;font-size:12.5px;cursor:pointer;transition:background .12s,color .12s,border-color .12s}
@@ -4721,8 +4730,9 @@ function renderQuick(item) {
   }
   const note = (item.kind === 'choice' && st >= 0 && item.options[st] && item.options[st].note)
     ? `<span class="la-qnote">${item.options[st].note}</span>` : '';
-  return `<div class="la-qrow"><div class="la-qlabel">${item.label}${note}`
-    + `<span class="la-qhint">${item.hint || ''}</span></div>${ctrl}</div>`;
+  return `<div class="la-qrow"><div class="la-qlabel">${item.label}${note}</div>`
+    + `<div class="la-qbd">${ctrl}</div>`
+    + `<span class="la-qhint">${item.hint || ''}</span></div>`;
 }
 
 // profile.toml 被手改坏时后端 read_launch 会返回 broken=true，界面显示为空。
