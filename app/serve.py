@@ -1875,10 +1875,18 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if u.path == "/api/start":
+            # 显存被占时不再硬拒：先回 need_confirm，由前端问一句「仍要启动？」，
+            # 确认后带 force=1 再来。原来的硬拒会让「另一个环境在跑」「浏览器占掉 3 GB」
+            # 这两类很常见的情况在网页上完全走不通，而 CLI 的 start 本来就是提示后继续。
+            # 带 cfg 才读得到 config.json 的 launch.gpu_busy_mb。
             busy = launch.gpu_busy(cfg)
-            if busy:
-                self._json({"ok": False, "msg": f"GPU 状态检查未通过：{busy}"}, 409)
+            force = (qs.get("force") or [""])[0] == "1"
+            if busy and not force:
+                self._json({"ok": False, "need_confirm": True,
+                            "msg": f"显存已被占用：{busy}"}, 409)
                 return
+            if busy and force:
+                paths.log(cfg, f"web start {name} 用户确认后强制启动（{busy}）")
 
             def run() -> None:
                 notes: list[str] = []

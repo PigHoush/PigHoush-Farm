@@ -255,26 +255,33 @@ def write_extra_model_paths(dirs: dict, profile_dir: Path, scan: dict, cfg: dict
     lib_cats = sorted({p.name for p in lib.iterdir() if p.is_dir()}) if lib.is_dir() else list(LIB_CATS)
     lib_keys = list(LIB_CATS) + [c for c in lib_cats if c not in LIB_CATS]
     has_files = lib.is_dir() and any(True for p in lib.rglob("*") if p.is_file())
-    lines += [
+    # 中央库这一段先收进 assets_block，**排在外部库之后**再拼进 lines。
+    # 原因（2026-12-24 实测）：ComfyUI 按 yaml 里 base 出现的先后找文件，同名的
+    # 「先出现者胜」。中央库和外部库常有一模一样的文件（整合包自带一份、早年又
+    # 往中央库拷过一份），若中央库写在前，用户勾了外部库、日志里读的还是中央库，
+    # 「我用的是那个整合包的模型」就落不到实处。用户主动勾选的库优先级更高。
+    assets_block = [
         "",
         "# 中央库根（下载器落盘位置）：同内容多路径已由 linkpool 摊平成 hardlink。",
         "# 与来源包同名类别会同时被扫到，ComfyUI 按 base 顺序择一，不会重复加载。",
+        "# 本段排在外部库之后：同名文件优先取外部库那份，中央库只兜底外部库没有的。",
     ]
     if not has_files:
-        lines.append("# 库现在还空着：往库里下一份模型并重启 ComfyUI 就能看见。")
-    lines += [
+        assets_block.append("# 库现在还空着：往库里下一份模型并重启 ComfyUI 就能看见。")
+    assets_block += [
         "farm_assets:",
         f'    base_path: "{lib.as_posix()}"',
     ]
     for cat in lib_keys:
-        lines.append(f"    {cat}: {cat}")
+        assets_block.append(f"    {cat}: {cat}")
 
     # 外部模型库：只读挂载，原地不动。
     # 为什么不复制进中央库：模型常在多个位置各有一份（各整合包自带、旧目录残留、
     # 公共库放在别的盘），整份拷进来既费空间又会造成版本分叉。Farm 只把路径交给
     # ComfyUI 读，源文件一个字节都不动，撤掉勾选也只是从 yaml 里消失。
     # 类别只写「实际存在且 ComfyUI 认识」的，避免多余 key 在启动日志里刷告警。
-    lines += ["", "# 外部模型库（只读挂载：Farm 不复制、不改动其中任何文件）"]
+    lines += ["", "# 外部模型库（只读挂载：Farm 不复制、不改动其中任何文件）",
+              "# 排在中央库之前：同名文件优先取这里。" ]
     if len(roots) == 1:
         lines.append("# 暂无外部库。在「资产库」页扫描本机模型目录、勾选后重新挂库即可出现在这里。")
     for idx, root in enumerate(roots[1:], start=1):
@@ -286,6 +293,8 @@ def write_extra_model_paths(dirs: dict, profile_dir: Path, scan: dict, cfg: dict
         lines.append(f'    base_path: "{ext.as_posix()}"')
         for cat in cats:
             lines.append(f"    {cat}: {cat}")
+
+    lines += assets_block
 
     path = profile_dir / "base" / "extra_model_paths.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -198,7 +198,8 @@ def start(cfg: dict, dirs: dict, name: str, wait_sec: int = 240,
             )
         raise SystemExit(f"端口 {port} 已被占用（查不到占用进程），先停掉占用者或改清单里的 port")
 
-    busy = gpu_busy()
+    busy = gpu_busy(cfg)   # 必须带 cfg：不带就读不到 config.json 的 launch.gpu_busy_mb，
+                           # 设了也当没设（此前这条路径一直吃默认阈值，2026-12-26 修）
     if busy:
         note(f"注意：{busy}（继续启动，仅加载阶段占显存）")
 

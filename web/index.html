@@ -2908,7 +2908,7 @@ async function load() {
 }
 document.getElementById('btnOvRefresh').onclick = loadOverview;
 
-function act(kind) {
+async function act(kind) {
   if (!selected) return;
   const btn = document.getElementById(kind === 'start' ? 'btnStart' : 'btnStop');
   btn.disabled = true;
@@ -2920,11 +2920,33 @@ function act(kind) {
   hint.textContent =
     kind === 'start' ? '已提交启动：依赖探测约 20 秒 → 拉起进程 → 等待就绪（共 1–4 分钟）' : '正在停止 …';
   const who = selected;
-  fetch(`/api/${kind}?name=${encodeURIComponent(who)}`, { method: 'POST' })
-    .then(r => r.json())
-    .then(d => { hint.textContent = d.msg || ''; if (kind === 'start' && d.ok) watchStart(who); })
-    .catch(e => { hint.textContent = '请求失败：' + e.message; window.startBusy = false; })
-    .finally(() => setTimeout(load, 1200));
+  const post = (extra) =>
+    fetch(`/api/${kind}?name=${encodeURIComponent(who)}${extra || ''}`, { method: 'POST' }).then(r => r.json());
+  try {
+    let d = await post('');
+    // 显存被别的程序占着时后端不再硬拦，先回 need_confirm 让这里问一句：
+    // 确认了带 force=1 再来。以前是直接红字「GPU 状态检查未通过」，
+    // 只要另一个环境在跑、或浏览器/微信经 WDDM 占了几个 G，网页上就彻底启动不了，
+    // 而命令行的 start 本来就是提示后继续，两边行为不该不一致。
+    if (d && d.need_confirm) {
+      const go = confirm(`${d.msg}\n\n现在启动会和它抢显存，可能两边都变慢，或加载时直接 OOM 失败。仍要启动吗？`);
+      if (!go) {
+        hint.textContent = '已取消启动（显存仍被占用）';
+        btn.disabled = false;
+        window.startBusy = false;
+        window.startEnv = '';
+        return;
+      }
+      d = await post('&force=1');
+    }
+    hint.textContent = d.msg || '';
+    if (kind === 'start' && d.ok) watchStart(who);
+  } catch (e) {
+    hint.textContent = '请求失败：' + e.message;
+    window.startBusy = false;
+  } finally {
+    setTimeout(load, 1200);
+  }
 }
 
 // 启动是后台线程跑的，1–4 分钟都可能：后端每 2 秒把「现在走到哪一步」刷进 start job，
