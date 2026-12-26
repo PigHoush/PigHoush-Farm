@@ -1576,6 +1576,16 @@ class Handler(BaseHTTPRequestHandler):
                         "job": {"kind": job.get("kind"), "status": job.get("status"),
                                 "msg": job.get("msg"), "step": job.get("step"),
                                 "current": job.get("current")}})
+        elif u.path == "/api/outputs/orphans":
+            # 成片目录里没有环境认领的那些：删环境留下的、建环境前就存在的。
+            # 不给入口的话，它们既不在侧栏也不在「成片」的跳转链里，只能靠人翻盘。
+            try:
+                rows = outdirs.orphans(dirs)
+            except Exception as exc:  # noqa: BLE001
+                self._json({"ok": False, "msg": f"{type(exc).__name__} {exc}"}, 500)
+                return
+            self._json({"ok": True, "items": rows, "count": len(rows),
+                        "root": str(outdirs.out_root(dirs))})
         elif u.path == "/api/launchargs":
             name = (parse_qs(u.query).get("name") or [""])[0]
             if not name or not (dirs["profiles"] / name / "profile.toml").exists():
@@ -1799,6 +1809,7 @@ class Handler(BaseHTTPRequestHandler):
                         "/api/wfpeek",
                         "/api/assets/scan", "/api/assets/roots",
                         "/api/pick-folder",
+                        "/api/outputs/orphan/remove",
                         "/api/modelfile",
                         "/api/reveal",
                         "/api/uvboot")  # 不属于某个环境的全局动作（入库规划/入库是跨环境的；wfpeek 是还没建环境时先看工作流；拉 ComfyUI 源码与补 uv 是给还没有环境的机器用的；reveal 带 what=all 时没有 name）
@@ -1811,6 +1822,20 @@ class Handler(BaseHTTPRequestHandler):
             if not (dirs["profiles"] / name / "profile.toml").exists():
                 self._json({"ok": False, "msg": f"环境不存在：{name}"}, 400)
                 return
+
+        if u.path == "/api/outputs/orphan/remove":
+            # 只处理「outputs 下有目录、profiles 下没同名环境」的那种目录。
+            # 环境还在的话这里直接拒——那种情况该走「删除环境」的勾选，别绕过它。
+            try:
+                res = outdirs.remove_orphan(cfg, dirs, name)
+            except (ValueError, FileNotFoundError) as exc:
+                self._json({"ok": False, "msg": str(exc)}, 400)
+                return
+            except Exception as exc:  # noqa: BLE001
+                self._json({"ok": False, "msg": f"{type(exc).__name__} {exc}"}, 500)
+                return
+            self._json({"ok": True, **res})
+            return
 
         if u.path == "/api/env/remove":
             # 整个环境目录送回收站。共享池一个字节都不动——回收站删除不跟随 junction
@@ -1825,7 +1850,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "msg": "这个环境正在跑后台任务，等它结束再删"}, 409)
                 return
             try:
-                res = envmgr.remove(cfg, dirs, name)
+                with_out = (qs.get("with_outputs") or [""])[0] not in ("", "0")
+                res = envmgr.remove(cfg, dirs, name, with_outputs=with_out)
             except (ValueError, FileNotFoundError) as exc:
                 self._json({"ok": False, "msg": str(exc)}, 400)
                 return

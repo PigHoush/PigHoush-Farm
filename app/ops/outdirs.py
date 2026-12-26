@@ -200,3 +200,66 @@ def migrate_all(cfg: dict, dirs: dict, apply: bool = False) -> dict:
         except Exception as exc:  # noqa: BLE001 — 单个环境失败不该挡住整批清单
             rows.append({"name": name, "error": f"{type(exc).__name__} {exc}"})
     return {"apply": apply, "rows": rows}
+
+def orphans(dirs: dict) -> list[dict]:
+    """``outputs`` 下没有环境认领的目录。
+
+    删环境只删 ``profiles\\<名>``，成片出口 ``outputs\\<名>`` 在它之外、不跟着走；
+    于是删掉一个环境就会剩一个侧栏看不见、顶栏也点不到的目录。这里把这类目录
+    列出来，给它们一个「打开 / 送回收站」的出口，而不是靠人去翻资源管理器。
+
+    判据只看「有没有同名 profile.toml」——目录里暂时是空的也算，空目录同样会
+    被下次新建的同名环境直接复用，这正是要提前拦下的混淆源。
+    """
+    root = dirs.get("outputs")
+    if root is None or not root.is_dir():
+        return []
+    live = {p.parent.name for p in dirs["profiles"].glob("*/profile.toml")}
+    rows: list[dict] = []
+    for d in sorted(root.iterdir()):
+        if not d.is_dir() or _is_link(d) or d.name in live:
+            continue
+        files, size = 0, 0
+        try:
+            for x in d.rglob("*"):
+                if x.is_file():
+                    files += 1
+                    try:
+                        size += x.stat().st_size
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+        rows.append({"name": d.name, "path": str(d), "files": files,
+                     "gb": round(size / 1024 ** 3, 2),
+                     "mb": round(size / 1024 ** 2, 1)})
+    return rows
+
+
+def remove_orphan(cfg: dict, dirs: dict, name: str) -> dict:
+    """把一个没人认领的成片目录送回收站。只认 ``outputs`` 下的真实目录。"""
+    _check_name(name)
+    root = dirs.get("outputs")
+    if root is None:
+        raise FileNotFoundError("没有成片目录")
+    p = root / name
+    if not p.is_dir():
+        raise FileNotFoundError(f"没有这个成片目录：{name}")
+    if _is_link(p):
+        raise ValueError("这是个链接，不跟随目标，拒绝删除")
+    if any(dirs["profiles"].glob(f"{name}/profile.toml")):
+        raise ValueError(f"环境 {name} 还在，走「删除环境」处理，别从这个入口绕")
+    files, size = 0, 0
+    for x in p.rglob("*"):
+        if x.is_file():
+            files += 1
+            try:
+                size += x.stat().st_size
+            except OSError:
+                pass
+    from . import comfyver as _cv
+    ok, why = _cv._recycle_dir(p)
+    if not ok or p.exists():
+        raise RuntimeError(f"送回收站失败，目录还在：{p}（{why or '原因未知'}）")
+    _paths.log(cfg, f"orphan outputs remove {name}: {round(size / 1024 ** 3, 2)} GB / {files} 文件入回收站")
+    return {"name": name, "files": files, "gb": round(size / 1024 ** 3, 2), "path": str(p)}

@@ -251,6 +251,7 @@
   <div class="brand-block">
     <button class="btn danger" id="btnBackUi" hidden title="回到上次的工作流界面，已经打开的都还在">回到工作流</button>
     <button class="btn" id="btnOut" title="打开成片总目录：每个工作流一个文件夹">成片</button>
+    <button class="btn" id="btnOrphan" style="display:none;color:#b8860b;border-color:#b8860b" title="outputs 下有目录但没有同名环境认领（删环境后留下的成片）：打开或送回收站">无主成片 <span id="orphanN">0</span></button>
     <button class="btn" id="btnLog" title="查看农场日志（吸底浮层，再点一次收起）">日志</button>
     <button class="btn" id="themeBtn">浅色</button>
     <button class="btn primary" id="btnNew">新建环境</button>
@@ -699,6 +700,103 @@ async function revealDir(name) {
   }
 }
 document.getElementById('btnOut').onclick = () => revealDir(selected || '');
+
+// 成片孤儿：outputs 下有目录、profiles 下没有同名环境的那些。
+// 删环境不让成片跟着走（那是跑了几小时的活），代价就是会剩这种目录——
+// 侧栏没有、顶栏「成片」也不指向它，所以在这里给一个专门的入口。
+// 页面每 5 秒轮询 load()，这个接口要真去 walk 孤儿目录，所以自己节流 30 秒；
+// 删完环境或关弹层时传 force 立刻重算。
+let orphanAt = 0;
+async function loadOrphans(force) {
+  const btn = document.getElementById('btnOrphan');
+  if (!btn) return;
+  if (!force && Date.now() - orphanAt < 30000) return;
+  orphanAt = Date.now();
+  let d;
+  try {
+    d = await (await fetch('/api/outputs/orphans', { cache: 'no-store' })).json();
+  } catch (e) { return; }
+  if (!d.ok) return;
+  const n = d.count || 0;
+  btn.style.display = n ? '' : 'none';
+  const c = document.getElementById('orphanN');
+  if (c) c.textContent = n;
+}
+
+function orphanDlg(items, root) {
+  const C = { r: '#c0392b', w: '#b8860b' };
+  const mask = document.createElement('div');
+  mask.id = 'dlgOrphan';
+  mask.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:60;overflow:auto';
+  const rowHtml = it => `
+    <tr data-name="${esc(it.name)}">
+      <td style="padding:8px;border-bottom:1px dashed var(--dy-hairline)">
+        <div>${esc(it.name)}</div>
+        <div class="mono" style="font-size:11px;color:var(--dy-text-dim)">${esc(it.path)}</div></td>
+      <td style="padding:8px;border-bottom:1px dashed var(--dy-hairline);text-align:right;white-space:nowrap">
+        ${it.gb >= 0.01 ? it.gb + ' GB' : '<0.01 GB'}
+        <div style="font-size:11px;color:var(--dy-text-dim)">${it.files} 文件</div></td>
+      <td style="padding:8px;border-bottom:1px dashed var(--dy-hairline);text-align:right;white-space:nowrap">
+        <button class="btn xs op" data-n="${esc(it.name)}">打开</button>
+        <button class="btn xs od" data-n="${esc(it.name)}" style="color:${C.r}">送回收站</button></td></tr>`;
+  mask.innerHTML = `
+    <div style="width:min(760px,96vw);margin:6vh auto;background:var(--dy-canvas);border:1px solid var(--dy-hairline);border-radius:3px">
+      <div style="padding:16px 20px 6px">
+        <h2 style="margin:0 0 4px;font-size:15px;font-weight:700">无主成片目录 <span style="color:${C.w}">${items.length}</span></h2>
+        <div class="summary" style="margin:0">这些目录在 <span class="mono">${esc(root)}</span> 下，但没有同名环境认领 —— 通常是删掉环境后留下的成片。
+          文件都还在，只是侧栏和「成片」按钮都不再指向它们。留着不影响任何环境；但下次建同名环境会直接复用这个目录，新旧成片会混在一起。</div>
+      </div>
+      <table style="width:calc(100% - 40px);margin:8px 20px 0;border-collapse:collapse;font-size:12.5px">
+        <thead><tr style="color:var(--dy-text-dim);font-size:11px;text-align:left">
+          <th style="padding:0 8px 6px;font-weight:500">目录</th>
+          <th style="padding:0 8px 6px;font-weight:500;text-align:right;width:96px">体积</th>
+          <th style="padding:0 8px 6px;font-weight:500;text-align:right;width:170px">处置</th>
+        </tr></thead>
+        <tbody>${items.map(rowHtml).join('')}</tbody>
+      </table>
+      <div class="summary" id="orphanMsg" style="margin:10px 20px 0;color:${C.r}"></div>
+      <div class="toolbar" style="justify-content:flex-end;margin:0;padding:12px 20px 18px">
+        <button class="btn" id="orphanNo">关闭</button>
+      </div>
+    </div>`;
+  document.body.appendChild(mask);
+  document.body.style.overflow = 'hidden';
+  const close = () => { mask.remove(); document.body.style.overflow = ''; loadOrphans(true); };
+  mask.querySelector('#orphanNo').onclick = close;
+  mask.onclick = e => { if (e.target === mask) close(); };
+  mask.querySelectorAll('.op').forEach(b => {
+    b.onclick = () => fetch('/api/reveal?name=' + encodeURIComponent(b.dataset.n), { cache: 'no-store' })
+      .then(r => r.json()).then(d => { if (!d.ok) alert(d.msg || '打不开'); });
+  });
+  mask.querySelectorAll('.od').forEach(b => {
+    b.onclick = async () => {
+      const nm = b.dataset.n;
+      if (!confirm(`把 outputs\\${nm} 整个送进回收站？\n里面的成片会一起进去（可捞回）。`)) return;
+      b.disabled = true;
+      try {
+        const d = await (await fetch('/api/outputs/orphan/remove?name=' + encodeURIComponent(nm), { method: 'POST' })).json();
+        if (!d.ok) { mask.querySelector('#orphanMsg').textContent = d.msg || '删除失败'; b.disabled = false; return; }
+        const tr = b.closest('tr');
+        tr.style.opacity = '.4';
+        tr.querySelectorAll('button').forEach(x => x.disabled = true);
+        tr.querySelector('td').innerHTML = `<span style="opacity:.6">${esc(nm)} —— 已送回收站</span>`;
+      } catch (e) {
+        mask.querySelector('#orphanMsg').textContent = '请求失败：' + e.message;
+        b.disabled = false;
+      }
+    };
+  });
+}
+
+document.getElementById('btnOrphan').onclick = async () => {
+  try {
+    const d = await (await fetch('/api/outputs/orphans', { cache: 'no-store' })).json();
+    if (!d.ok) { alert(d.msg || '读取失败'); return; }
+    if (!d.count) { alert('现在没有无主成片目录。'); loadOrphans(true); return; }
+    orphanDlg(d.items, d.root);
+  } catch (e) { alert('读取失败：' + e.message); }
+};
+loadOrphans();
 
 // 日志：不再常驻贴底，顶栏「日志」按钮按需弹吸底浮层，再点一次收起
 const logEl = document.getElementById('log');
@@ -3379,6 +3477,7 @@ async function load() {
     loadOverview();
     qLoad();
     dlLoad();
+    if (typeof loadOrphans === 'function') loadOrphans();
   } catch (e) {
     document.getElementById('log').textContent = '连不上 Farm 服务（8819）：' + e.message;
   }
@@ -3787,6 +3886,13 @@ function envDelOpen(info) {
           <span style="color:var(--dy-text-dim);font-size:11.5px">勾上：整目录进回收站，这个环境就没了。取下：只清下面勾中的项，环境保留。</span></span>
       </label>
 
+      <label id="dlgOutWrap" style="display:none;gap:9px;align-items:flex-start;margin:6px 20px 0;padding:9px 11px;border:1px solid var(--dy-hairline);border-radius:3px;cursor:pointer">
+        <input type="checkbox" id="dlgOut" style="margin-top:3px">
+        <span style="font-size:12.5px;line-height:1.65"><b>连成片目录一起送回收站</b><br>
+          <span style="color:var(--dy-text-dim);font-size:11.5px" id="dlgOutNote"></span></span>
+      </label>
+      <div id="dlgOutNone" class="summary" style="display:none;margin:6px 20px 0">这个环境还没有成片目录，不用管。</div>
+
       <table style="width:calc(100% - 40px);margin:10px 20px 0;border-collapse:collapse;font-size:12.5px">
         <thead><tr style="color:var(--dy-text-dim);font-size:11px;text-align:left">
           <th style="padding:0 8px 6px;font-weight:500">内容</th>
@@ -3816,6 +3922,22 @@ function envDelOpen(info) {
 
   const tbody = mask.querySelector('#dlgRows');
   const wholeEl = mask.querySelector('#dlgWhole');
+  const outWrap = mask.querySelector('#dlgOutWrap');
+  const outEl = mask.querySelector('#dlgOut');
+  const outNote = mask.querySelector('#dlgOutNote');
+  const outNone = mask.querySelector('#dlgOutNone');
+  const oh = info.out_home || {};
+  const ohHas = !!(oh.exists && oh.files > 0);
+  if (ohHas) {
+    outWrap.style.display = 'flex';
+    outNote.innerHTML = `<span class="mono">outputs\\${esc(name)}\\output</span>　${oh.gb >= 0.01 ? oh.gb + ' GB' : '<0.01 GB'} / ${oh.files} 个文件。`
+      + `不勾：成片原样留着，只是删完环境后侧栏不再有它认领，得从「成片」总根里找。`;
+  } else {
+    outNone.style.display = 'block';
+    outNone.textContent = oh.exists
+      ? `这个环境的成片目录现在是空的（outputs\\${name}\\output），没有东西要一起删。`
+      : '这个环境还没有成片目录，不用管。';
+  }
   const inpEl = mask.querySelector('#dlgDelName');
   const yes = mask.querySelector('#dlgDelYes');
   const msg = mask.querySelector('#dlgDelMsg');
@@ -3833,7 +3955,9 @@ function envDelOpen(info) {
   tbody.innerHTML =
     row(indexRow, `<span id="dlgIdxMark" style="font-size:11.5px;color:${C.r}">删除</span>`)
     + privRows.map(r => row(r, `<input type="checkbox" class="dlgPriv" data-t="${esc(r.key)}" data-can="${r.can_purge ? 1 : 0}"${r.can_purge ? '' : ' disabled'}>`)).join('')
-    + extRows.map(r => row(r, '<span style="font-size:11.5px;color:var(--dy-text-dim)">不动</span>')).join('')
+    + extRows.map(r => row(r, r.key === 'output'
+      ? '<span style="font-size:11.5px;color:var(--dy-text-dim)">看上面勾选</span>'
+      : '<span style="font-size:11.5px;color:var(--dy-text-dim)">不动</span>')).join('')
     + sharedRows.map(r => row(r, '<span style="font-size:11.5px;color:var(--dy-text-dim)">不动</span>'
       + (r.go ? `<div><span class="nd-go" data-go2="${esc(r.go)}">去这里删</span></div>` : ''))).join('');
 
@@ -3849,8 +3973,12 @@ function envDelOpen(info) {
   const renderSum = () => {
     const whole = wholeEl.checked;
     if (whole) {
-      sumEl.innerHTML = `执行内容：整个环境 <b>${info.total_gb} GB</b> 进回收站（可捞回）；共享池 ${sharedRows.length} 项一律不动。`;
-      yes.textContent = '删除环境';
+      const wOut = ohHas && outEl.checked;
+      const sz = oh.gb >= 0.01 ? oh.gb + ' GB' : '<0.01 GB';
+      sumEl.innerHTML = `执行内容：整个环境 <b>${info.total_gb} GB</b> 进回收站（可捞回）`
+        + (wOut ? `，外加成片目录 <b>${sz}</b>（${oh.files} 个文件）` : '，成片目录保留')
+        + `；共享池 ${sharedRows.length} 项一律不动。`;
+      yes.textContent = wOut ? '删除环境 + 成片' : '删除环境';
     } else {
       const c = chosen();
       const gb = Math.round(c.reduce((s, r) => s + (r.gb || 0), 0) * 100) / 100;
@@ -3868,12 +3996,20 @@ function envDelOpen(info) {
       // 整删时全勾上：空目录也随环境一起走，勾选状态要如实反映「这些都要删」
       b.checked = whole;
     });
+    if (ohHas) {
+      // 成片只在「整删」时有意义：清理模式环境还留着，成片当然不动
+      outEl.disabled = !whole;
+      if (!whole) outEl.checked = false;
+      outWrap.style.opacity = whole ? '1' : '.5';
+      outWrap.style.cursor = whole ? 'pointer' : 'default';
+    }
     const mk = mask.querySelector('#dlgIdxMark');
     if (mk) { mk.textContent = whole ? '删除' : '保留'; mk.style.color = whole ? C.r : C.g; }
     renderSum();
   };
 
   wholeEl.onchange = applyMode;
+  if (ohHas) outEl.onchange = renderSum;
   boxes.forEach(b => { b.onchange = renderSum; });
   // 共享行只给「去哪删」的指路，点了关弹层并滚到那张卡片——不在这个弹层里动共享池
   tbody.querySelectorAll('[data-go2]').forEach(el => {
@@ -3892,19 +4028,20 @@ function envDelOpen(info) {
 
   yes.onclick = async () => {
     const whole = wholeEl.checked;
+    const wOut = whole && ohHas && outEl.checked;
     const targets = chosen().map(r => r.key);
     yes.disabled = true;
     yes.textContent = whole ? '正在删除 …' : '正在清理 …';
     msg.textContent = '';
     try {
       const url = whole
-        ? `/api/env/remove?name=${encodeURIComponent(name)}`
+        ? `/api/env/remove?name=${encodeURIComponent(name)}${wOut ? '&with_outputs=1' : ''}`
         : `/api/env/purge?name=${encodeURIComponent(name)}&targets=${encodeURIComponent(targets.join(','))}`;
       const d = await (await fetch(url, { method: 'POST' })).json();
       if (!d.ok) {
         msg.textContent = d.msg || '操作失败';
         yes.disabled = false;
-        yes.textContent = whole ? '删除环境' : '清理所选';
+        renderSum();
         return;
       }
       close();
@@ -3913,8 +4050,14 @@ function envDelOpen(info) {
         const orph = (d.orphans && d.orphans.length)
           ? `\n\n这些共享资产现在没人用了（不会自动删，去对应入口清）：\n· ` + d.orphans.join('\n· ')
           : '';
-        if (lg) lg.textContent = `已删除环境 ${name}：${d.freed_gb} GB / ${d.files} 个文件进回收站，共享池一个字节没动${orph}`;
+        const or = d.out_home;
+        const oMsg = or
+          ? (or.ok ? `，成片目录 ${or.gb} GB / ${or.files} 个文件一并进回收站`
+                   : `\n\n注意：成片目录 ${or.path} 没删成 —— ${or.msg}，请手动清理`)
+          : (ohHas ? '，成片目录保留（侧栏不再有环境认领它，从「成片」总根里找）' : '');
+        if (lg) lg.textContent = `已删除环境 ${name}：${d.freed_gb} GB / ${d.files} 个文件进回收站，共享池一个字节没动${oMsg}${orph}`;
         selected = null;
+        loadOrphans(true);
       } else {
         const done = (d.items || []).filter(i => !i.skipped)
           .map(i => `${i.target} ${i.freed_gb} GB`).join('、');

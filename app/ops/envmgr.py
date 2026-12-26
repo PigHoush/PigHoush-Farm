@@ -173,6 +173,7 @@ def survey(dirs: dict, name: str) -> dict:
         "private": [],
         "output": {"files": 0, "mb": 0.0},
         "input": {"files": 0, "mb": 0.0},
+        "out_home": {"path": "", "exists": False, "files": 0, "gb": 0.0},
         "deps_pkgs": 0,
         "engine": "",
         "comfyui": "",
@@ -207,6 +208,20 @@ def survey(dirs: dict, name: str) -> dict:
     deps = pdir / "deps"
     if deps.is_dir():
         out["deps_pkgs"] = sum(1 for _ in deps.iterdir())
+
+    # 成片出口 <DATA>\outputs\<名>：物理上不在环境目录里，删环境不跟着走。
+    # 所以要单独报一份，让界面能问一句「这份成片要不要一起处理」——不问清楚，
+    # 删完就只剩一个侧栏看不见、顶栏也点不到的目录躺在 outputs 里。
+    oh = dirs.get("outputs")
+    if oh is not None:
+        oh = oh / name
+        ohs = out["out_home"]
+        ohs["path"] = str(oh)
+        if oh.is_dir() and not _is_link(oh):
+            f2, s2, _ = _walk_stat(oh)
+            ohs.update({"exists": True, "files": f2, "gb": round(s2 / 1024 ** 3, 2)})
+        elif oh.is_dir():
+            ohs["exists"] = True  # 本身是链接：不跟进去统计，只承认它在
 
     out.update(_toml_head(pdir / "profile.toml"))
     out["shared"] = shared_refs(dirs, name)
@@ -269,7 +284,7 @@ def _rows(info: dict, sh: dict) -> list[dict]:
                 "gb": round((o.get("mb") or 0) / 1024, 2), "files": o.get("files", 0),
                 "can_purge": False, "others": [],
                 "note": f"在 outputs\\{info.get('name', '')}\\output，不在环境目录里；"
-                        "删环境不会动它，要清就从「成片」入口进去",
+                        "删环境默认不动它 —— 要一起删，勾上面的「连成片目录一起送回收站」",
             })
             continue
         rows.append({
@@ -368,10 +383,13 @@ def purge(cfg: dict, dirs: dict, name: str, targets: list[str]) -> dict:
             "at": datetime.now().isoformat(timespec="seconds")}
 
 
-def remove(cfg: dict, dirs: dict, name: str) -> dict:
+def remove(cfg: dict, dirs: dict, name: str, with_outputs: bool = False) -> dict:
     """整个环境目录送回收站（不永久删：output 里的素材还能捞回来）。
 
     共享池一个字节都不动——回收站删除不跟随 junction（见模块说明）。
+
+    ``with_outputs=True`` 时把成片出口 ``<DATA>\\outputs\\<名>`` 也一起送回收站。
+    默认不动它：那是跑了几小时的产物，删环境时顺手带走是最贵的误操作。
     """
     if not name or name in (".", "..") or (_BAD_CHARS & set(name)) or name != name.strip():
         raise ValueError(f"环境名不合法：{name!r}")
@@ -381,9 +399,27 @@ def remove(cfg: dict, dirs: dict, name: str) -> dict:
 
     info = survey(dirs, name)
     refs = info.get("shared") or {}
+    out_home = info.get("out_home") or {}
     ok, why = _cv._recycle_dir(target)
     if not ok or target.exists():
         raise RuntimeError(f"送回收站失败，目录还在：{target}（{why or '原因未知'}）")
+
+    # 成片目录在环境之外，必须在 profile 删完之后单独处理：profile 已经没了，
+    # 这时失败只能如实回报（不能让调用方以为全成），界面据此提示手动清。
+    out_res = None
+    if with_outputs and out_home.get("exists") and out_home.get("path"):
+        ohp = Path(out_home["path"])
+        if _is_link(ohp):
+            out_res = {"ok": False, "path": str(ohp),
+                       "msg": "成片目录是个链接，没动它（只删真实目录）"}
+        else:
+            ok2, why2 = _cv._recycle_dir(ohp)
+            if not ok2 or ohp.exists():
+                out_res = {"ok": False, "path": str(ohp),
+                           "msg": f"环境已删除，但成片目录没送进回收站（{why2 or '原因未知'}）"}
+            else:
+                out_res = {"ok": True, "path": str(ohp),
+                           "gb": out_home.get("gb") or 0.0, "files": out_home.get("files") or 0}
 
     # 删完才知道哪些共享资产变成孤儿：引用计数归零的列出来，交给人去共享池清。
     # 这里绝不自动删——别的环境随时可能重建，孤儿只是「暂时没人用」，不是「没用」。
@@ -402,6 +438,8 @@ def remove(cfg: dict, dirs: dict, name: str) -> dict:
         cfg,
         f"env remove {name}: {info['total_gb']} GB / {info['files']} 文件入回收站"
         f"（junction {info['junction']} 个只删链接、私有节点 {len(info['private'])} 个随之删除）"
+        + (f"；成片目录 {out_res['gb']} GB / {out_res['files']} 文件一并入回收站" if (out_res or {}).get("ok") else "")
+        + (f"；成片目录未删：{out_res['msg']}" if out_res and not out_res.get("ok") else "")
         + (f"；留下 {len(orphans)} 项无人引用的共享资产待人工清理" if orphans else ""),
     )
     return {
@@ -410,6 +448,7 @@ def remove(cfg: dict, dirs: dict, name: str) -> dict:
         "files": info["files"],
         "junction": info["junction"],
         "private_nodes": len(info["private"]),
+        "out_home": out_res,
         "orphans": orphans,
         "at": datetime.now().isoformat(timespec="seconds"),
     }
