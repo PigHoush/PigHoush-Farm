@@ -9,6 +9,18 @@
   .empty{padding:18px 16px;color:var(--dy-text-dim);font-size:13px;line-height:1.7}
   .empty b{color:var(--dy-text);font-weight:600}
   .kv dd.mono{font-family:ui-monospace,Consolas,monospace;font-size:12px}
+  /* 详情三组手风琴：一屏只摊开一组，收起时标题右侧留摘要，别让折叠变成黑盒 */
+  .acc{border:1px solid var(--dy-hairline);border-radius:6px;margin:0 0 8px}
+  .acc-h{display:flex;align-items:baseline;gap:9px;padding:7px 10px;cursor:pointer;user-select:none;font-size:12.5px;line-height:1.5}
+  .acc-h:hover{background:rgba(127,127,127,.07)}
+  .acc-h .caret{flex:0 0 auto;color:var(--dy-text-dim);font-size:10px;transition:transform .12s}
+  .acc-h .nm{flex:0 0 auto;font-weight:600;color:var(--dy-text)}
+  .acc-h .sm{flex:1;min-width:0;color:var(--dy-text-dim);font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .acc[data-open="1"] .caret{transform:rotate(90deg)}
+  .acc[data-open="1"] .acc-h{background:rgba(127,127,127,.05);border-bottom:1px solid var(--dy-hairline)}
+  .acc-b{display:none;padding:9px 10px 4px}
+  .acc[data-open="1"] .acc-b{display:block}
+  .acc-b .kv{margin:0}
   .tag{display:inline-block;padding:1px 7px;border:1px solid var(--dy-hairline);border-radius:3px;font-size:11px}
   .btn[disabled]{opacity:.38;cursor:not-allowed}
   .logbar{white-space:pre-wrap}
@@ -23,17 +35,24 @@
 .pf-row .nd-link:hover{text-decoration:underline}
   .summary{font-size:12px;color:var(--dy-text-dim);margin-bottom:8px}
   .ta{width:100%;background:transparent;border:1px solid var(--dy-hairline);border-radius:3px;color:var(--dy-text);font-family:ui-monospace,Consolas,monospace;font-size:12px;padding:6px 8px;resize:vertical}
-  .la-row{display:flex;align-items:flex-start;gap:8px;padding:5px 0;font-size:12.5px;border-bottom:1px dashed var(--dy-hairline)}
+  /* 参数行：窄时 flag | 内容（说明折到下一行），卡片够宽（≥700）就摊成三列，
+     说明往右吃满剩余宽度。用容器查询判定，不看视口 —— 侧栏折叠、窗口拉宽都跟着卡片走。 */
+  #launchForm{container-type:inline-size}
+  .la-row{display:grid;grid-template-columns:140px 1fr;gap:1px 12px;align-items:baseline;padding:4px 0;font-size:12.5px;border-bottom:1px dashed var(--dy-hairline)}
   .la-row:last-child{border-bottom:0}
-  .la-row .fl{flex:0 0 182px;font-family:ui-monospace,Consolas,monospace;font-size:11px;color:var(--dy-text-dim);word-break:break-all;padding-top:2px}
+  .la-row .fl{font-family:ui-monospace,Consolas,monospace;font-size:11px;color:var(--dy-text-dim);word-break:break-all;padding-top:1px}
+  .la-row .ct{min-width:0;line-height:1.65}
   .la-row .bd{flex:1;min-width:0;line-height:1.7}
   .la-row .hint{display:block;color:var(--dy-text-dim);font-size:11.5px;margin-top:2px;line-height:1.55}
-  /* 中文名醒目、说明跟在下面 —— 用户要看懂的是这两行，flag 原文只是给对日志用的 */
   .la-row .la-cn{font-weight:700;color:var(--dy-text);font-size:12.5px;cursor:pointer}
-  .la-row .la-why{display:block;color:var(--dy-text-mid);font-size:12px;line-height:1.6;margin-top:3px;max-width:860px}
+  .la-row .la-why{grid-column:1 / -1;color:var(--dy-text-mid);font-size:11.5px;line-height:1.55;margin:1px 0 0;min-width:0}
   .la-row .la-why.en{opacity:.72;font-style:italic}
   .la-row.resv .la-cn{color:var(--dy-text-mid)}
   .la-row.resv{opacity:.45}
+  @container (min-width:900px){
+    .la-row{grid-template-columns:160px minmax(170px,260px) 1fr;gap:1px 14px}
+    .la-row .la-why{grid-column:auto;margin:0}
+  }
   .la-row input[type=text],.la-row input[type=number],.la-row select{background:transparent;border:1px solid var(--dy-hairline);border-radius:3px;color:var(--dy-text);font-size:12px;padding:3px 6px;width:150px}
   .la-group{margin-top:8px;border-top:1px solid var(--dy-hairline);padding-top:6px}
   .la-group > summary{cursor:pointer;font-size:12.5px;font-weight:600;padding:2px 0}
@@ -134,6 +153,37 @@
   .pt td:last-child{white-space:normal;word-break:normal;min-width:150px}
   /* 引擎 id 是长串（py313-torch2.13-cu130-native），不允许断行就会把整张表撑出卡片被裁掉 */
   .pt td:first-child{word-break:break-all}
+
+  /* 模型库页：盘 → 库 → 分类 → 文件，四级只用缩进和开合表达，不画竖线树
+     （分类一多竖线会和缩进打架，折叠状态也看不出来） */
+  .ml-drive{display:flex;align-items:baseline;gap:8px;margin:16px 0 8px;font-size:11.5px;color:var(--dy-text-dim)}
+  .ml-drive b{font-size:13.5px;color:var(--dy-text);font-weight:600}
+  .ml-drive .ln{flex:1 1 auto;height:1px;background:var(--dy-hairline);align-self:center}
+  .ml-lib{border:1px solid var(--dy-hairline);border-radius:4px;margin-bottom:8px}
+  .ml-lib > .h{display:flex;align-items:center;gap:8px;padding:7px 10px;cursor:pointer;flex-wrap:wrap}
+  .ml-lib > .h:hover{background:rgba(127,168,224,.07)}
+  .ml-lib .nm{font-family:ui-monospace,Consolas,monospace;font-size:12.5px;font-weight:600;word-break:break-all}
+  .ml-lib .grow{flex:1 1 auto;min-width:8px}
+  .ml-lib .meta{font-size:11.5px;color:var(--dy-text-dim);font-variant-numeric:tabular-nums}
+  .ml-lib .pth{display:none;padding:0 10px 6px 28px;font-family:ui-monospace,Consolas,monospace;
+    font-size:11px;color:var(--dy-text-dim);word-break:break-all}
+  .ml-lib.open > .pth{display:block}
+  .ml-arrow{flex:0 0 auto;width:10px;color:var(--dy-text-dim);font-size:10px;transition:transform .12s}
+  .ml-lib.open > .h .ml-arrow,.ml-cat.open > .ml-arrow{transform:rotate(90deg)}
+  .ml-body{display:none;border-top:1px solid var(--dy-hairline);padding:6px 0 8px}
+  .ml-lib.open > .ml-body{display:block}
+  .ml-envs{padding:2px 10px 6px 28px;font-size:11.5px;color:var(--dy-text-mid);word-break:break-all}
+  .ml-cat{display:flex;align-items:center;gap:8px;padding:4px 10px 4px 28px;cursor:pointer;font-size:12px;flex-wrap:wrap}
+  .ml-cat:hover{background:rgba(127,168,224,.07)}
+  .ml-cat .cn{flex:0 1 auto;min-width:0;max-width:60%;font-family:ui-monospace,Consolas,monospace;color:var(--dy-text-mid);word-break:break-all}
+  .ml-cat .cv{flex:0 0 auto;font-size:11.5px;color:var(--dy-text-dim);font-variant-numeric:tabular-nums}
+  .ml-files{display:none;padding:0 0 6px 45px}
+  .ml-cat.open + .ml-files{display:block}
+  .ml-file{display:flex;align-items:baseline;gap:10px;padding:2px 10px 2px 0;font-size:11.5px;
+    color:var(--dy-text-mid);border-bottom:1px dashed rgba(127,127,127,.14)}
+  .ml-file:last-child{border-bottom:0}
+  .ml-file .fn{flex:1 1 auto;min-width:0;word-break:break-all;font-family:ui-monospace,Consolas,monospace}
+  .ml-file .fs{flex:0 0 auto;color:var(--dy-text-dim);font-variant-numeric:tabular-nums}
   /* 新建引擎弹层的参数表 */
   .eb-grid{display:grid;grid-template-columns:96px 1fr;gap:6px 10px;align-items:center;font-size:12.5px}
   .eb-grid label{color:var(--dy-text-dim);font-size:12px}
@@ -464,9 +514,7 @@
 
     <section class="card" id="cardEnv" data-view="env">
       <h2 id="envTitle">当前环境</h2>
-      <dl class="kv" id="envKv">
-        <dt>状态</dt><dd>—</dd>
-      </dl>
+      <div id="envKv"></div>
       <div class="toolbar">
         <button class="btn primary" id="btnStart" disabled>启动</button>
         <button class="btn" id="btnStop" disabled>停止</button>
@@ -583,6 +631,14 @@
       <div id="dlList" class="empty" style="padding:6px 0">—</div>
     </section>
 
+    <section class="card" id="cardModelLib" data-view="modellib">
+      <h2>模型库 <span class="summary" style="font-weight:400">本机每个盘上的模型库：在哪、多大、被哪些工作流挂着。只读引用，不复制不移动</span>
+        <button class="btn xs" id="btnMlScan" style="margin-left:8px" title="重新扫一遍各库的分类与体积。平时复用 5 分钟内的结果，这里强制重扫（约 0.2 秒）">重扫</button>
+      </h2>
+      <div class="summary" id="mlSum" style="margin:0 0 10px">切换到本页时自动清点</div>
+      <div id="mlBody" class="empty" style="padding:6px 0">—</div>
+    </section>
+
     <section class="card" id="cardAssets" data-view="assets">
       <h2>资产库 <span class="summary" style="font-weight:400">同一份字节多环境引用；hardlink 摊平后按物理占用记账</span>
         <button class="btn xs" id="btnAssetsScan" style="margin-left:8px">重扫</button>
@@ -647,6 +703,10 @@ let state = null;
 let selected = null;
 let selectedByUser = false;   // 只有用户自己点过侧栏，才算「他关心的那个环境」；否则参照默认取节点最全的
 let curView = 'ovw';          // 右侧当前显示哪一块：左栏点哪个就切哪个，一次只显示一块
+// 模型库页的状态放在这里（而不是页面函数旁边）：render() 里要读 mlDoc 算侧栏那行数字，
+// 声明太晚会在首次 render 时踩 TDZ
+let mlDoc = null;
+let mlFetched = false;
 
 /* 会话记忆：只记「上次在看哪一块 + 哪个环境」，关掉重开回到原处（基座第十二节的等价做法）。
    为什么不连 selectedByUser 一起恢复：那个标记只决定「新建环境」向导里源环境的默认首选，
@@ -661,6 +721,12 @@ function saveSess() {
     if (s.view) curView = s.view;
     if (s.env) selected = s.env;        // 环境已被删时 render() 会落回 envs[0]，不用在这里防
   } catch (e) { /* 存档坏了就当第一次打开 */ }
+  // ?view=modellib 直达某一页：收藏夹、发给别人、无头截图验收都用得上。
+  // 只认真的存在的卡片，写错就按会话记忆走，不会白屏
+  try {
+    const qv = new URLSearchParams(location.search).get('view');
+    if (qv && document.querySelector(`.main > section.card[data-view="${qv}"]`)) curView = qv;
+  } catch (e) { /* 老浏览器没有 URLSearchParams 就算了 */ }
 })();
 
 // 右视图切换：curView 决定哪些 card 带 .on，侧栏同名的 .pf 跟着高亮；
@@ -683,6 +749,9 @@ function switchView(v, name) {
   if (name) { selected = name; selectedByUser = true; }
   saveSess();
   render();
+  // 模型库页懒加载：只有真点进来才去清点。用 window.mlReady 间接调用，
+  // 避免 switchView 定义在前、mlFetched 声明在后造成的 TDZ
+  if (v === 'modellib' && window.mlReady) window.mlReady();
   window.scrollTo({ top: 0 });
 }
 
@@ -715,10 +784,13 @@ function render() {
   const s = state.shared;
   const running = state.envs.filter(e => e.running).length;
   document.getElementById('navOvw').textContent = running ? `${running} 运行中` : '';
+  // 模型库是独立一页（盘 / 库 / 分类 / 文件）；「库运维」是原来那一页，只管去重、入库、重挂
+  const mlCnt = (mlDoc && mlDoc.ok && mlDoc.totals) ? `${mlDoc.totals.roots} 库` : '—';
   document.getElementById('sharedList').innerHTML = `
     <div class="pf" data-view="engines"><span><span class="dot"></span> 引擎池</span><span class="port">${s.engines}</span></div>
     <div class="pf" data-view="packs"><span><span class="dot"></span> 节点包</span><span class="port">${s.nodepacks}</span></div>
-    <div class="pf" data-view="assets"><span><span class="dot"></span> 库本体</span><span class="port">${fmtGB(s.assets_bytes / 1073741824)}</span></div>
+    <div class="pf" data-view="modellib"><span><span class="dot"></span> 模型库</span><span class="port">${mlCnt}</span></div>
+    <div class="pf" data-view="assets"><span><span class="dot"></span> 库运维</span><span class="port">${fmtGB(s.assets_bytes / 1073741824)}</span></div>
     <div class="pf" data-view="sources"><span><span class="dot"></span> 源码快照</span><span class="port">${s.sources}</span></div>`;
   document.querySelectorAll('.sidebar .nav .pf[data-view]').forEach(el => {
     el.style.cursor = 'pointer';
@@ -736,27 +808,66 @@ function render() {
 
   if (!env) {
     document.getElementById('envTitle').textContent = '当前环境';
-    kv.innerHTML = '<dt>状态</dt><dd>尚未有环境</dd>';
+    kv.innerHTML = '<div class="empty" style="padding:4px 2px">尚未有环境</div>';
     bStart.disabled = bStop.disabled = bPre.disabled = true;
     document.getElementById('btnEnvDel').disabled = true;
     hint.textContent = '';
     pre.style.display = 'none';
   } else {
     document.getElementById('envTitle').textContent = env.name;
-    kv.innerHTML = `
-      <dt>引擎</dt><dd class="mono">${env.engine || '—'}
-        <button class="btn xs" id="btnEngSwap" style="margin-left:8px" ${env.running ? 'disabled title="先停再换"' : ''}>切换引擎</button></dd>
-      <dt>ComfyUI</dt><dd class="mono">${env.comfyui || '—'}
-        <button class="btn xs" id="btnComfyVer" style="margin-left:8px" ${env.running ? 'disabled title="先停再换"' : ''}>换版本</button></dd>
-      <dt>端口</dt><dd class="mono">${env.port || '—'} · 127.0.0.1</dd>
-      <dt>状态</dt><dd>${env.running ? '运行中 · pid ' + env.pid : (env.materialized ? '已物化，未启动' : '仅清单')}</dd>
-      <dt>节点</dt><dd>${env.nodes_shared} 链接 / ${env.nodes_private} 私有副本</dd>
-      <dt>依赖层</dt><dd>${env.overlay_pkgs ? `${env.overlay_pkgs} 包 · ${env.overlay_gb.toFixed(2)} GB${env.overlay_unresolved ? ' · ' + env.overlay_unresolved + ' 未解决' : ''}` : '无（全部由引擎提供）'}</dd>
-      <dt>模型</dt><dd>${env.models_gb ? env.models_gb.toFixed(1) + ' GB 引用，不复制' : '—'}</dd>
-      <dt>成片</dt><dd class="mono">outputs\\${esc(env.name)}\\output
-        <button class="btn xs" id="btnOutDir" style="margin-left:8px" title="在资源管理器里打开这个工作流的成片目录">打开目录</button></dd>
-      <dt>工作流</dt><dd>${env.wf_count ? `界面里有 ${env.wf_count} 份（base\\user\\default\\workflows）` : '还没有；用下面的「送进界面并打开」放一份'}</dd>
-      <dt>来源包</dt><dd class="mono">${env.source_package || '—'}</dd>`;
+    // 三组各自独立开合，想同时摊开两组就摊两组，互不挤掉；
+    // 开合态按环境名记在 localStorage，页面每 5 秒重刷也照原样还原。
+    let accOpenSet = new Set(['basic']);
+    if (window.farmAcc && window.farmAcc.env === env.name) accOpenSet = new Set(window.farmAcc.open || []);
+    else {
+      try {
+        const raw = localStorage.getItem('farm.acc.' + env.name);
+        if (raw) { const arr = JSON.parse(raw); if (Array.isArray(arr)) accOpenSet = new Set(arr); }
+      } catch (e) {}
+    }
+    const sumBasic = `${env.running ? '运行中 · pid ' + env.pid : (env.materialized ? '已物化 · 未启动' : '仅清单')} · 端口 ${env.port || '—'}`;
+    const sumRun = (env.overlay_pkgs ? `依赖 ${env.overlay_pkgs} 包 ${env.overlay_gb.toFixed(2)} GB` : '依赖：引擎自带')
+      + ` · 节点 ${env.nodes_shared} 链接 / ${env.nodes_private} 私有`
+      + (env.models_gb ? ` · 模型 ${env.models_gb.toFixed(1)} GB` : '');
+    const sumIo = `outputs\\${env.name}\\output · 工作流 ${env.wf_count || 0} 份`;
+    const accBlock = (key, nm, summary, body) => `
+      <div class="acc" data-g="${key}" data-open="${accOpenSet.has(key) ? '1' : '0'}">
+        <div class="acc-h"><span class="caret">▶</span><span class="nm">${nm}</span><span class="sm">${esc(summary)}</span></div>
+        <div class="acc-b">${body}</div>
+      </div>`;
+    kv.innerHTML =
+      accBlock('basic', '基本信息', sumBasic, `
+        <dl class="kv">
+          <dt>引擎</dt><dd class="mono">${env.engine || '—'}
+            <button class="btn xs" id="btnEngSwap" style="margin-left:8px" ${env.running ? 'disabled title="先停再换"' : ''}>切换引擎</button></dd>
+          <dt>ComfyUI</dt><dd class="mono">${env.comfyui || '—'}
+            <button class="btn xs" id="btnComfyVer" style="margin-left:8px" ${env.running ? 'disabled title="先停再换"' : ''}>换版本</button></dd>
+          <dt>端口</dt><dd class="mono">${env.port || '—'} · 127.0.0.1</dd>
+          <dt>状态</dt><dd>${env.running ? '运行中 · pid ' + env.pid : (env.materialized ? '已物化，未启动' : '仅清单')}</dd>
+        </dl>`)
+      + accBlock('run', '运行环境', sumRun, `
+        <dl class="kv">
+          <dt>节点</dt><dd>${env.nodes_shared} 链接 / ${env.nodes_private} 私有副本</dd>
+          <dt>依赖层</dt><dd>${env.overlay_pkgs ? `${env.overlay_pkgs} 包 · ${env.overlay_gb.toFixed(2)} GB${env.overlay_unresolved ? ' · ' + env.overlay_unresolved + ' 未解决' : ''}` : '无（全部由引擎提供）'}</dd>
+          <dt>模型</dt><dd>${env.models_gb ? env.models_gb.toFixed(1) + ' GB 引用，不复制' : '—'}</dd>
+          <dt>来源包</dt><dd class="mono">${env.source_package || '—'}</dd>
+        </dl>`)
+      + accBlock('io', '素材与产出', sumIo, `
+        <dl class="kv">
+          <dt>成片</dt><dd class="mono">outputs\\${esc(env.name)}\\output
+            <button class="btn xs" id="btnOutDir" style="margin-left:8px" title="在资源管理器里打开这个工作流的成片目录">打开目录</button></dd>
+          <dt>工作流</dt><dd>${env.wf_count ? `界面里有 ${env.wf_count} 份（base\\user\\default\\workflows）` : '还没有；用下面的「送进界面并打开」放一份'}</dd>
+        </dl>`);
+    // 手风琴：点标题单独开/关这一组，不动其它组
+    kv.querySelectorAll('.acc').forEach(el => {
+      el.querySelector('.acc-h').onclick = () => {
+        const key = el.dataset.g;
+        if (accOpenSet.has(key)) accOpenSet.delete(key); else accOpenSet.add(key);
+        kv.querySelectorAll('.acc').forEach(o => { o.dataset.open = accOpenSet.has(o.dataset.g) ? '1' : '0'; });
+        window.farmAcc = { env: env.name, open: [...accOpenSet] };
+        try { localStorage.setItem('farm.acc.' + env.name, JSON.stringify([...accOpenSet])); } catch (e) {}
+      };
+    });
     const bcv = document.getElementById('btnComfyVer');
     if (bcv) bcv.onclick = () => cvOpen();
     const bes = document.getElementById('btnEngSwap');
@@ -1002,6 +1113,118 @@ function fmtBytes(n) {
   if (gb >= 1) return gb.toFixed(1) + ' GB';
   return (n / 1048576).toFixed(0) + ' MB';
 }
+
+// ---- 模型库页：盘 → 库 → 分类 → 文件 ----
+// 数据一次拿全（5 个库 / 130 个模型实测 22 KB），不做分页：这页是"看清单"，
+// 分页只会让人多点几次。开合状态按 lib:<路径> / cat:<路径>|<分类> 存 localStorage，
+// 刷新和 5 秒重绘都不会把刚展开的收回去。
+// 开合状态：lib:<路径> / cat:<路径>|<分类>，存 localStorage，重绘与刷新都不收回
+const ML_OPEN_KEY = 'farm.ml.open';
+let mlOpen = new Set();
+try { mlOpen = new Set(JSON.parse(localStorage.getItem(ML_OPEN_KEY) || '[]')); } catch (e) { mlOpen = new Set(); }
+
+function mlSave() {
+  try { localStorage.setItem(ML_OPEN_KEY, JSON.stringify([...mlOpen])); } catch (e) { /* 存不下只影响下次开合 */ }
+}
+
+async function loadModelLib(fresh) {
+  const sum = document.getElementById('mlSum');
+  if (!mlFetched && sum) sum.textContent = '正在清点各盘模型库 …';
+  try {
+    const d = await (await fetch('/api/modellib' + (fresh ? '?fresh=1' : ''), { cache: 'no-store' })).json();
+    mlDoc = d;
+  } catch (e) {
+    mlDoc = { ok: false, msg: '取模型库失败：' + e.message };
+  }
+  mlFetched = true;
+  mlRender();
+  render();   // 侧栏「模型库 N 库」跟着刷新
+}
+
+function mlLibHtml(r) {
+  const roleCls = r.role === 'assets' ? 'pk' : (r.role === 'external' ? 'use' : 'src');
+  const miss = r.missing ? ' <span class="bdg warn">目录不在了</span>' : '';
+  const who = (r.envs && r.envs.length) ? `被 ${r.envs.map(esc).join('、')} 引用` : '没有工作流挂它';
+  // 中央库空着时要说明一句，否则"6 个库 736.8 GB"下面挂一个「0 个 · 0 MB」的中央库很费解
+  const emptyMain = (r.role === 'assets' && !r.files)
+    ? '还没往里放模型：各工作流的模型现在都来自整合包自带的库，想集中管理再往这里收'
+    : '';
+  return `<div class="ml-lib" data-path="${esc(r.path)}">
+    <div class="h"><span class="ml-arrow">▸</span><span class="nm">${esc(r.label)}</span>
+      <span class="bdg ${roleCls}">${esc(r.role_text)}</span>${miss}
+      <span class="grow"></span>
+      <span class="meta">${r.files} 个 · ${fmtGB(r.bytes / 1073741824)}</span>
+      <button class="btn xs ml-open" data-path="${esc(r.path)}">打开目录</button></div>
+    <div class="pth">${esc(r.path)}</div>
+    <div class="ml-body"><div class="ml-envs">${who}${emptyMain ? '<br>' + emptyMain : ''}</div>
+      ${(r.cats || []).map(c => `<div class="ml-cat" data-path="${esc(r.path)}" data-cat="${esc(c.name)}">
+        <span class="ml-arrow">▸</span><span class="cn">${esc(c.name)}</span>
+        <span class="cv">${c.files} 个 · ${fmtGB(c.bytes / 1073741824)}</span></div>
+        <div class="ml-files">${(c.models || []).map(m => `<div class="ml-file"><span class="fn">${esc(m.name)}</span><span class="fs">${fmtBytes(m.bytes)}</span></div>`).join('')}</div>`).join('')}
+    </div></div>`;
+}
+
+function mlRender() {
+  const sum = document.getElementById('mlSum');
+  const body = document.getElementById('mlBody');
+  if (!sum || !body) return;
+  if (!mlDoc || !mlDoc.ok) {
+    sum.textContent = (mlDoc && mlDoc.msg) || '—';
+    body.className = 'empty';
+    body.textContent = '读不到目录时先去「库运维」把库根修好';
+    return;
+  }
+  const t = mlDoc.totals || {};
+  sum.innerHTML = `<b>${t.roots}</b> 个库 · <b>${t.files}</b> 个模型 · <b>${fmtGB((t.bytes || 0) / 1073741824)}</b>`
+    + `<span style="margin-left:12px;color:var(--dy-text-dim)">· ${t.envs} 个工作流在引用 · 同一份字节只算一次 · 清点于 ${esc(mlDoc.at)}</span>`;
+  const drives = mlDoc.drives || [];
+  if (!drives.length) { body.className = 'empty'; body.textContent = '没找到模型库根'; return; }
+  body.className = '';
+  body.innerHTML = drives.map(g => `<div class="ml-drive"><b>${esc(g.drive)}</b>`
+    + `<span>${g.roots.length} 个库 · ${fmtGB(g.bytes / 1073741824)}</span><span class="ln"></span></div>`
+    + g.roots.map(mlLibHtml).join('')).join('');
+
+  body.querySelectorAll('.ml-lib').forEach(el => {
+    if (mlOpen.has('lib:' + el.dataset.path)) el.classList.add('open');
+  });
+  body.querySelectorAll('.ml-cat').forEach(el => {
+    if (mlOpen.has('cat:' + el.dataset.path + '|' + el.dataset.cat)) el.classList.add('open');
+  });
+  body.querySelectorAll('.ml-lib > .h').forEach(h => {
+    h.onclick = ev => {
+      if (ev.target.closest('.ml-open')) return;   // 「打开目录」不触发折叠
+      const box = h.parentElement;
+      const k = 'lib:' + box.dataset.path;
+      if (box.classList.toggle('open')) mlOpen.add(k); else mlOpen.delete(k);
+      mlSave();
+    };
+  });
+  body.querySelectorAll('.ml-cat').forEach(c => {
+    c.onclick = () => {
+      const k = 'cat:' + c.dataset.path + '|' + c.dataset.cat;
+      if (c.classList.toggle('open')) mlOpen.add(k); else mlOpen.delete(k);
+      mlSave();
+    };
+  });
+  body.querySelectorAll('.ml-open').forEach(b => {
+    b.onclick = ev => { ev.stopPropagation(); revealLib(b.dataset.path); };
+  });
+}
+
+// 打开库根：后端只放行已登记的根，任意路径一律 400
+async function revealLib(p) {
+  try {
+    const d = await (await fetch('/api/reveal?lib=' + encodeURIComponent(p), { cache: 'no-store' })).json();
+    if (!d.ok) alert(d.msg || '打不开目录');
+  } catch (e) { alert('打不开目录：' + e.message); }
+}
+
+// 给 switchView 用的门把手（见上面 TDZ 那段注释）
+window.mlReady = () => { if (!mlFetched) loadModelLib(); };
+const btnMlScan = document.getElementById('btnMlScan');
+if (btnMlScan) btnMlScan.onclick = () => loadModelLib(true);
+// 刷新后停在模型库页时，补一次清点
+if (curView === 'modellib') loadModelLib();
 
 // ---- 本机模型库根：扫描整机 → 勾选 → 只读挂载（不复制、不移动、不删除） ----
 // 设计要点：扫描在后台跑（几十秒），这里轮询状态，不阻塞界面；保存只写 config.json，
@@ -2899,6 +3122,7 @@ const VIEW_OF_CARD = {
   cardOverview: 'ovw', cardShared: 'ovw', cardEnv: 'env', cardLaunch: 'env',
   cardNodes: 'env', cardWf: 'env', cardEngines: 'engines', cardPacks: 'packs',
   cardQueue: 'queue', cardDl: 'dl', cardAssets: 'assets', cardSources: 'sources',
+  cardModelLib: 'modellib',
 };
 
 function ovwGo(id) {
@@ -4418,8 +4642,8 @@ function renderArg(f) {
   // reserved 项也把「为什么不能改」写出来，别让用户以为是坏了
   if (f.reserved) {
     return `<div class="la-row resv"><span class="fl">${f.flag}</span>`
-      + `<span class="bd"><span class="la-cn">${f.label || f.flag}</span>`
-      + `<span class="la-why">${f.desc || '由 Farm 接管，不在界面里改。'}</span></span></div>`;
+      + `<span class="ct"><span class="la-cn">${f.label || f.flag}</span></span>`
+      + `<span class="la-why">${f.desc || '由 Farm 接管，不在界面里改。'}</span></div>`;
   }
   const st = tokenState(f.flag);
   const cn = f.label || f.flag;
@@ -4448,7 +4672,7 @@ function renderArg(f) {
   // 有中文说明就用中文；没写说明的退回英文原文（明说这是原文，别冒充人话）
   const why = f.desc ? `<span class="la-why">${f.desc}</span>`
     : (f.help ? `<span class="la-why en">${escHtml(f.help)}</span>` : '');
-  return `<div class="la-row"><span class="fl">${f.flag}</span><span class="bd">${ctrl}${why}</span></div>`;
+  return `<div class="la-row"><span class="fl">${f.flag}</span><span class="ct">${ctrl}</span>${why}</div>`;
 }
 
 // ---- 常改项（第一屏）：互斥组 / 数值 / 开关 ----

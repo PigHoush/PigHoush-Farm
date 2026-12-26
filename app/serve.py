@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ops import basedeps, catalog, comfyver, comfylog, discover, dlq, engine, enginemgr, engineswap, envmgr, libintake, librunner, libscan, outdirs, packpin, packrunner, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, repo as repo_mod, scan, smoke, uvboot, watchdog, wfpacks, workflow  # noqa: E402
+from ops import basedeps, catalog, comfyver, comfylog, discover, dlq, engine, enginemgr, engineswap, envmgr, libintake, librunner, libscan, modellib, outdirs, packpin, packrunner, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, repo as repo_mod, scan, smoke, uvboot, watchdog, wfpacks, workflow  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
@@ -1426,8 +1426,17 @@ class Handler(BaseHTTPRequestHandler):
             gq = parse_qs(u.query)
             what = (gq.get("what") or [""])[0]
             nm = (gq.get("name") or [""])[0]
+            lib = (gq.get("lib") or [""])[0]
             try:
-                dest = outdirs.out_root(dirs) if what == "all" else outdirs.env_home(dirs, nm)
+                if lib:
+                    # 模型库页的「打开」：只允许已登记的库根。任意路径一律拒绝，
+                    # 免得这个只读页变成"能弹出电脑上任何文件夹"的口子。
+                    dest = Path(lib)
+                    if paths._norm_key(dest) not in modellib.known_roots(dirs, cfg):
+                        self._json({"ok": False, "msg": "只能打开已登记的模型库根"}, 400)
+                        return
+                else:
+                    dest = outdirs.out_root(dirs) if what == "all" else outdirs.env_home(dirs, nm)
             except ValueError as exc:
                 self._json({"ok": False, "msg": str(exc)}, 400)
                 return
@@ -1561,6 +1570,12 @@ class Handler(BaseHTTPRequestHandler):
                 })
             self._json({"ok": True, "roots": items, "main_fallback": fell,
                         "scan": _read_libscan(dirs), "scanning": bool(_LIBSCAN["running"])})
+        elif u.path == "/api/modellib":
+            # 独立模型库页：盘 → 库 → 分类 → 文件，一屏直白看完"模型散在哪"。
+            # fresh=1 跳过 5 分钟内存缓存（点「重扫」时用）。GET 分支没有 qs 变量，自己解析。
+            gq = parse_qs(u.query)
+            fresh = (gq.get("fresh") or [""])[0] not in ("", "0")
+            self._json(modellib.cached(dirs, cfg, fresh=fresh))
         elif u.path == "/api/libdedupe":
             self._json({"ok": True, **libdedupe.plan(dirs), "journals": libdedupe.journals(dirs)})
         elif u.path == "/api/engine/presets":
