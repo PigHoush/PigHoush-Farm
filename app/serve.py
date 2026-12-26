@@ -1294,6 +1294,34 @@ def collect(cfg: dict, dirs: dict) -> dict:
     }
 
 
+# 拖进界面的模型权重要落到 ComfyUI 真正挂载的那一层。中央库（paths.lib_root）就是
+# extra_model_paths.yaml 里 farm_assets 的 base_path，写这里所有环境都看得见；
+# 写 profile\base\models 反而不在 yaml 里，落了也白落——v0.11.13 那次
+# 「模型下完了 ComfyUI 里看不见」差的就是这一层。
+MODEL_EXTS = {".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf", ".onnx", ".sft"}
+
+_CAT_RULES = (
+    ("vae", ("vae",)),
+    ("loras", ("lora", "lycoris")),
+    ("controlnet", ("controlnet", "control_", "t2i-adapter")),
+    ("upscale_models", ("upscale", "esrgan", "ultrasharp", "swinir", "hat_", "4x", "2x", "8x")),
+    ("text_encoders", ("text_encoder", "text-encoder", "t5", "umt5", "clip_l", "clip_g",
+                       "qwen", "-vl", "llama", "gemma", "byt5")),
+    ("insightface", ("insightface", "buffalo")),
+    ("embeddings", ("embedding", "textual_inversion")),
+    ("diffusion_models", ("unet", "diffusion", "transformer", "minimax", "flux", "sd3")),
+)
+
+
+def model_cat_guess(fn: str) -> str:
+    """按文件名猜该进哪个分类。猜不准不算错：前端把它当下拉框默认值，用户可以改。"""
+    n = fn.lower()
+    for cat, keys in _CAT_RULES:
+        if any(k in n for k in keys):
+            return cat
+    return "checkpoints"
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "PigHoushFarm"
 
@@ -1634,6 +1662,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, **nodedeps.preview(dirs, name, node)})
             except SystemExit as exc:
                 self._json({"ok": False, "msg": str(exc)}, 400)
+        elif u.path == "/api/modelfile":
+            # 拖文件归位第一步：只回答「这个文件该进哪个分类」，前端拿它渲下拉框。
+            # 权限/是否真传由 POST 那一步决定，这里一个字节都不落盘。
+            fn = Path((parse_qs(u.query).get("file") or [""])[0]).name
+            lib, fallback = paths.lib_root(cfg)
+            cat = model_cat_guess(fn) if fn else ""
+            self._json({"ok": True, "file": fn, "cat": cat,
+                        "cats": list(materialize.LIB_CATS),
+                        "lib": str(lib), "lib_fallback": fallback,
+                        "exists": bool(fn and cat and (lib / cat / fn).exists())})
         else:
             self.send_error(404)
 
@@ -1649,6 +1687,7 @@ class Handler(BaseHTTPRequestHandler):
                         "/api/lib/intake", "/api/lib/queue", "/api/lib/queue/ctl",
                         "/api/wfpeek",
                         "/api/assets/scan", "/api/assets/roots",
+                        "/api/modelfile",
                         "/api/uvboot")  # 不属于某个环境的全局动作（入库规划/入库是跨环境的；wfpeek 是还没建环境时先看工作流；拉 ComfyUI 源码与补 uv 是给还没有环境的机器用的）
         if not name and u.path not in GLOBAL_PATHS and u.path not in ENGINE_PATHS:  # gc/引擎池/队列控制是全局的
             self._json({"ok": False, "msg": "缺少 name"}, 400)
@@ -1872,6 +1911,56 @@ class Handler(BaseHTTPRequestHandler):
             elif res["need_rebuild"]:
                 msg += "——python 版本变了，依赖层还没重建，启动前必须重建"
             self._json({"ok": True, **res, "msg": msg})
+            return
+
+        if u.path == "/api/modelfile":
+            # 把拖进来的权重直接写进中央库 models\<分类>\。
+            # 走原始字节 body（不是 multipart）：前端 XHR 直接发 File，浏览器不用组表单，
+            # 服务端也不用解析分片头——模型动辄十几 GB，能少一层是一层。
+            # 全程 .part 临时文件 + rename，中途断了不会留半个坏文件冒充可用模型。
+            cat = (qs.get("cat") or [""])[0]
+            fn = Path((qs.get("file") or [""])[0]).name  # 只取文件名，挡掉 ..\ 之类的路径穿越
+            if not fn:
+                self._json({"ok": False, "msg": "缺少 file"}, 400)
+                return
+            if cat not in materialize.LIB_CATS:
+                self._json({"ok": False, "msg": f"分类不认识：{cat}"}, 400)
+                return
+            lib, _fallback = paths.lib_root(cfg)
+            dst_dir = lib / cat
+            dst_dir.mkdir(parents=True, exist_ok=True)
+            dst = dst_dir / fn
+            if dst.exists():
+                self._json({"ok": False, "msg": f"库里已有同名文件，不覆盖：{dst}"}, 409)
+                return
+            length = int(self.headers.get("Content-Length") or 0)
+            if length <= 0:
+                self._json({"ok": False, "msg": "没收到内容"}, 400)
+                return
+            tmp = dst.with_name(dst.name + ".part")
+            got = 0
+            try:
+                with tmp.open("wb") as fh:
+                    left = length
+                    while left > 0:
+                        chunk = self.rfile.read(min(1 << 20, left))
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+                        got += len(chunk)
+                        left -= len(chunk)
+                if got != length:
+                    tmp.unlink(missing_ok=True)
+                    self._json({"ok": False, "msg": f"只收到 {got}/{length} 字节，已丢弃"}, 400)
+                    return
+                tmp.replace(dst)
+            except OSError as exc:
+                tmp.unlink(missing_ok=True)
+                self._json({"ok": False, "msg": f"写盘失败：{exc}"}, 500)
+                return
+            paths.log(cfg, f"web modelfile {fn} -> models/{cat} ({got} 字节)")
+            self._json({"ok": True, "path": str(dst), "bytes": got,
+                        "msg": f"已归位到 models/{cat}/{fn}"})
             return
 
         if u.path == "/api/start":

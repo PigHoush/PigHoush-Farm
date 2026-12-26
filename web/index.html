@@ -183,7 +183,7 @@
     <img class="logo-img" id="brandIcon" src="static/brand/icon-white.png" alt="PigHoush">
     <div class="brand">
       <span>PigHoush</span><span class="sub">Farm</span>
-      <span class="ver-tag" id="verTag">v0.11.50</span>
+      <span class="ver-tag" id="verTag">—</span>
     </div>
   </div>
   <div class="brand-block">
@@ -220,6 +220,25 @@
     <div class="mon-item" data-mon="swap">
       <span class="pill-fill" id="monSwapBar" style="background:#9aa1ad"></span>
       <span class="pill-body"><b>页面文件</b><span class="pill-val" id="monSwap">—</span></span>
+    </div>
+  </div>
+</div>
+
+<!-- 拖进来的模型权重归位：只说清「放哪、多大、会不会覆盖」，不做黑箱自动搬运 -->
+<div id="mfDlg" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:45">
+  <div style="max-width:560px;margin:14vh auto;background:var(--dy-canvas);border:1px solid var(--dy-hairline);border-radius:3px;padding:18px 20px">
+    <h2 style="margin:0 0 6px;font-size:15px;font-weight:700">模型归位</h2>
+    <div class="summary" id="mfName" style="margin:0 0 10px"></div>
+    <div style="font-size:12.5px;line-height:1.9">
+      <div style="color:var(--dy-text-dim);font-size:11.5px">放进分类</div>
+      <select id="mfCat" class="inp" style="width:100%;margin:2px 0 8px"></select>
+      <div style="color:var(--dy-text-dim);font-size:11.5px">目标路径</div>
+      <div id="mfPath" class="mono" style="font-size:11.5px;word-break:break-all;color:var(--dy-text-mid)"></div>
+    </div>
+    <div class="summary" id="mfMsg" style="margin:10px 0 12px">写进中央库，所有环境都看得见。同名文件不覆盖。</div>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button class="btn" id="mfCancel">取消</button>
+      <button class="btn primary" id="mfGo">归位</button>
     </div>
   </div>
 </div>
@@ -4096,10 +4115,84 @@ newWfBox.addEventListener('drop', e => {
 // 就等于死路（之前只有向导那块虚线框认拖拽）。拖进来就打开向导、把文件读给它，
 // 后面读形状、算缺包、选引擎建环境全部复用向导那套，不另写一条路。
 document.addEventListener('dragover', e => { e.preventDefault(); });
+
+// ── 拖进来的模型权重：归位到中央库 ──────────────────────────────────────────
+// 和 .json 分两条路走：.json 问的是「这个工作流要什么」（只读分析），
+// 权重问的是「这个文件该放对地方」——以前把权重也拖进来只会被当工作流解析失败。
+// 上传走原始字节 body（serve.py 的 /api/modelfile），只有 XHR 拿得到上传进度。
+const MF_EXT = /\.(safetensors|ckpt|pt|pth|bin|gguf|onnx|sft)$/i;
+let mfFile = null, mfLib = '';
+
+function mfShowPath() {
+  const cat = document.getElementById('mfCat').value;
+  document.getElementById('mfPath').textContent =
+    (mfLib ? mfLib + '\\' : '') + cat + '\\' + (mfFile ? mfFile.name : '');
+}
+
+async function mfOpen(f) {
+  mfFile = f;
+  document.getElementById('mfDlg').style.display = 'block';
+  document.getElementById('mfName').textContent =
+    f.name + ' · ' + (f.size / 1048576).toFixed(1) + ' MB';
+  document.getElementById('mfMsg').textContent = '正在判断该放哪…';
+  document.getElementById('mfPath').textContent = '';
+  try {
+    const d = await (await fetch('/api/modelfile?file=' + encodeURIComponent(f.name))).json();
+    mfLib = d.lib || '';
+    document.getElementById('mfCat').innerHTML = (d.cats || [])
+      .map(c => `<option value="${c}"${c === d.cat ? ' selected' : ''}>${c}</option>`).join('');
+    document.getElementById('mfMsg').textContent = (d.exists
+      ? '⚠ 库里已经有同名文件，归位会直接被拒（不覆盖）。'
+      : '写进中央库，所有环境都看得见。同名文件不覆盖。')
+      + (d.lib_fallback ? '（config.json 的 assets.library 不存在，已回落到工程内 assets）' : '');
+    mfShowPath();
+  } catch (e) {
+    document.getElementById('mfMsg').textContent = '取不到库路径：' + e.message;
+  }
+}
+
+document.getElementById('mfCat').onchange = mfShowPath;
+document.getElementById('mfCancel').onclick = () => {
+  document.getElementById('mfDlg').style.display = 'none';
+  mfFile = null;
+};
+document.getElementById('mfGo').onclick = () => {
+  if (!mfFile) return;
+  const btn = document.getElementById('mfGo');
+  const msg = document.getElementById('mfMsg');
+  const cat = document.getElementById('mfCat').value;
+  btn.disabled = true;
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/api/modelfile?cat=' + encodeURIComponent(cat)
+    + '&file=' + encodeURIComponent(mfFile.name));
+  xhr.upload.onprogress = e => {
+    if (!e.lengthComputable) return;
+    msg.textContent = '上传中 ' + (e.loaded / 1048576).toFixed(0) + ' / '
+      + (e.total / 1048576).toFixed(0) + ' MB（' + Math.round(e.loaded / e.total * 100) + '%）';
+  };
+  xhr.onload = () => {
+    btn.disabled = false;
+    let d = {};
+    try { d = JSON.parse(xhr.responseText); } catch (e) { /* 非 JSON 就是服务崩了 */ }
+    if (d.ok) {
+      msg.textContent = d.msg || '已归位';
+      document.getElementById('mfDlg').style.display = 'none';
+      mfFile = null;
+      load();
+    } else {
+      msg.textContent = '失败：' + (d.msg || ('HTTP ' + xhr.status));
+    }
+  };
+  xhr.onerror = () => { btn.disabled = false; msg.textContent = '上传中断（网络断了或 Farm 没在跑）'; };
+  xhr.send(mfFile);
+};
+
 document.addEventListener('drop', e => {
   const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
   if (!f) return;
   e.preventDefault();
+  if (MF_EXT.test(f.name)) { mfOpen(f); return; }   // 权重 → 归位
+  if (!/\.json$/i.test(f.name)) return;             // 别的类型不动
   if (dlg.style.display !== 'block') document.getElementById('btnNew').click();
   newWfReadFile(f);
 });
