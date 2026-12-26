@@ -1,6 +1,9 @@
 /* PigHoush Farm 令牌 · 取值沿用家族基线，命名空间独立为 --dy- */
 :root,
 html[data-dy="dark"] {
+  /* 深色皮肤下让原生控件（select 下拉列表、滚动条、勾选框、caret）跟着走深色，
+     否则下拉展开是系统白底 + 本页继承来的浅色文字 = 白底浅字看不清 */
+  color-scheme: dark;
   --dy-canvas: #16181d;
   --dy-panel: #1f2229;
   --dy-panel-soft: #262a33;
@@ -31,6 +34,7 @@ html[data-dy="dark"] {
 }
 
 html[data-dy="light"] {
+  color-scheme: light;
   --dy-canvas: #F6F7F9;
   --dy-panel: #FFFFFF;
   --dy-panel-soft: #F9FAFB;
@@ -55,6 +59,14 @@ html[data-dy="light"] {
 }
 
 * { box-sizing: border-box; }
+
+/* 原生下拉列表：option 的底色和字色必须自己给。
+   select 上的 color 会被 <option> 继承，但列表底色由系统绘制——深色皮肤下就成了
+   白底 + 浅色字。这里统一按面板色兜底，任何皮肤的 select 都不会再出现看不清。 */
+select option {
+  background: var(--dy-panel);
+  color: var(--dy-text);
+}
 
 body {
   margin: 0;
