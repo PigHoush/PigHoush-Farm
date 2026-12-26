@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ops import basedeps, catalog, comfyver, comfylog, discover, dlq, engine, enginemgr, engineswap, envmgr, libintake, librunner, libscan, packpin, packrunner, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, repo as repo_mod, scan, smoke, uvboot, watchdog, wfpacks, workflow  # noqa: E402
+from ops import basedeps, catalog, comfyver, comfylog, discover, dlq, engine, enginemgr, engineswap, envmgr, libintake, librunner, libscan, outdirs, packpin, packrunner, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, repo as repo_mod, scan, smoke, uvboot, watchdog, wfpacks, workflow  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
@@ -1418,6 +1418,28 @@ class Handler(BaseHTTPRequestHandler):
                 return
             paths.log(cfg, f"packupd {repo}/{ver}: behind={res.get('behind')} ok={res.get('ok')}")
             self._json(res)
+        elif u.path == "/api/reveal":
+            # 在资源管理器里打开成片目录。what=all → <DATA>\outputs 总根（每个工作流一个文件夹）；
+            # 否则 → outputs\<name>（这个工作流的家，里面就是 output）。
+            # dry=1 只回路径、不弹窗，验收和脚本用这个，免得抢用户的鼠标。
+            # 注意：GET 分支没有 qs 这个变量（那只在 POST 里定义），这里自己解析。
+            gq = parse_qs(u.query)
+            what = (gq.get("what") or [""])[0]
+            nm = (gq.get("name") or [""])[0]
+            try:
+                dest = outdirs.out_root(dirs) if what == "all" else outdirs.env_home(dirs, nm)
+            except ValueError as exc:
+                self._json({"ok": False, "msg": str(exc)}, 400)
+                return
+            dest.mkdir(parents=True, exist_ok=True)
+            dry = (gq.get("dry") or [""])[0] not in ("", "0")
+            if not dry:
+                try:
+                    os.startfile(str(dest))  # type: ignore[attr-defined] — 只有 Windows 有
+                except Exception as exc:  # noqa: BLE001 — 没有桌面会话/被策略拦
+                    self._json({"ok": False, "msg": f"打不开资源管理器：{exc}", "path": str(dest)}, 500)
+                    return
+            self._json({"ok": True, "path": str(dest), "opened": not dry})
         elif u.path == "/api/env/survey":
             # 删环境前的代价清单：体积、私有节点、junction、素材、有没有在跑
             nm = (parse_qs(u.query).get("name") or [""])[0]
@@ -1688,7 +1710,8 @@ class Handler(BaseHTTPRequestHandler):
                         "/api/wfpeek",
                         "/api/assets/scan", "/api/assets/roots",
                         "/api/modelfile",
-                        "/api/uvboot")  # 不属于某个环境的全局动作（入库规划/入库是跨环境的；wfpeek 是还没建环境时先看工作流；拉 ComfyUI 源码与补 uv 是给还没有环境的机器用的）
+                        "/api/reveal",
+                        "/api/uvboot")  # 不属于某个环境的全局动作（入库规划/入库是跨环境的；wfpeek 是还没建环境时先看工作流；拉 ComfyUI 源码与补 uv 是给还没有环境的机器用的；reveal 带 what=all 时没有 name）
         if not name and u.path not in GLOBAL_PATHS and u.path not in ENGINE_PATHS:  # gc/引擎池/队列控制是全局的
             self._json({"ok": False, "msg": "缺少 name"}, 400)
             return

@@ -5,6 +5,7 @@ engines/
 sources/
 nodepacks/
 profiles/
+outputs/
 assets/
 services/
 cache/

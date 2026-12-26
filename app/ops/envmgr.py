@@ -199,7 +199,10 @@ def survey(dirs: dict, name: str) -> dict:
         p = pdir / "base" / key
         if p.is_dir():
             f, s, _ = _walk_stat(p)
-            out[key] = {"files": f, "mb": round(s / 1024 ** 2, 1)}
+            # output 可能是挂到 <DATA>\\outputs\\<名>\\output 的 junction：里面的成片
+            # 不属于这个环境（删环境也不动它），统计要标出来，否则界面会把它算成
+            # 「删掉能省这么多」，实际一分都省不下。
+            out[key] = {"files": f, "mb": round(s / 1024 ** 2, 1), "linked": _is_link(p)}
 
     deps = pdir / "deps"
     if deps.is_dir():
@@ -257,6 +260,18 @@ def _rows(info: dict, sh: dict) -> list[dict]:
 
     for key, label in (("output", "输出素材"), ("input", "输入素材")):
         o = info.get(key) or {}
+        if o.get("linked"):
+            # 成片挂在 <DATA>\outputs\<名>\output：它不是这个环境的私产，删环境也带不走。
+            # 单独一类，界面上标「不动」，免得有人以为「删环境等于删成片」。
+            rows.append({
+                "key": key, "kind": "external",
+                "label": f"成片 {o.get('files', 0)} 个（外挂）",
+                "gb": round((o.get("mb") or 0) / 1024, 2), "files": o.get("files", 0),
+                "can_purge": False, "others": [],
+                "note": f"在 outputs\\{info.get('name', '')}\\output，不在环境目录里；"
+                        "删环境不会动它，要清就从「成片」入口进去",
+            })
+            continue
         rows.append({
             "key": key, "kind": "private", "label": f"{label} {o.get('files', 0)} 个",
             "gb": round((o.get("mb") or 0) / 1024, 2), "files": o.get("files", 0),

@@ -19,6 +19,7 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 
+from . import outdirs
 from . import paths
 
 SRC_SKIP = {
@@ -449,8 +450,11 @@ def materialize(cfg: dict, dirs: dict, name: str, scan: dict) -> dict:
     if not toml_path.exists():
         raise SystemExit(f"清单不存在，先 propose：{toml_path}")
     base = profile_dir / "base"
-    for sub in ("input", "output", "user", "custom_nodes"):
+    for sub in ("input", "user", "custom_nodes"):
         (base / sub).mkdir(parents=True, exist_ok=True)
+    # 成片不再留在 base\output：那是 5 层深的 profile 里，删环境会跟着进回收站。
+    # 统一挂到 <DATA>\outputs\<名>\output（理由见 ops/outdirs.py 模块说明）。
+    outdirs.attach(cfg, dirs, name)
 
     report: list[str] = []
     wt = ensure_source(dirs, scan, report)
