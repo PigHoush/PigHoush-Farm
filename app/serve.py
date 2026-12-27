@@ -1904,6 +1904,7 @@ class Handler(BaseHTTPRequestHandler):
                         "/api/reveal",
                         "/api/modelroots",
                         "/api/launchpresets",
+                        "/api/shutdown",
                         "/api/uvboot")  # 不属于某个环境的全局动作（入库规划/入库是跨环境的；wfpeek 是还没建环境时先看工作流；拉 ComfyUI 源码与补 uv 是给还没有环境的机器用的；reveal 带 what=all 时没有 name；modelroots 的 name 在 body 里，自己校验环境是否存在）
         if not name and u.path not in GLOBAL_PATHS and u.path not in ENGINE_PATHS:  # gc/引擎池/队列控制是全局的
             self._json({"ok": False, "msg": "缺少 name"}, 400)
@@ -2632,6 +2633,25 @@ class Handler(BaseHTTPRequestHandler):
             paths.log(cfg, f"launch preset save «{row['name']}»: {' '.join(row['args'])}")
             self._json({"ok": True, "msg": f"已保存预设「{row['name']}」",
                         "item": row, "items": launchpresets.list_all(ROOT)})
+        elif u.path == "/api/shutdown":
+            # 只关 Farm 自己，一个 ComfyUI 都不碰。
+            #
+            # 这一条是用户 2026-12-27 明确纠正过的：他说的「结束 Farm 不干净」指 Farm 本体
+            # 没退干净（关了窗口还剩一个 serve 占着 8819，下次起不来），不是嫌引擎留着。
+            # 起来的 ComfyUI 要继续跑——关 Farm 之后用浏览器直接开那个端口就能接着用，
+            # 关 Farm 也不该把正在生成的活打断。
+            #
+            # 曾经这里调过 stop_all() 把全部引擎 taskkill 掉，方向错了，已撤（见更新日志
+            # v1.3.1）。要停某个环境仍然走环境页那颗「停止」（先清队列、再杀）。
+            #
+            # 顺序要紧：先把响应写出去，再调度退出。反过来请求的 socket 会被一起掐掉，
+            # 前端只看到「请求失败」。
+            want_exit = (qs.get("exit") or ["1"])[0] not in ("", "0")
+            self._json({"ok": True, "exit": want_exit,
+                        "msg": "Farm 正在退出；ComfyUI 引擎不受影响，仍可用浏览器直接打开对应端口"})
+            if want_exit:
+                paths.log(cfg, "shutdown: 只关 Farm 本体，引擎保持运行")
+                threading.Timer(1.0, _bye).start()
         elif u.path == "/api/envnode":
             node = (qs.get("node") or [""])[0]
             on = (qs.get("on") or ["1"])[0] in ("1", "true", "yes")
@@ -3162,6 +3182,26 @@ def run_engbuild(cfg: dict, dirs: dict, spec: dict) -> None:
         paths.log(cfg, f"engine build fail {eng_id}: {exc}")
 
 
+# 收工时要从请求线程里把主线程的 serve_forever 停掉，只能靠这个引用：
+# main() 里 bind 成功后赋上值，「结束服务」处理完响应再调度 shutdown。
+_SERVER: ThreadingHTTPServer | None = None
+
+
+def _bye() -> None:
+    """让 serve_forever 返回，走 main() 里那条正常退出路径。
+
+    不直接 os._exit：那条路会跳过 atexit，watchdog 也就留不下「收工」这条记录，
+    下次又变成「凭空消失」。
+    """
+    srv = _SERVER
+    if srv is None:
+        return
+    try:
+        srv.shutdown()
+    except Exception:  # noqa: BLE001 — 收工失败也不该把线程炸出响声
+        pass
+
+
 class _ExclusiveServer(ThreadingHTTPServer):
     """独占端口的 HTTP 服务。
 
@@ -3200,6 +3240,8 @@ def main() -> int:
     # 进程被谁带走时要留下痕迹：启动一条、心跳 30 s 一次、退出时一条。
     # 记录本身失败不影响服务（ops/watchdog.py 里所有异常都吞掉），所以放在 bind 之后、
     # serve_forever 之前——端口都占上了，说明这次启动是真成立的。
+    global _SERVER
+    _SERVER = srv
     wd = watchdog.install(cfg, dirs, version=str(cfg["app"].get("version") or ""))
 
     print(f"PigHoush Farm {cfg['app']['version']} · http://127.0.0.1:{port}")

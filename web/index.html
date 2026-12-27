@@ -64,6 +64,18 @@
      又有展开出来的表单，横着排会把备注挤到右边变成一列窄条 —— 这里改成纵向容器，
      让 .la-prebar / .la-mkform / .la-note 各占一整行。 */
   #launchPresets{flex-direction:column;align-items:stretch;gap:0}
+  /* 收工结果：Farm 本体随后就退，所以这一屏要能独立读懂，不依赖页面其他部分 */
+  #byeMask{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;
+    background:rgba(10,12,16,.74)}
+  #byeMask .bye-card{background:var(--dy-panel);border:1px solid var(--dy-hairline);border-radius:8px;
+    padding:22px 26px;max-width:540px;min-width:320px;box-shadow:0 18px 60px rgba(0,0,0,.45)}
+  #byeMask h3{margin:0 0 12px;font-size:15px;color:var(--dy-text)}
+  #byeMask p{margin:0 0 10px;font-size:13px;line-height:1.7;color:var(--dy-text)}
+  #byeMask .bye-list{font-size:12px;line-height:1.9;color:var(--dy-text-mid);background:var(--dy-slot);
+    border:1px solid var(--dy-hairline);border-radius:4px;padding:8px 12px;margin-bottom:12px;
+    max-height:220px;overflow:auto}
+  #byeMask .bye-warn{color:#c0392b;font-size:12.5px}
+  #byeMask .bye-hint{color:var(--dy-text-dim);font-size:12.5px;margin-bottom:0}
   .la-prebar .la-presep{display:inline-block;width:1px;height:18px;background:var(--dy-hairline);margin:0 4px 6px 2px}
   .la-mine{display:inline-flex;align-items:stretch;margin:0 6px 6px 0;border-radius:3px;overflow:hidden}
   .la-mine .la-mb{background:var(--dy-slot);border:1px solid var(--dy-hairline);border-right:0;
@@ -604,7 +616,9 @@
   <main class="main">
     <section class="card" id="cardOverview" data-view="ovw">
       <h2>总览 <span class="summary" style="font-weight:400" id="ovwSub">正在收集 …</span>
-        <button class="btn xs" id="btnOvRefresh" style="margin-left:8px">刷新</button></h2>
+        <button class="btn xs" id="btnOvRefresh" style="margin-left:8px">刷新</button>
+        <button class="btn xs" id="btnShutdown" style="margin-left:6px"
+          title="只退出 Farm 本体。正在运行的 ComfyUI 引擎不会被中断，端口照常可访问，用浏览器直接打开即可">关闭 Farm</button></h2>
       <div class="kpis" id="ovwKpi">—</div>
       <div id="ovwTodo"><div class="empty" style="padding:6px 0">—</div></div>
     </section>
@@ -3970,6 +3984,52 @@ async function load() {
   }
 }
 document.getElementById('btnOvRefresh').onclick = loadOverview;
+
+// 关 Farm。只说 Farm 本身，绝不碰 ComfyUI——这是使用者 2026-12-27 明确纠正过的：
+// 他要的是 Farm 退干净（别留下一个 serve 占着 8819 让下次起不来），而正在跑的引擎
+// 必须接着跑。关掉 Farm 之后用浏览器直接开那个端口，照样能回到 ComfyUI 界面。
+document.getElementById('btnShutdown').onclick = async () => {
+  const running = ((state && state.envs) || []).filter(e => e.running).map(e => e.name);
+  const who = running.length
+    ? `现在有 ${running.length} 个环境在跑（${running.join('、')}），关掉 Farm 之后它们继续运行。\n\n`
+    : '';
+  const go = confirm(
+    '关闭 Farm：只退出 Farm 本体，正在运行的 ComfyUI 引擎不会被中断。\n\n' +
+    who +
+    '关掉之后这个页面会失去连接。要再管环境，重新打开 Farm 即可——在跑的环境会被重新认出来；' +
+    '要直接用某个引擎，浏览器打开它的端口就行。\n\n确定关闭？'
+  );
+  if (!go) return;
+  const b = document.getElementById('btnShutdown');
+  b.disabled = true;
+  b.textContent = '正在关闭 …';
+  try {
+    const r = await fetch('/api/shutdown?exit=1', { method: 'POST' });
+    const d = await r.json();
+    if (!d.ok) throw new Error(d.msg || '关闭失败');
+    byeScreen(d);
+  } catch (e) {
+    b.disabled = false;
+    b.textContent = '关闭 Farm';
+    alert('关闭请求失败：' + e.message +
+          '\n\n如果 8819 已经连不上，说明 Farm 其实已经退了，这个页面关掉即可。');
+  }
+};
+
+function byeScreen() {
+  const running = ((state && state.envs) || []).filter(e => e.running);
+  const ports = running.filter(e => e.port).map(e => `${e.name} · ${e.port}`);
+  const box = document.createElement('div');
+  box.id = 'byeMask';
+  box.innerHTML = `
+    <div class="bye-card">
+      <h3>Farm 已关闭</h3>
+      <p>ComfyUI 引擎没有被中断，仍在后台运行，端口照常可访问。</p>
+      ${ports.length ? `<div class="bye-list">${ports.map(x => `<div>${esc(x)}</div>`).join('')}</div>` : ''}
+      <p class="bye-hint">要回到某个引擎，浏览器直接打开它的端口；要接着管环境，重新打开 Farm。</p>
+    </div>`;
+  document.body.appendChild(box);
+}
 
 async function act(kind) {
   if (!selected) return;
