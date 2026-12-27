@@ -159,6 +159,11 @@ def _uv_install(uv: Path, eng_py: Path, deps: Path, specs: list[str], log_file: 
         return _engine._run(cmd + batch, log_file, env=env)
 
     for i in range(0, len(specs), BATCH):
+        if _engine.stopping(log_file):
+            # 用户点了「中止任务」：剩下的包一个都不再试，直接收工。
+            # 只靠 _run 返回 -1 也能退出，但那要空转一整轮重试，日志里会刷一屏假失败。
+            bad.extend(specs[i:])
+            break
         batch = specs[i : i + BATCH]
         if _run(batch, True) == 0:
             ok.extend(batch)

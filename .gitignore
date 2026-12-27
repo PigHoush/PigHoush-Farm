@@ -14,6 +14,9 @@ _download/
 _upgrade_*
 # —— 本机配置（含扫描根/资产库/代理，因人而异；仓库只带 config.example.json）——
 config.json
+# 使用者自建的启动参数预设（关起名/备注/本机验证过的显存数据，属本机数据）
+presets.json
+presets.json.broken-*
 tools/bin/
 # —— 开发期内部记录（含具体盘位、体积、环境名，不进公开仓）——
 更新日志.md

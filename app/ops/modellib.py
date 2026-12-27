@@ -185,6 +185,7 @@ def build(dirs: dict, cfg: dict | None = None) -> dict:
 
     live = [it for it in bins.values() if it["exists"]]
     gone = [it for it in bins.values() if not it["exists"]]
+    _mark_forgettable(bins, pdirs)
     return {
         "at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "drives": groups,
@@ -197,6 +198,21 @@ def build(dirs: dict, cfg: dict | None = None) -> dict:
             "envs": len(pdirs),
         },
     }
+
+
+def _mark_forgettable(bins: dict[str, dict], pdirs: list[Path]) -> None:
+    """标出哪些库根可以「删除」（=从各环境清单与外部库登记里摘掉，不动磁盘）。
+
+    唯一不可删的是中央库（Farm 的收库目录，删了下载器没落盘位置）。
+    整合包自带的 models 目录也允许删：它同样只是一条引用，用户完全可能
+    「模型都在 E 盘，导入包自带这份不用」。以前把 source 也保护起来，
+    结果是这一行永远给着红色删除键、点了必然被拒，等于骗人。
+
+    其余全可删：某个环境外挂的库、config 里登记但暂时没人挂的库（存档库就是这种）。
+    这里只读清单文件，不写盘（build 是只读接口）。
+    """
+    for key, item in bins.items():
+        item["can_forget"] = item["role"] != "assets"
 
 
 def invalidate() -> None:

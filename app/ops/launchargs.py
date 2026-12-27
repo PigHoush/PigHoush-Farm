@@ -18,6 +18,8 @@ from pathlib import Path
 
 # 中文名与「勾上会怎样」的说明放在 flagdocs，改文案不碰解析逻辑
 from .flagdocs import DESC_OF, NAME_OF
+from .paths import ROOT
+from . import launchpresets
 
 # Farm 自己写的启动参数（路径、端口、数据库）不允许用户盖掉，否则环境会跑错地方。
 RESERVED = {
@@ -245,23 +247,22 @@ QUICK = [
     },
 ]
 
-# 预设档：
-# - `default` 全关，`vram` / `fast` / `debug` 是原有三档；
-# - `longrun` 对齐「导演台」那套长片启动配置：关动态显存 + 关智能内存 + SageAttention
-#   + cudaMallocAsync。它的价值不在单次更快，而在**连跑多段时不出现「第二段读不回权重」**
-#   与显存不归还——这是长片一次跑十几分钟时最要命的两件事。
-# 每档的 args 会在 describe() 里按「这个 ComfyUI 版本到底认哪些开关」裁剪，
-# 版本不认的会被剔掉并标在 `dropped` 里，界面上不出现点了没反应的档。
+# 内置预设：只在「参数该是什么」已经确定、不需要判断的场合保留。
+#
+# 这里曾经有四档（保显存 / 提速度 / 长片连跑 / 排查），全部按想象写的，实测全是坑：
+# - 「长片连跑」带 `--disable-dynamic-vram`，注释还写着「对齐导演台那套配置」。
+#   导演台的实际启动日志里是 `DynamicVRAM support detected and enabled`，压根没关动态显存；
+#   勾上这条 = UNet 19.95G + TE 25.88G 整块驻留，32G 卡直接吃到 31.7G，跑别人东西就没余量了。
+# - 「保显存」带 `--reserve-vram 1.5`，那个 1.5 是拍的，不是算出来的；该留多少取决于
+#   你要同时开什么程序，只有使用者自己知道。
+# - 「提速度（4080S 可开）」带 `--fast`，视频逐帧细节会掉，属于画质换速度的取舍。
+#
+# 结论：参数取值涉及「这张卡 + 这个工作流 + 我要不要同时干别的」，属于使用者的判断，
+# 不该由工具预置。内置只留两条纯机械、不含任何技术取舍的档；其余全部交给
+# 「我的预设」——使用者自己存、自己起名、自己写备注（见 ops/launchpresets.py）。
 PRESETS = [
     {"id": "default", "name": "默认（全关）", "args": []},
-    {"id": "vram", "name": "保显存（跑大视频）", "args": ["--reserve-vram", "1.5", "--cache-none"]},
-    {"id": "fast", "name": "提速度（4080S 可开）", "args": ["--use-sage-attention", "--fast"]},
-    {
-        "id": "longrun",
-        "name": "长片连跑（关动态显存+Sage）",
-        "args": ["--use-sage-attention", "--disable-dynamic-vram", "--disable-smart-memory", "--cuda-malloc"],
-    },
-    {"id": "debug", "name": "排查模式", "args": ["--verbose", "--log-stdout"]},
+    {"id": "debug", "name": "排查模式（详细日志）", "args": ["--verbose", "--log-stdout"]},
 ]
 
 
@@ -495,7 +496,10 @@ def describe(dirs: dict, name: str) -> dict:
         "has_cli_args": bool(flags),
         "flags": flags,
         "groups": GROUP_ORDER,
-        "presets": _presets(known),
+        "presets": [{**p, "mine": False} for p in _presets(known)],
+        # 使用者自己存的那一套，跟内置分开返回：界面上两者永远分区显示，
+        # 免得下次又分不清「这条是谁写的、能不能改」
+        "my_presets": launchpresets.list_all(ROOT),
         "quick": quick,
         "reserved": sorted(RESERVED),
         "current": read_launch(toml_path) if toml_path.exists() else {"args": [], "env": {}, "broken": False},

@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ops import basedeps, catalog, comfyver, comfylog, discover, dlq, engine, enginemgr, engineswap, envmgr, libintake, librunner, libscan, modellib, outdirs, packpin, packrunner, launch, launchargs, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, repo as repo_mod, scan, smoke, uvboot, watchdog, wfpacks, workflow  # noqa: E402
+from ops import basedeps, catalog, comfyver, comfylog, discover, dlq, drives, engine, enginemgr, engineswap, envmgr, libintake, librunner, libscan, modellib, modelroots, outdirs, packpin, packrunner, launch, launchargs, launchpresets, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, repo as repo_mod, scan, smoke, uvboot, watchdog, wfpacks, workflow  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
@@ -489,6 +489,13 @@ def _job_path(dirs: dict, name: str) -> Path:
 
 
 def _write_job(dirs: dict, name: str, doc: dict) -> None:
+    # 用户点了「中止任务」之后，后台线程还会照常收尾写 done / error（它并不知道自己被中止了）。
+    # 那种覆盖会让人以为「中止没生效、任务还是跑完了」。这里拦一道：已 aborted 的，
+    # 只允许再写 aborted，不许被 done / error 顶掉 —— 不必去改十几个 run_* 的收尾分支。
+    if doc.get("status") in ("done", "error"):
+        prev = _read_job(dirs, name) or {}
+        if prev.get("status") == "aborted":
+            doc = {**prev, "at": datetime.now().isoformat(timespec="seconds")}
     _job_path(dirs, name).write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -1268,9 +1275,21 @@ def _env(cfg: dict, dirs: dict, pdir: Path) -> dict:
         "log_file": str(logs[-1]) if logs else "",
         "log_tail": _tail(logs[-1], 16) if logs else [],
         "base": str(pdir / "base"),
+        # 写侧任务（装依赖/物化/装节点）现在是不是在跑 —— 界面靠它决定「中止任务」能不能点。
+        # 直接读 state\web_job.json，不依赖 dirs，profile 摘要函数在别的调用点也用得上。
+        "job": _job_status_of(pdir),
         # 本环境 ComfyUI 界面「工作流」面板里有多少份（就是 base\user\default\workflows 下的 .json）
         "wf_count": _wf_count(pdir / "base" / "user" / "default" / "workflows"),
     }
+
+
+def _job_status_of(pdir: Path) -> str:
+    """只读 web_job.json 的 status，读不到当 idle。"""
+    f = pdir / "state" / "web_job.json"
+    try:
+        return str(json.loads(f.read_text(encoding="utf-8")).get("status") or "idle")
+    except (OSError, ValueError):
+        return "idle"
 
 
 def _count_native_engines(dirs: dict) -> int:
@@ -1537,7 +1556,7 @@ class Handler(BaseHTTPRequestHandler):
             if owner:
                 info["block_reason"] = f"环境还在跑（pid {owner[0]} {owner[1]}），先点「停止」"
             elif job == "running":
-                info["block_reason"] = "这个环境正在跑后台任务（构建/装依赖），等它结束再来"
+                info["block_reason"] = "这个环境正在跑后台任务（构建/装依赖）：可以等它结束，也可以点「中止任务」把它停掉"
             else:
                 info["block_reason"] = ""
             self._json(info)
@@ -1654,12 +1673,78 @@ class Handler(BaseHTTPRequestHandler):
                 })
             self._json({"ok": True, "roots": items, "main_fallback": fell,
                         "scan": _read_libscan(dirs), "scanning": bool(_LIBSCAN["running"])})
+        elif u.path == "/api/drives":
+            # 「点盘就扫」那排盘条的数据：整机所有盘（含一个库都没有的盘）+ 每块盘上
+            # 已经登记了几个库。以前界面只列"有库的盘"，没库的盘直接不出现，于是想加
+            # 一个盘上的库只能去点「选目录加库」弹系统目录框 —— 用户明确嫌这套不方便。
+            # 这里只读：盘信息走 drives 缓存，库数取 modellib 缓存，不触发新扫描。
+            gq = parse_qs(u.query)
+            fresh = (gq.get("fresh") or [""])[0] not in ("", "0")
+            dt = drives.scan(dirs["cache"], fresh=fresh)
+            rows = drives.as_list(dt)
+            try:
+                ml = modellib.cached(dirs, cfg)
+            except Exception:  # noqa: BLE001 — 库清单读坏了也不能让盘条打不开
+                ml = {}
+            by: dict[str, dict] = {}
+            for g in ((ml or {}).get("drives") or []):
+                by[str(g.get("drive") or "")] = g
+            for r in rows:
+                g = by.get(r["letter"]) or {}
+                r["libs"] = len(g.get("roots") or [])
+                r["lib_files"] = int(g.get("files") or 0)
+                r["lib_bytes"] = int(g.get("bytes") or 0)
+                r["lib_missing"] = int(g.get("missing") or 0)
+            self._json({"ok": True, "drives": rows, "summary": drives.summarize(dt),
+                        "libs_at": str((ml or {}).get("at") or "")})
         elif u.path == "/api/modellib":
             # 独立模型库页：盘 → 库 → 分类 → 文件，一屏直白看完"模型散在哪"。
             # fresh=1 跳过 5 分钟内存缓存（点「重扫」时用）。GET 分支没有 qs 变量，自己解析。
             gq = parse_qs(u.query)
             fresh = (gq.get("fresh") or [""])[0] not in ("", "0")
             self._json(modellib.cached(dirs, cfg, fresh=fresh))
+        elif u.path == "/api/modelroots":
+            # 某个环境挂哪些模型库、什么顺序。顺序就是 extra_model_paths.yaml 的段落
+            # 顺序，也就是 ComfyUI 的搜索优先级（同名文件先出现者胜）。
+            # 不传 name 时返回环境列表，让前端先让人挑环境。
+            gq = parse_qs(u.query)
+            name = (gq.get("name") or [""])[0].strip()
+            fresh = (gq.get("fresh") or [""])[0] not in ("", "0")
+            envs: list[str] = []
+            try:
+                envs = sorted(p.name for p in dirs["profiles"].iterdir()
+                              if p.is_dir() and (p / "profile.toml").exists())
+            except OSError:
+                envs = []
+            if name not in envs:
+                self._json({"ok": False, "msg": f"环境不存在：{name}" if name else "还没选环境",
+                            "envs": envs}, 404 if name else 200)
+                return
+            pdir = dirs["profiles"] / name
+            dt = drives.scan(dirs["cache"], fresh=fresh)
+            try:
+                rows = modelroots.candidates(pdir, dirs, cfg)
+            except Exception as exc:  # noqa: BLE001 — 清单读坏了要看到原因，不能只给 500
+                self._json({"ok": False, "msg": f"读模型库清单失败：{exc}", "envs": envs}, 500)
+                return
+            for r in rows:
+                letter = (Path(r["path"]).drive or "").upper()
+                info = drives.of(letter, dt)
+                r["drive"] = letter or "?"
+                r["media"] = info.get("media") or ""
+                r["bus"] = info.get("bus") or ""
+                r["drive_model"] = info.get("model") or ""
+                r["role_text"] = modelroots.ROLE_TEXT.get(r["role"], "外部库")
+                # 能不能「删除」这条引用：中央库是本体（下载落盘位置），摘了下载器没处放。
+                # 其余包括导入包自带的 models 都能删——前端按这个置灰，别给死键。
+                r["can_forget"] = r["role"] != "assets"
+            self._json({
+                "ok": True, "name": name, "envs": envs, "roots": rows,
+                "drives": dt, "drive_summary": drives.summarize(dt),
+                "yaml": str(pdir / "base" / "extra_model_paths.yaml"),
+                "list_file": str(modelroots.state_path(pdir)),
+                "on_count": sum(1 for r in rows if r["on"]),
+            })
         elif u.path == "/api/libdedupe":
             self._json({"ok": True, **libdedupe.plan(dirs), "journals": libdedupe.journals(dirs)})
         elif u.path == "/api/engine/presets":
@@ -1802,17 +1887,24 @@ class Handler(BaseHTTPRequestHandler):
         name = (qs.get("name") or [""])[0]
         cfg = paths.load_config()
         dirs = paths.ensure_dirs(cfg)
+        # 这个函数体里 `engine` 已经被当成「引擎 id 字符串」用了（选引擎的接口要读它），
+        # 直接写 engine.request_stop 会变成 UnboundLocalError，HTTP 层表现为连接被掐断，
+        # 前端只看到「请求失败」。所以模块另起一个名字。
+        from ops import engine as engine_ops  # noqa: PLC0415
         ENGINE_PATHS = ("/api/engine/build", "/api/engine/remove", "/api/engine/staging")
         GLOBAL_PATHS = ("/api/comfyver/gc", "/api/comfyver/pull", "/api/packqueue/ctl", "/api/download",
                         "/api/downloads/ctl", "/api/repo/enqueue", "/api/relib",
                         "/api/lib/intake", "/api/lib/queue", "/api/lib/queue/ctl",
                         "/api/wfpeek",
                         "/api/assets/scan", "/api/assets/roots",
+                        "/api/modellib/forget",
                         "/api/pick-folder",
                         "/api/outputs/orphan/remove",
                         "/api/modelfile",
                         "/api/reveal",
-                        "/api/uvboot")  # 不属于某个环境的全局动作（入库规划/入库是跨环境的；wfpeek 是还没建环境时先看工作流；拉 ComfyUI 源码与补 uv 是给还没有环境的机器用的；reveal 带 what=all 时没有 name）
+                        "/api/modelroots",
+                        "/api/launchpresets",
+                        "/api/uvboot")  # 不属于某个环境的全局动作（入库规划/入库是跨环境的；wfpeek 是还没建环境时先看工作流；拉 ComfyUI 源码与补 uv 是给还没有环境的机器用的；reveal 带 what=all 时没有 name；modelroots 的 name 在 body 里，自己校验环境是否存在）
         if not name and u.path not in GLOBAL_PATHS and u.path not in ENGINE_PATHS:  # gc/引擎池/队列控制是全局的
             self._json({"ok": False, "msg": "缺少 name"}, 400)
             return
@@ -2019,6 +2111,169 @@ class Handler(BaseHTTPRequestHandler):
             modellib.invalidate()
             self._json({"ok": True, "extra_roots": clean,
                         "note": "已写入配置。到环境页点「重挂库」后重启 ComfyUI 才会挂上这些库。"})
+            return
+
+        if u.path == "/api/modellib/forget":
+            # 把一个库从「本机已知库」里摘掉：各环境清单里的 external 项 + config 的外部库登记。
+            # 只改配置，磁盘上一个文件都不动。整合包本体（source）与中央库不给摘。
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads((self.rfile.read(length) or b"{}").decode("utf-8"))
+            except ValueError:
+                body = {}
+            if not isinstance(body, dict):
+                body = {}
+            path = str(body.get("path") or "").strip()
+            if not path:
+                self._json({"ok": False, "msg": "需要 path"}, 400)
+                return
+            try:
+                main = paths._norm_key(Path(modelroots.main_lib(cfg) or ""))
+            except (OSError, ValueError):
+                main = ""
+            if main and paths._norm_key(Path(path)) == main:
+                self._json({"ok": False, "msg": "这是 Farm 的中央库（收库目录），不能删。"
+                                                "不想用某个环境就别在那个环境里勾它。"}, 400)
+                return
+            try:
+                pdirs = sorted((p for p in dirs["profiles"].iterdir()
+                                if (p / "profile.toml").exists()), key=lambda p: p.name.lower())
+            except OSError:
+                pdirs = []
+            touched, blocked = [], []
+            for pdir in pdirs:
+                try:
+                    roots = modelroots.ensure(pdir, cfg)
+                except (OSError, ValueError):
+                    continue
+                idx = modelroots.find(roots, path)
+                if idx < 0:
+                    continue
+                # 整合包自带的 models 也照删：它和别的库一样只是一条引用，用户完全可能
+                # 「模型都在 E 盘、这份导入包自带的不用」。以前这里把它列进 blocked，
+                # 结果就是界面上那个红键永远点不动。磁盘文件一个都不动。
+                try:
+                    modelroots.save(pdir, modelroots.remove(roots, path))
+                except (OSError, ValueError):
+                    continue
+                touched.append(pdir.name)
+            from_cfg = False
+            try:
+                from_cfg = bool(remove_extra_root(cfg, path))
+            except (OSError, ValueError):
+                from_cfg = False
+            if not touched and not from_cfg:
+                if blocked:
+                    self._json({"ok": False, "msg": "这是「" + "、".join(blocked)
+                                + "」的整合包自带模型目录，删了那个环境就没模型根了。"
+                                "不想用就别在那个环境里勾它。"}, 400)
+                else:
+                    self._json({"ok": False, "msg": "没找到这条库根（可能已经删过）"}, 404)
+                return
+            for n in touched:
+                try:
+                    materialize.regen_model_paths(cfg, dirs, n)
+                except (OSError, ValueError):
+                    pass
+            modellib.invalidate()
+            self._json({"ok": True, "envs": touched, "blocked": blocked,
+                        "from_config": from_cfg,
+                        "note": "已从配置里摘掉这条库根，磁盘上没删任何文件。"
+                                "开着的引擎要重启才会不再扫它。"})
+            return
+
+        if u.path == "/api/modelroots":
+            # 改某个环境的模型库清单：这个环境挂哪些库、什么顺序。
+            # 改完立刻重写 extra_model_paths.yaml —— 顺序是 ComfyUI 的搜索优先级，
+            # 存着不落盘等于没改。但 ComfyUI 只在启动时读一次 yaml，所以要重启引擎生效。
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads((self.rfile.read(length) or b"{}").decode("utf-8"))
+            except ValueError:
+                body = {}
+            if not isinstance(body, dict):
+                body = {}
+            name = str(body.get("name") or "").strip()
+            action = str(body.get("action") or "").strip()
+            path = str(body.get("path") or "").strip()
+            pdir = dirs["profiles"] / name if name else None
+            if pdir is None or not (pdir / "profile.toml").exists():
+                self._json({"ok": False, "msg": f"环境不存在：{name or '（没传 name）'}"}, 404)
+                return
+            try:
+                roots = modelroots.ensure(pdir, cfg)
+                if action == "toggle":
+                    if not path:
+                        self._json({"ok": False, "msg": "toggle 需要 path"}, 400)
+                        return
+                    roots = modelroots.toggle(roots, path, bool(body.get("on", True)))
+                elif action == "move":
+                    roots = modelroots.move(roots, path, int(body.get("delta") or 0))
+                elif action == "add":
+                    if not path:
+                        self._json({"ok": False, "msg": "add 需要 path"}, 400)
+                        return
+                    if not Path(path).is_dir():
+                        self._json({"ok": False, "msg": f"目录不存在：{path}"}, 400)
+                        return
+                    roots = modelroots.add(roots, path, str(body.get("role") or "external"))
+                elif action == "remove":
+                    roots = modelroots.remove(roots, path)
+                elif action == "reset":
+                    # 丢掉清单、重新按现 yaml 反推（把手工改过的 yaml 认回来）
+                    roots = modelroots.reset(pdir, cfg)
+                elif action == "order":
+                    # 整表覆盖（拖拽/批量排序）：只认清单里已有的路径，不接受任意目录
+                    want = body.get("paths")
+                    if not isinstance(want, list):
+                        self._json({"ok": False, "msg": "order 需要 paths 数组"}, 400)
+                        return
+                    by = {modelroots._norm(r["path"]): r for r in roots}
+                    ordered = []
+                    for p in want:
+                        k = modelroots._norm(str(p))
+                        if k in by:
+                            ordered.append(by.pop(k))
+                    roots = ordered + [r for r in roots if modelroots._norm(r["path"]) in by]
+                else:
+                    self._json({"ok": False, "msg": f"不认识的操作：{action or '（空）'}"}, 400)
+                    return
+                modelroots.save(pdir, roots)
+                one = materialize.regen_model_paths(cfg, dirs, name)
+            except (OSError, ValueError) as exc:
+                self._json({"ok": False, "msg": f"保存失败：{exc}"}, 400)
+                return
+            modellib.invalidate()
+            # 回一份最新的完整清单，前端直接重绘，不用再打一次 GET
+            dt = drives.scan(dirs["cache"])
+            rows = modelroots.candidates(pdir, dirs, cfg)
+            for r in rows:
+                letter = (Path(r["path"]).drive or "").upper()
+                info = drives.of(letter, dt)
+                r["drive"] = letter or "?"
+                r["media"] = info.get("media") or ""
+                r["bus"] = info.get("bus") or ""
+                r["drive_model"] = info.get("model") or ""
+                r["role_text"] = modelroots.ROLE_TEXT.get(r["role"], "外部库")
+                # 能不能「删除」这条引用：中央库是本体（下载落盘位置），摘了下载器没处放。
+                # 其余包括导入包自带的 models 都能删——前端按这个置灰，别给死键。
+                r["can_forget"] = r["role"] != "assets"
+            # 口径统一：on_count 一律是本环境「勾上的库」个数（与 GET 一致）。
+            # written 才是真正写进 yaml 的段数——路径不存在的会被跳过，两者可能不等，
+            # 前端要按 on_count 报数，别拿段数当库数骗人。
+            sections = [r["label"] for r in roots if r["on"]]
+            self._json({
+                "ok": True, "name": name, "roots": rows, "envs": sorted(
+                    p.name for p in dirs["profiles"].iterdir()
+                    if p.is_dir() and (p / "profile.toml").exists()),
+                "yaml": str(one.get("yaml") or ""),
+                "on_count": sum(1 for r in rows if r["on"]),
+                "written": len(sections),
+                "sections": sections,
+                "need_restart": True,
+                "note": "已写入清单并重写 extra_model_paths.yaml。"
+                        "ComfyUI 只在启动时读这份文件，重启该环境的引擎后才生效。",
+            })
             return
 
         if u.path == "/api/pick-folder":
@@ -2277,9 +2532,32 @@ class Handler(BaseHTTPRequestHandler):
             if not (dirs["profiles"] / name / "state" / "scan.json").exists():
                 self._json({"ok": False, "msg": "请先执行扫描生成清单"}, 400)
                 return
+            engine_ops.clear_stop(name)
             threading.Thread(target=run_materialize, args=(cfg, dirs, name, package), daemon=True).start()
             self._json({"ok": True, "msg": "已开始物化，通常 1–3 分钟"})
+        elif u.path == "/api/job/stop":
+            # 中止写侧任务。必须能在「线程还活着、uv 在重试、或者进程早死了状态没清」三种情况下都管用：
+            #   进程在跑 → engine.request_stop 杀掉 uv 进程树并打标记，循环几轮内退出；
+            #   进程已死但 web_job 还是 running → 照样把状态改成 aborted，解开界面的锁。
+            if not (dirs["profiles"] / name).is_dir():
+                self._json({"ok": False, "msg": f"环境不存在：{name}"}, 400)
+                return
+            job = _read_job(dirs, name) or {}
+            was = job.get("status") or "idle"
+            pids = engine_ops.request_stop(name)
+            if was == "running":
+                _write_job(dirs, name, {
+                    **job,
+                    "status": "aborted",
+                    "at": datetime.now().isoformat(timespec="seconds"),
+                    "msg": (f"已中止（终止 {len(pids)} 个进程）" if pids
+                            else "已中止（任务进程已不在，仅清理状态）"),
+                })
+            paths.log(cfg, f"job stop {name}: was={was} pids={pids}")
+            self._json({"ok": True, "was": was, "kind": job.get("kind", ""), "pids": pids,
+                        "msg": (f"已终止 {len(pids)} 个进程" if pids else "任务已中止，状态已清理")})
         elif u.path == "/api/basedeps":
+            engine_ops.clear_stop(name)
             threading.Thread(target=run_basedeps, args=(cfg, dirs, name), daemon=True).start()
             self._json({"ok": True, "msg": "已开始安装 ComfyUI 基础依赖，通常 2–5 分钟"})
         elif u.path == "/api/overlay":
@@ -2291,6 +2569,7 @@ class Handler(BaseHTTPRequestHandler):
             if job.get("status") == "running":
                 self._json({"ok": False, "msg": f"已有任务正在运行：{job.get('kind')}"}, 409)
                 return
+            engine_ops.clear_stop(name)
             threading.Thread(target=run_overlay, args=(cfg, dirs, name, mode), daemon=True).start()
             self._json({"ok": True, "msg": "已开始计算差异" if mode == "plan" else "已开始安装依赖，约数百 MB，需数分钟"})
         elif u.path == "/api/launchargs":
@@ -2317,6 +2596,42 @@ class Handler(BaseHTTPRequestHandler):
             launchargs.write_launch(dirs["profiles"] / name / "profile.toml", args, env)
             paths.log(cfg, f"launch args {name}: {' '.join(args) or '(空)'}")
             self._json({"ok": True, "msg": f"已保存 {len(args)} 个参数，下次启动生效"})
+        elif u.path == "/api/launchpresets":
+            # 「我的预设」增删改：名字和备注都由使用者自己填，工具不替他命名。
+            # 存的是参数快照（args/env 原样），套用到哪个环境由前端按该版本的
+            # cli_args.py 现裁，所以同一套预设可以跨环境、跨 ComfyUI 版本复用。
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads((self.rfile.read(length) or b"{}").decode("utf-8"))
+            except ValueError:
+                self._json({"ok": False, "msg": "请求体不是合法 JSON"}, 400)
+                return
+            op = str(body.get("op") or "save")
+            if op == "delete":
+                pid = str(body.get("id") or "").strip()
+                if not pid:
+                    self._json({"ok": False, "msg": "缺少要删除的预设 id"}, 400)
+                    return
+                gone = launchpresets.delete(ROOT, pid)
+                paths.log(cfg, f"launch preset delete {pid}: {'ok' if gone else 'not found'}")
+                self._json({"ok": True, "msg": "已删除" if gone else "这条预设已经不在了",
+                            "items": launchpresets.list_all(ROOT)})
+                return
+            try:
+                row = launchpresets.save(
+                    ROOT,
+                    name=str(body.get("name") or ""),
+                    note=str(body.get("note") or ""),
+                    args=body.get("args") or [],
+                    env=body.get("env") or {},
+                    pid=str(body.get("id") or ""),
+                )
+            except ValueError as exc:
+                self._json({"ok": False, "msg": str(exc)}, 400)
+                return
+            paths.log(cfg, f"launch preset save «{row['name']}»: {' '.join(row['args'])}")
+            self._json({"ok": True, "msg": f"已保存预设「{row['name']}」",
+                        "item": row, "items": launchpresets.list_all(ROOT)})
         elif u.path == "/api/envnode":
             node = (qs.get("node") or [""])[0]
             on = (qs.get("on") or ["1"])[0] in ("1", "true", "yes")
@@ -2667,6 +2982,7 @@ class Handler(BaseHTTPRequestHandler):
             if pid:
                 self._json({"ok": False, "msg": f"环境正在运行（pid {pid}），请先停止再安装"}, 409)
                 return
+            engine_ops.clear_stop(name)
             threading.Thread(target=run_nodedeps, args=(cfg, dirs, name, node), daemon=True).start()
             self._json({"ok": True, "msg": f"已开始装 {node} 的依赖，约数百 MB，预计数分钟"})
         elif u.path == "/api/nodedeps-rollback":

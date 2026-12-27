@@ -19,6 +19,7 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 
+from . import modelroots
 from . import outdirs
 from . import paths
 
@@ -206,96 +207,145 @@ LIB_CATS = (
 )  # 库这边固定挂的分类：与 fetch.KINDS 对齐，去掉 ComfyUI 不认的 other
 
 
-def write_extra_model_paths(dirs: dict, profile_dir: Path, scan: dict, cfg: dict | None = None) -> Path:
-    """写出这份环境的 `extra_model_paths.yaml`。
+def _yaml_cats(profile_dir: Path) -> set[str]:
+    """现 yaml 里已经出现过的分类名。
 
-    两条 base 的分工要拎清：
-    - `farm_shared` = **来源包的 models**，只读，`is_default: true`（ComfyUI 的默认存盘路径）
-    - `farm_assets` = **中央库根**，路径按 `paths.lib_root()` 算，跟下载器落盘位置同一个函数
-
-    第二轮踩到的坑写在这里：上一版下载器落 `<DATA>/assets/models/<cat>`，而这里挂的是
-    `<DATA>/assets`，差一层目录，结果「模型下完了，ComfyUI 里看不见」。库根判定只允许
-    有一处实现，就是这个函数和 dlq 都调 `paths.lib_root` 的原因。
-
-    `farm_assets` **无条件写**：库可能是空的，但空库也要挂上——下载器往空库写第一份
-    文件时，已经跑着的 ComfyUI 只要重启就能看见，不用重新物化。
+    要这个集合，是因为「哪些目录名算模型类别」这件事不能只靠 LIB_CATS 白名单：
+    来源包里 `LLM`、`sams`、`HeartMuLa` 这些是节点自己认的类别，白名单里没有，
+    滤掉就少挂一层、节点找不到模型。反过来也不能把所有子目录都当类别 ——
+    库根里常有 `_studio_dl_tmp`、`output` 这类工作目录，写进去只是脏。
+    折中：沿用旧 yaml 已经认可过的名字，新老行为一致，不擅自扩也不擅自减。
     """
+    y = profile_dir / "base" / "extra_model_paths.yaml"
+    out: set[str] = set()
+    if not y.is_file():
+        return out
+    for line in y.read_text(encoding="utf-8", errors="replace").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or ":" not in s:
+            continue
+        key = s.split(":", 1)[0].strip()
+        if key and key not in ("base_path", "is_default") and not key.startswith("farm_"):
+            out.add(key)
+    return out
+
+
+def _cats_of(root: Path, wide: bool, allow: set[str]) -> list[str]:
+    """这一段要挂哪些分类。
+
+    `wide=True`（中央库）挂**全集**并把缺的目录建出来：下载器落盘时会新建分类目录
+    （`assets\\checkpoints\\` 这类），而 ComfyUI 只在启动时读一次 yaml。只挂现存的，
+    下完 checkpoints 仍然看不见，得再点一次「重挂库」——那就不算下载器真接上了。
+
+    其他库只写**实际存在且已被认可**的子目录（`allow` = LIB_CATS ∪ 旧 yaml 里的类别）。
+    """
+    cats: list[str] = []
+    if root.is_dir():
+        try:
+            cats = sorted(p.name for p in root.iterdir()
+                          if p.is_dir() and p.name not in modelroots.NOT_CATS and p.name in allow)
+        except OSError:
+            cats = []
+    if not wide:
+        return cats
+    for cat in LIB_CATS:
+        try:
+            (root / cat).mkdir(exist_ok=True)
+        except OSError:
+            pass
+    merged = (list(LIB_CATS)
+              + sorted(c for c in allow if c not in LIB_CATS)
+              + [c for c in cats if c not in LIB_CATS])
+    return sorted(dict.fromkeys(merged))
+
+
+def write_extra_model_paths(dirs: dict, profile_dir: Path, scan: dict, cfg: dict | None = None) -> Path:
+    """按该环境的库清单写出 `extra_model_paths.yaml`。
+
+    **段落顺序 = 清单顺序 = ComfyUI 的搜索顺序**，同名文件先出现者胜。清单来自
+    `profiles/<环境>/state/model_roots.json`（见 `ops/modelroots.py`）。
+
+    两条硬规则：
+    - 清单里 `on=false` 的库**一个段都不写**：ComfyUI 连扫都不会扫到它。用户把某个
+      库当存档、不想让它的模型混进当前环境，靠的就是这个。
+    - 顺序不由本函数决定，也不再写死「来源包 → 外部库 → 中央库」。以前写死的结果是
+      机械盘上的来源包永远排在最前、SSD 上同名的模型永远命中不到，且手工调好的顺序
+      会在重新物化时被冲掉。
+
+    `is_default` 给中央库（下载器的落盘位置）；没有中央库时给第一段。ComfyUI 只认
+    一个 is_default，它只影响默认存盘路径，不影响读取优先级。
+    """
+    # 清单文件在不在，决定「来源包能不能被自动补回」——必须在此之前问。
+    had_list = modelroots.state_path(profile_dir).is_file()
+    all_roots = modelroots.ensure(profile_dir, cfg)
+    roots = [r for r in all_roots if r["on"]]
+
+    # 只有「这个环境还没有清单文件」的首次物化，才按 scan 的实况补一条来源包，
+    # 避免写出「一个段都没有」的 yaml。
+    #
+    # 一旦清单存在，就说明已经在用户手里管：取消勾选（on=false）和删掉记录都是
+    # 用户的明确意图，这里绝不能补回来。以前是拿 effective()（只含 on=true 的）
+    # 去判断「在不在清单」，于是每取消勾选一条来源包，重写 yaml 时都会判「不在」
+    # 而自动 add 回 on=true —— 表现为勾掉 0.5 秒后又自己勾上、删了又复活。
     raw_comfy = str((scan.get("comfyui") or {}).get("path") or "")
     models_root = Path(raw_comfy) / "models" if raw_comfy else None
-    cats = [c for c, b in scan["models"]["totals"].items() if b > 0]
-    lines = [
-        "# 由 PigHoush Farm 生成，不要手改；改清单后重新物化，或点界面上的「重挂库」。",
-        "# 模型不复制：所有环境共用同一份字节，来源包只读。",
-    ]
-    if models_root and models_root.is_dir():
-        lines += [
-            "farm_shared:",
-            f'    base_path: "{models_root.as_posix()}"',
-            "    is_default: true",
-        ]
-        for cat in cats:
-            lines.append(f"    {cat}: {cat}")
-    else:
-        lines.append(f"# 来源没有 models 目录（{models_root.as_posix() if models_root else '未登记'}），只挂资产库")
-
-    if cfg:
-        roots, _fell = paths.lib_roots(cfg)
-    else:
-        roots = [{"path": Path(dirs["assets"]), "label": "中央库", "writable": True, "extra": False}]
-    lib = roots[0]["path"]
-    # 库这边挂**全集**，不是「现在有哪些目录」。原因：下载器落盘时会新建分类目录
-    # （`assets\checkpoints\` 这类），而 ComfyUI 只在启动时读一次 yaml。若只挂现存的，
-    # 下完 checkpoints 仍然看不见，得再点一次「重挂库」——那就不算下载器真接上了。
-    # 顺手把缺的分类目录建出来（空目录 0 字节，不产生任何模型文件）。
-    if lib.is_dir():
-        for cat in LIB_CATS:
+    if (not had_list) and models_root and models_root.is_dir():
+        if modelroots.find(all_roots, models_root.as_posix()) < 0:
+            all_roots = modelroots.add(all_roots, models_root.as_posix(), "source", "来源包 models")
             try:
-                (lib / cat).mkdir(exist_ok=True)
+                modelroots.save(profile_dir, all_roots)
             except OSError:
                 pass
-    lib_cats = sorted({p.name for p in lib.iterdir() if p.is_dir()}) if lib.is_dir() else list(LIB_CATS)
-    lib_keys = list(LIB_CATS) + [c for c in lib_cats if c not in LIB_CATS]
-    has_files = lib.is_dir() and any(True for p in lib.rglob("*") if p.is_file())
-    # 中央库这一段先收进 assets_block，**排在外部库之后**再拼进 lines。
-    # 原因（2026-12-24 实测）：ComfyUI 按 yaml 里 base 出现的先后找文件，同名的
-    # 「先出现者胜」。中央库和外部库常有一模一样的文件（整合包自带一份、早年又
-    # 往中央库拷过一份），若中央库写在前，用户勾了外部库、日志里读的还是中央库，
-    # 「我用的是那个整合包的模型」就落不到实处。用户主动勾选的库优先级更高。
-    assets_block = [
-        "",
-        "# 中央库根（下载器落盘位置）：同内容多路径已由 linkpool 摊平成 hardlink。",
-        "# 与来源包同名类别会同时被扫到，ComfyUI 按 base 顺序择一，不会重复加载。",
-        "# 本段排在外部库之后：同名文件优先取外部库那份，中央库只兜底外部库没有的。",
-    ]
-    if not has_files:
-        assets_block.append("# 库现在还空着：往库里下一份模型并重启 ComfyUI 就能看见。")
-    assets_block += [
-        "farm_assets:",
-        f'    base_path: "{lib.as_posix()}"',
-    ]
-    for cat in lib_keys:
-        assets_block.append(f"    {cat}: {cat}")
+            roots = [r for r in all_roots if r["on"]]
 
-    # 外部模型库：只读挂载，原地不动。
-    # 为什么不复制进中央库：模型常在多个位置各有一份（各整合包自带、旧目录残留、
-    # 公共库放在别的盘），整份拷进来既费空间又会造成版本分叉。Farm 只把路径交给
-    # ComfyUI 读，源文件一个字节都不动，撤掉勾选也只是从 yaml 里消失。
-    # 类别只写「实际存在且 ComfyUI 认识」的，避免多余 key 在启动日志里刷告警。
-    lines += ["", "# 外部模型库（只读挂载：Farm 不复制、不改动其中任何文件）",
-              "# 排在中央库之前：同名文件优先取这里。" ]
-    if len(roots) == 1:
-        lines.append("# 暂无外部库。在「资产库」页扫描本机模型目录、勾选后重新挂库即可出现在这里。")
-    for idx, root in enumerate(roots[1:], start=1):
-        ext = Path(root["path"])
-        cats = sorted(x.name for x in ext.iterdir() if x.is_dir()) if ext.is_dir() else []
-        cats = [c for c in cats if c in LIB_CATS]
-        lines.append(f"# 外部库 {idx}：{root.get('label') or ext.name}")
-        lines.append(f"farm_ext{idx}:")
-        lines.append(f'    base_path: "{ext.as_posix()}"')
+    lines = [
+        "# 由 PigHoush Farm 生成，不要手改。",
+        "# 挂哪些库、谁先被扫到，由「模型库 → 按环境」里的勾选与顺序决定；",
+        "# 对应的清单文件：profiles/%s/state/model_roots.json" % profile_dir.name,
+        "# 模型不复制：只读引用原目录，取消勾选只是从这里消失，不动任何文件。",
+        "",
+        "# 段落顺序就是 ComfyUI 的搜索顺序：同名文件先出现者胜。",
+    ]
+
+    if not roots:
+        lines.append("# 本环境没有勾选任何模型库：在「模型库 → 按环境」里勾上至少一个再重启引擎。")
+
+    default_done = False
+    ext_no = 0
+    # 分类白名单：LIB_CATS ∪ 旧 yaml 里已认可的类别（LLM/sams 这类节点自定义类别不丢）
+    allow = set(LIB_CATS) | _yaml_cats(profile_dir)
+    for root in roots:
+        p = Path(root["path"])
+        role = root.get("role") or "external"
+        if role == "assets":
+            section = "farm_assets"
+        elif role == "source":
+            section = "farm_shared"
+        else:
+            ext_no += 1
+            section = f"farm_ext{ext_no}"
+        cats = _cats_of(p, wide=(role == "assets"), allow=allow)
+        label = root.get("label") or modelroots.label_of(root["path"], role)
+        note = {"assets": "Farm 库（下载器落盘位置）",
+                "source": "来源整合包（只读）",
+                "external": "外部库（只读挂载）"}.get(role, "模型库")
+        lines += ["", f"# {note}：{label}", f"# {p.as_posix()}"]
+        if not p.is_dir():
+            lines.append("# 目录当前不存在：这一段先留着，目录回来就自动生效")
+        lines.append(f"{section}:")
+        lines.append(f'    base_path: "{p.as_posix()}"')
+        if role == "assets" and not default_done:
+            lines.append("    is_default: true")
+            default_done = True
         for cat in cats:
             lines.append(f"    {cat}: {cat}")
 
-    lines += assets_block
+    if roots and not default_done:
+        # 没有中央库时，把 is_default 补给第一段（ComfyUI 需要有一个默认存盘基座）
+        for i, line in enumerate(lines):
+            if line.startswith("    base_path:"):
+                lines.insert(i, "    is_default: true")
+                break
 
     path = profile_dir / "base" / "extra_model_paths.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)

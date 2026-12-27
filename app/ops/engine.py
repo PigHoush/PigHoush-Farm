@@ -30,6 +30,63 @@ from pathlib import Path
 TORCH_LINE = ("torch", "torchvision", "torchaudio", "torchsde")
 
 
+# ── 中止写侧任务 ───────────────────────────────────────────────────────────
+# 装依赖 / 物化 / 装节点依赖全是「后台线程 + uv 子进程」。线程本身没法从外面强杀，
+# 所以中止要分两刀，缺一刀都会变成「点了中止还在转圈」：
+#   1) 杀掉正在跑的 uv 进程树 —— 让当前那个包立刻停下，不必等到联网重试三次超时；
+#   2) 给这个环境打一个中止标记 —— `_uv_install` 是「一批失败就逐包重试」的循环，
+#      只杀进程的话循环会拿 rc!=0 当普通失败，接着装下一个包，一装一晚上。
+# `_run` 每开一条命令前先看标记，命中就直接返回 -1，循环几轮内自然收口。
+_LIVE: dict[str, subprocess.Popen] = {}   # log_file 字符串 -> 正在跑的进程
+_KILL: set[str] = set()                   # 环境名（小写），已请求中止
+
+
+def job_env(log_file) -> str:
+    """从日志路径嗅出所属环境：.../profiles/<名>/state/xxx.log → <名>。"""
+    parts = Path(log_file).parts
+    for i, seg in enumerate(parts):
+        if seg.lower() == "profiles" and i + 1 < len(parts):
+            return parts[i + 1]
+    return ""
+
+
+def _kill_tree(pid: int) -> None:
+    """连子孙一起杀：uv 会再起子进程做实际下载，只杀父进程会留下孤儿继续跑。"""
+    try:
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)],
+                       capture_output=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def request_stop(env_name: str) -> list[int]:
+    """请求中止某环境的写侧任务，返回被杀掉的 pid 列表。"""
+    key = (env_name or "").strip().lower()
+    if not key:
+        return []
+    _KILL.add(key)
+    killed: list[int] = []
+    for lf, proc in list(_LIVE.items()):
+        if job_env(lf).lower() != key:
+            continue
+        try:
+            if proc.poll() is None:
+                _kill_tree(proc.pid)
+                killed.append(proc.pid)
+        except OSError:
+            pass
+    return killed
+
+
+def clear_stop(env_name: str) -> None:
+    """新任务开跑前清掉中止标记，否则这个环境以后每次装包都会立刻退出。"""
+    _KILL.discard((env_name or "").strip().lower())
+
+
+def stopping(log_file) -> bool:
+    return job_env(log_file).lower() in _KILL
+
+
 def _uv_candidates(cfg: dict) -> list[Path]:
     """uv 的可能位置，按优先级：配置指定 → 工具根 tools/bin → PATH 上的 uv。"""
     from .paths import expand
@@ -82,6 +139,11 @@ def _run(cmd: list[str], log_file: Path, cwd: Path | None = None, env: dict | No
     log_file.parent.mkdir(parents=True, exist_ok=True)
     tail: list[str] = []
     with open(log_file, "a", encoding="utf-8", errors="replace") as f:
+        # 已请求中止：不再起新命令，直接告诉调用方失败（rc=-1），让上层循环尽快收口。
+        if stopping(log_file):
+            f.write("\n$ (已中止：用户点了「中止任务」，跳过这条命令)\n")
+            f.flush()
+            return -1
         f.write(f"\n$ {' '.join(cmd)}\n")
         f.flush()
         # 流式而不是 subprocess.run：一个 requirements 要装三五分钟，整段缓冲意味着
@@ -97,6 +159,7 @@ def _run(cmd: list[str], log_file: Path, cwd: Path | None = None, env: dict | No
             errors="replace",
             bufsize=1,
         )
+        _LIVE[str(log_file)] = proc   # 登记：/api/job/stop 靠它找到要杀的进程
         try:
             if proc.stdout is not None:
                 for line in proc.stdout:
@@ -107,6 +170,7 @@ def _run(cmd: list[str], log_file: Path, cwd: Path | None = None, env: dict | No
                         tail.pop(0)
         finally:
             proc.wait()
+            _LIVE.pop(str(log_file), None)
         rc = proc.returncode
     for ln in [x for x in tail if x.strip()]:
         print("   " + ln.strip())

@@ -57,6 +57,30 @@
   .la-group{margin-top:8px;border-top:1px solid var(--dy-hairline);padding-top:6px}
   .la-group > summary{cursor:pointer;font-size:12.5px;font-weight:600;padding:2px 0}
   .la-preset{display:inline-block;margin:0 6px 6px 0}
+  /* 我的预设：名字和备注都是使用者自己写的，界面上必须能一眼看出「这条是谁的」，
+     并且带自己的删除键 —— 内置那两条不给删，使用者自建的必须能删。 */
+  .la-prebar{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+  /* #launchPresets 用的是 .toolbar（横向 flex）。预设条里既有整行的备注、
+     又有展开出来的表单，横着排会把备注挤到右边变成一列窄条 —— 这里改成纵向容器，
+     让 .la-prebar / .la-mkform / .la-note 各占一整行。 */
+  #launchPresets{flex-direction:column;align-items:stretch;gap:0}
+  .la-prebar .la-presep{display:inline-block;width:1px;height:18px;background:var(--dy-hairline);margin:0 4px 6px 2px}
+  .la-mine{display:inline-flex;align-items:stretch;margin:0 6px 6px 0;border-radius:3px;overflow:hidden}
+  .la-mine .la-mb{background:var(--dy-slot);border:1px solid var(--dy-hairline);border-right:0;
+    border-radius:3px 0 0 3px;color:var(--dy-text);font-size:12.5px;padding:5px 10px;cursor:pointer}
+  .la-mine .la-mb:hover{border-color:var(--dy-hairline-strong)}
+  .la-mine .la-mx{background:var(--dy-slot);border:1px solid var(--dy-hairline);border-radius:0 3px 3px 0;
+    color:var(--dy-text-mid);font-size:12px;padding:5px 7px;cursor:pointer;line-height:1}
+  .la-mine .la-mx:hover{color:#e05a5a;border-color:#e05a5a}
+  .la-note{flex:none;font-size:11.5px;color:var(--dy-text-mid);line-height:1.6;margin:2px 0 6px}
+  .la-note b{color:var(--dy-accent);font-weight:600}
+  .la-mkform{flex:1 1 100%;display:flex;flex-wrap:wrap;gap:6px;align-items:center;
+    border:1px dashed var(--dy-hairline-strong);border-radius:4px;padding:8px 10px;margin:2px 0 8px}
+  .la-mkform input[type=text]{background:transparent;border:1px solid var(--dy-hairline);border-radius:3px;
+    color:var(--dy-text);font-size:12px;padding:4px 7px}
+  .la-mkform .la-mk-name{width:200px}
+  .la-mkform .la-mk-note{flex:1 1 320px;min-width:220px}
+  .la-mkform .la-mkhint{flex:1 1 100%;font-size:11.5px;color:var(--dy-text-mid);line-height:1.6}
   /* 启动常改项：第一屏只放这几行，全部开关收进 .la-all */
   .la-quick{margin:4px 0 2px}
   .la-qrow{display:flex;flex-wrap:wrap;align-items:flex-start;gap:4px 16px;padding:6px 0;border-bottom:1px dashed var(--dy-hairline)}
@@ -97,7 +121,8 @@
     white-space:pre-wrap;box-shadow:0 -8px 22px rgba(0,0,0,.35)}
   .logbar.open{display:block}
 
-  .main{padding-bottom:24px}
+  /* min-width:0 + clip：右栏里那些 nowrap 的长路径不许把主区撑宽 */
+  .main{padding-bottom:24px;min-width:0;overflow-x:clip}
 
   /* 删除 / 清理弹层：深色主题下原生勾选框的白底太跳，跟着强调色走 */
   #dlgEnvDel input[type=checkbox]{accent-color:#4E9BE8;width:14px;height:14px;vertical-align:middle;cursor:pointer}
@@ -165,6 +190,62 @@
 
   /* 模型库页：盘 → 库 → 分类 → 文件，四级只用缩进和开合表达，不画竖线树
      （分类一多竖线会和缩进打架，折叠状态也看不出来） */
+  /* 页内两个视图：按盘看（只读清点）/ 按环境挂载（可勾选、可排序） */
+  .mltabs{display:flex;gap:6px;margin:0 0 10px}
+  .mltab{padding:4px 12px;border:1px solid var(--dy-hairline);border-radius:3px;
+    font-size:12px;color:var(--dy-text-dim);cursor:pointer;user-select:none}
+  .mltab:hover{color:var(--dy-text)}
+  .mltab.on{border-color:rgba(127,168,224,.55);background:rgba(127,168,224,.12);color:var(--dy-text)}
+  .mrtabs{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 6px}
+  .mrtab{padding:3px 10px;border:1px solid var(--dy-hairline);border-radius:3px;font-size:12px;
+    color:var(--dy-text-dim);cursor:pointer;user-select:none;white-space:nowrap}
+  .mrtab:hover{color:var(--dy-text)}
+  .mrtab.on{border-color:rgba(127,168,224,.55);background:rgba(127,168,224,.12);color:var(--dy-text)}
+  .mrtab .n{font-size:11px;color:var(--dy-text-dim);margin-left:4px;font-variant-numeric:tabular-nums}
+  #mlPaneEnvs, #mrList, #mrPool{min-width:0}
+  .mrrow{display:flex;align-items:center;gap:9px;padding:7px 10px;border:1px solid var(--dy-hairline);
+    border-radius:4px;margin-bottom:5px;font-size:12.5px;flex-wrap:nowrap}
+  .mrrow:hover{background:rgba(127,168,224,.06)}
+  .mrrow.off{opacity:.62}
+  .mrrow .pos{flex:0 0 auto;width:18px;text-align:center;font-size:11px;color:var(--dy-text-dim);
+    font-variant-numeric:tabular-nums}
+  .mrrow input[type=checkbox]{flex:0 0 auto;margin:0;cursor:pointer}
+  .mrrow .who{flex:1 1 auto;min-width:0}
+  .mrrow .who .t{font-family:ui-monospace,Consolas,monospace;font-weight:600;
+    word-break:normal;overflow-wrap:anywhere}
+  .mrrow .who .p{font-size:11px;color:var(--dy-text-dim);white-space:nowrap;overflow:hidden;
+    text-overflow:ellipsis}
+  .mrrow .mt{flex:0 0 auto;font-size:11px;color:var(--dy-text-dim);font-variant-numeric:tabular-nums;white-space:nowrap}
+  .mrrow .ops{flex:0 0 auto;display:flex;gap:4px;align-items:center}
+  /* 删除是不可逆的登记操作：用警示色和「挂载」「↑↓」区分开，但不抢视线 */
+  .mrrow .ops .mr-del{color:#e0725a;border-color:rgba(224,114,90,.42)}
+  .mrrow .ops .mr-del:hover{background:rgba(224,114,90,.12);border-color:rgba(224,114,90,.7)}
+/* 不可删的行（中央库）不该给一个"点了必然被拒"的红键：压暗、去掉红边、禁悬停 */
+.mrrow .ops .mr-del[disabled]{color:#7c8590;border-color:rgba(255,255,255,.12);background:transparent;cursor:not-allowed;opacity:.75}
+.mrrow .ops .mr-del[disabled]:hover{background:transparent;border-color:rgba(255,255,255,.12)}
+  .mrrow .ops{flex:0 0 auto;display:flex;gap:3px}
+  .mrrow .ops .btn{padding:1px 6px;font-size:11.5px;min-width:0}
+  .mrsec{margin:14px 0 6px;font-size:11.5px;color:var(--dy-text-dim)}
+  .mrrow .drv{flex:0 0 auto;font-family:ui-monospace,Consolas,monospace;font-size:11px;color:var(--dy-text-dim)}
+  .mrrow .md{flex:0 0 auto;font-size:10.5px;padding:0 4px;border-radius:2px;border:1px solid var(--dy-hairline);color:var(--dy-text-dim)}
+  .mrrow .md.ssd{color:#67c98d;border-color:rgba(103,201,141,.45)}
+  .mrrow .md.hdd{color:#e0b25a;border-color:rgba(224,178,90,.45)}
+  /* 「点盘就扫」的盘条：整机每块盘一颗，一块都不藏；点哪颗只扫那块盘 */
+  .drvbar{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
+  .drvbar .dc{display:flex;align-items:center;gap:6px;padding:5px 10px;border:1px solid var(--dy-hairline);
+    border-radius:4px;font-size:12px;cursor:pointer;user-select:none;white-space:nowrap}
+  .drvbar .dc:hover{background:rgba(127,168,224,.07)}
+  .drvbar .dc.on{border-color:rgba(127,168,224,.6);background:rgba(127,168,224,.14)}
+  .drvbar .dc .lt{font-family:ui-monospace,Consolas,monospace;font-weight:600;font-size:12.5px}
+  .drvbar .dc .mt{font-size:10.5px;padding:0 4px;border-radius:2px;border:1px solid var(--dy-hairline);color:var(--dy-text-dim)}
+  .drvbar .dc .mt.ssd{color:#67c98d;border-color:rgba(103,201,141,.45)}
+  .drvbar .dc .mt.hdd{color:#e0b25a;border-color:rgba(224,178,90,.45)}
+  .drvbar .dc .cap,.drvbar .dc .n{font-size:11px;color:var(--dy-text-dim);font-variant-numeric:tabular-nums}
+  .drvbar .dc .n b{color:var(--dy-text)}
+  .drvbox{margin:0 0 12px}
+  /* 扫盘结果的表：路径可以折行，体积/状态两列不许折（"250.73 GB" 被拆成两行很难看） */
+  .mlhits td:nth-child(2){word-break:break-all}
+  .mlhits td:nth-child(3),.mlhits td:nth-child(4){white-space:nowrap}
   .ml-drive{display:flex;align-items:baseline;gap:8px;margin:16px 0 8px;font-size:11.5px;color:var(--dy-text-dim)}
   .ml-drive b{font-size:13.5px;color:var(--dy-text);font-weight:600}
   .ml-drive .ln{flex:1 1 auto;height:1px;background:var(--dy-hairline);align-self:center}
@@ -177,6 +258,9 @@
   .ml-lib .nm{font-family:ui-monospace,Consolas,monospace;font-size:12.5px;font-weight:600;word-break:break-all}
   .ml-lib .grow{flex:1 1 auto;min-width:8px}
   .ml-lib .meta{font-size:11.5px;color:var(--dy-text-dim);font-variant-numeric:tabular-nums}
+  /* 「删除」跟「打开目录」分开看：这条是不可逆的登记操作，压成警示色但不抢眼 */
+  .ml-lib > .h .ml-del{color:#e0725a;border-color:rgba(224,114,90,.42)}
+  .ml-lib > .h .ml-del:hover{background:rgba(224,114,90,.12);border-color:rgba(224,114,90,.7)}
   .ml-lib .pth{display:none;padding:0 10px 6px 28px;font-family:ui-monospace,Consolas,monospace;
     font-size:11px;color:var(--dy-text-dim);word-break:break-all}
   .ml-lib.open > .pth{display:block}
@@ -535,6 +619,7 @@
         <button class="btn" id="btnOvPlan" disabled title="只读：算出「来源包 - 引擎」还缺哪些包">依赖预览</button>
         <button class="btn" id="btnOvBuild" disabled title="真装：写进本环境 deps，可删目录回滚">安装依赖</button>
         <button class="btn" id="btnBaseDeps" disabled title="把这份 ComfyUI 源码的 requirements 安装至当前环境 deps。空白新建的环境必须装一次，否则启动就缺 yaml / torchsde">装基础依赖</button>
+        <button class="btn" id="btnJobStop" disabled title="中止当前环境正在跑的后台任务（构建 / 装依赖 / 装节点）：会杀掉下载进程，已装好的包保留">中止任务</button>
         <button class="btn" id="btnOpenUi" disabled title="在浏览器里打开这个环境的 ComfyUI 界面">打开界面</button>
         <button class="btn" id="btnRefresh">刷新</button>
         <button class="btn" id="btnEnvDel" disabled title="整个环境目录送回收站（可捞回）；引擎、节点包、源码快照这些共享池不动" style="margin-left:auto;color:#c0392b;border-color:#e2b8b2">删除环境</button>
@@ -646,12 +731,34 @@
 
     <section class="card" id="cardModelLib" data-view="modellib">
       <h2>模型库 <span class="summary" style="font-weight:400">本机每个盘上的模型库：在哪、多大、被哪些工作流挂着。只读引用，不复制不移动</span>
-        <button class="btn xs" id="btnMlPick" style="margin-left:8px" title="在桌面弹系统选目录框，只扫你选中的那一个目录（不扫全盘），扫到像模型库的子目录后勾选加入">选目录加库</button>
+        <button class="btn xs" id="btnMlPick" style="margin-left:8px" title="要加的库不在盘条扫得到的位置时用：在桌面弹系统选目录框，只扫你选中的那一个目录，扫到像模型库的子目录后勾选加入">选目录加库</button>
         <button class="btn xs" id="btnMlScan" style="margin-left:6px" title="重新扫一遍各库的分类与体积。平时复用 5 分钟内的结果，这里强制重扫（约 0.2 秒）">重扫</button>
       </h2>
+      <div class="mltabs" id="mlTabs">
+        <div class="mltab on" data-ml="drives">按盘看</div>
+        <div class="mltab" data-ml="envs">按环境挂载</div>
+      </div>
       <div class="summary" id="mlSum" style="margin:0 0 10px">切换到本页时自动清点</div>
       <div id="mlAddBox" style="margin:0 0 10px"></div>
-      <div id="mlBody" class="empty" style="padding:6px 0">—</div>
+
+      <div id="mlPaneDrives">
+        <div class="drvbar" id="mlDrvBar"></div>
+        <div class="drvbox" id="mlDrvBox"></div>
+        <div id="mlBody" class="empty" style="padding:6px 0">—</div>
+      </div>
+
+      <div id="mlPaneEnvs" style="display:none">
+        <div class="summary" style="margin:0 0 8px">每个环境各自一份挂载清单：<b>勾上的才挂</b>，没勾的库不写进 <span class="mono">extra_model_paths.yaml</span>，ComfyUI 连扫都不扫。列表顺序就是搜索顺序，同名模型先出现者胜。</div>
+        <div class="mrtabs" id="mrEnvTabs"></div>
+        <div class="summary" id="mrSum" style="margin:2px 0 8px">—</div>
+        <div style="margin:0 0 8px">
+          <button class="btn xs" id="btnMrReset" title="丢掉当前环境的清单文件，按 extra_model_paths.yaml 里的实际段落顺序重新读一遍（手工调过顺序时用）">从 yaml 重新读取</button>
+          <button class="btn xs" id="btnMrRefresh" style="margin-left:6px" title="重新扫一遍该环境可选的库（别处新加的库会出现在未挂载区）">重扫候选库</button>
+        </div>
+        <div id="mrList"></div>
+        <div id="mrPool"></div>
+        <div id="mrNote"></div>
+      </div>
     </section>
 
     <section class="card" id="cardAssets" data-view="assets">
@@ -922,6 +1029,7 @@ function render() {
     document.getElementById('envTitle').textContent = '当前环境';
     kv.innerHTML = '<div class="empty" style="padding:4px 2px">尚未有环境</div>';
     bStart.disabled = bStop.disabled = bPre.disabled = true;
+    document.getElementById('btnJobStop').disabled = true;
     document.getElementById('btnEnvDel').disabled = true;
     hint.textContent = '';
     pre.style.display = 'none';
@@ -1001,6 +1109,15 @@ function render() {
     document.getElementById('btnOvPlan').disabled = false;
     document.getElementById('btnOvBuild').disabled = !env.materialized;
     document.getElementById('btnBaseDeps').disabled = !env.materialized;  // 要源码的 requirements.txt，没物化尚未源码
+    // 中止任务：只有这个环境真有一条后台任务在跑时才可点。
+    // 状态取自 /api/state 的 env.job（后端读 state\web_job.json），
+    // 所以「进程早死了但状态还写着 running」的情况也能靠它一键解开。
+    const bJobStop = document.getElementById('btnJobStop');
+    const jobRunning = (env.job === 'running');
+    bJobStop.disabled = !jobRunning;
+    bJobStop.title = jobRunning
+      ? '中止当前环境正在跑的后台任务（构建 / 装依赖 / 装节点）：会杀掉下载进程，已装好的包保留'
+      : '当前环境没有后台任务在跑';
     // 打开界面：只有在这个环境真的在跑（端口通了）时才可用，端口写进 dataset 供 onclick 读
     const bOpenUi = document.getElementById('btnOpenUi');
     bOpenUi.disabled = !env.running;
@@ -1239,6 +1356,136 @@ function mlSave() {
   try { localStorage.setItem(ML_OPEN_KEY, JSON.stringify([...mlOpen])); } catch (e) { /* 存不下只影响下次开合 */ }
 }
 
+// ---- 模型库 · 盘条：整机所有盘都列出来，点哪块盘就只扫那块盘 ----
+// 以前想加一个盘上的库只有一条路：点「选目录加库」在桌面弹系统目录框，再一层层点进去。
+// 用户的原话是「把我电脑的盘都列出来，点哪个盘就扫哪个，不用又在添加路径这种不方便」。
+// 这里把 /api/drives 的全盘清单铺成胶囊（含一个库都没有的盘），点一颗就把该盘根
+// 丢给只读、限两层的 libscan —— 秒级，不递归整盘。
+let mlDrvDoc = null;   // /api/drives 的结果：盘 + 每盘已登记库数
+let mlDrive = '';      // 当前选中的盘符（'' = 全部盘），同时决定 mlBody 只显示哪块盘的库
+let mlScanTick = null; // 当前盘的扫描轮询句柄
+
+function mlDrvCap(bytes) {
+  const g = (bytes || 0) / 1073741824;
+  return g >= 1024 ? (g / 1024).toFixed(1) + ' TB' : Math.round(g) + ' GB';
+}
+
+async function loadDrvBar(fresh) {
+  let d;
+  try {
+    d = await (await fetch('/api/drives' + (fresh ? '?fresh=1' : ''), { cache: 'no-store' })).json();
+  } catch (e) {
+    d = { ok: false };
+  }
+  mlDrvDoc = d;
+  renderDrvBar();
+}
+
+function renderDrvBar() {
+  const bar = document.getElementById('mlDrvBar');
+  if (!bar) return;
+  const rows = (mlDrvDoc && mlDrvDoc.drives) || [];
+  if (!rows.length) { bar.innerHTML = ''; return; }
+  const total = rows.reduce((a, r) => a + (r.libs || 0), 0);
+  bar.innerHTML = `<div class="dc${mlDrive ? '' : ' on'}" data-d=""><span class="lt">全部盘</span>`
+    + `<span class="n"><b>${total}</b> 个库</span></div>`
+    + rows.map(r => {
+      const mt = r.media ? `<span class="mt ${r.media.toLowerCase()}">${r.media}</span>` : '';
+      const libs = r.libs ? `<span class="n"><b>${r.libs}</b> 个库</span>` : '<span class="n">无库</span>';
+      const tip = [r.model || '未知型号', r.bus, r.free ? '剩余 ' + mlDrvCap(r.free) : '']
+        .filter(Boolean).join(' · ');
+      return `<div class="dc${mlDrive === r.letter ? ' on' : ''}" data-d="${esc(r.letter)}" title="${esc(tip)}">`
+        + `<span class="lt">${esc(r.letter)}</span>${mt}`
+        + `<span class="cap">${mlDrvCap(r.bytes)}</span>${libs}</div>`;
+    }).join('');
+  bar.querySelectorAll('.dc').forEach(el => { el.onclick = () => pickDrive(el.dataset.d || ''); });
+}
+
+async function pickDrive(letter) {
+  mlDrive = letter || '';
+  if (mlScanTick) { clearTimeout(mlScanTick); mlScanTick = null; }
+  renderDrvBar();
+  mlRender();          // 已登记的库跟着只显示这块盘
+  const box = document.getElementById('mlDrvBox');
+  if (!box) return;
+  if (!mlDrive) { box.innerHTML = ''; return; }
+  box.innerHTML = `<div class="summary">正在扫 ${esc(mlDrive)}\\ …（只读，限深三层，几秒）</div>`;
+  try {
+    const r = await (await fetch('/api/assets/scan', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      // depth=3：盘根 → 项目目录 → ComfyUI → models，正好够到 `<盘>\<项目>\ComfyUI\models`
+      // 这种最常见的位置。depth=2 时卡在 ComfyUI 一层，E 盘一个库都认不出来（实测）。
+      body: JSON.stringify({ roots: [mlDrive + '\\'], depth: 3 }),
+    })).json();
+    if (!r.ok) throw new Error(r.msg || '扫描没起来');
+  } catch (e) {
+    box.innerHTML = `<div class="summary" style="color:#e07a7a">扫描失败：${esc(String(e.message || e))}</div>`;
+    return;
+  }
+  pollDriveScan(mlDrive, 0);
+}
+
+async function pollDriveScan(letter, ticks) {
+  const box = document.getElementById('mlDrvBox');
+  if (!box || mlDrive !== letter) return;   // 期间换了盘，这一轮的输出就别再往上盖
+  if (ticks > 80) {
+    box.innerHTML = `<div class="summary">${esc(letter)} 扫太久还没结束（大机械盘目录多会慢）。点一次「全部盘」再点回来可以重试。</div>`;
+    return;
+  }
+  let d = null;
+  try { d = await (await fetch('/api/assets/roots', { cache: 'no-store' })).json(); } catch (e) { /* 下一轮再试 */ }
+  const sc = (d && d.scan) || {};
+  if ((d && d.scanning) || sc.status === 'running') {
+    box.innerHTML = `<div class="summary">正在扫 ${esc(letter)}\\ …（${Math.round(ticks * 1.2)}s，只读，可以继续别的操作）</div>`;
+    mlScanTick = setTimeout(() => pollDriveScan(letter, ticks + 1), 1200);
+    return;
+  }
+  if (sc.status === 'error') {
+    box.innerHTML = `<div class="summary" style="color:#e07a7a">扫描失败：${esc(sc.msg || '未知错误')}</div>`;
+    return;
+  }
+  const pre = libNorm(letter + '\\');
+  const hits = (sc.hits || []).filter(h => libNorm(h.path).startsWith(pre));
+  // 「已在库」要按 modellib 的口径算（各环境 yaml 里的整合包自带库 + config 登记），
+  // 只看 /api/assets/roots 会把每个环境自带的库全判成「未登记」——G 盘 4 个库实测全中这个坑。
+  const have = new Set();
+  try {
+    const m = await (await fetch('/api/modellib', { cache: 'no-store' })).json();
+    if (m && m.ok) (m.drives || []).forEach(g => (g.roots || []).forEach(r => have.add(libNorm(r.path))));
+  } catch (e) { /* 取不到就退回到只看 config 登记 */ }
+  ((d && d.roots) || []).forEach(r => have.add(libNorm(r.path)));
+  renderDriveHits(letter, hits, have);
+}
+
+function renderDriveHits(letter, hits, have) {
+  const box = document.getElementById('mlDrvBox');
+  if (!box) return;
+  mlAddHits = hits.filter(h => !have.has(libNorm(h.path)));
+  const known = hits.filter(h => have.has(libNorm(h.path)));
+  if (!hits.length) {
+    box.innerHTML = `<div class="summary">${esc(letter)}\\ 上没扫到像模型库的目录（判据：目录下有两类以上模型分类子目录，其中至少一个属于 checkpoints / diffusion_models / unet / loras / vae / clip）。要用不在这个形状里的目录，点右上「选目录加库」直接指定。</div>`;
+    return;
+  }
+  box.innerHTML = `<div class="summary" style="margin:0 0 6px">${esc(letter)}\\ 上扫到 <b>${hits.length}</b> 处模型库目录：<b>${known.length}</b> 个已在库，<b>${mlAddHits.length}</b> 个还没加</div>`
+    + `<table class="pt mlhits"><thead><tr><th style="width:34px"></th><th>模型目录</th><th>体积</th><th>状态</th></tr></thead><tbody>`
+    + mlAddHits.map((h, i) => `<tr><td><input type="checkbox" class="mladd" data-i="${i}" checked></td>`
+      + `<td class="mono" style="word-break:break-all">${esc(h.path)}</td><td class="mono">${h.gb} GB</td>`
+      + `<td class="mono" style="font-size:11px;color:var(--dy-text-dim)">未登记</td></tr>`).join('')
+    + known.map(h => `<tr style="opacity:.6"><td></td>`
+      + `<td class="mono" style="word-break:break-all">${esc(h.path)}</td><td class="mono">${h.gb} GB</td>`
+      + `<td class="mono" style="font-size:11px;color:var(--dy-text-dim)">已在库</td></tr>`).join('')
+    + `</tbody></table>`
+    + (mlAddHits.length
+      ? `<div style="margin:6px 0 0"><button class="btn xs primary" id="btnMlAdd">加入模型库</button>`
+        + `<button class="btn xs" id="btnMlAddCancel" style="margin-left:6px">取消</button>`
+        + `<span class="summary" style="margin-left:8px">加入只写 config.json；要到「按环境挂载」里勾上，ComfyUI 才看得见</span></div>`
+      : '');
+  const add = document.getElementById('btnMlAdd');
+  if (add) add.onclick = () => addPickedLibs(letter);
+  const cancel = document.getElementById('btnMlAddCancel');
+  if (cancel) cancel.onclick = () => { mlAddHits = []; box.innerHTML = ''; };
+}
+
 async function loadModelLib(fresh) {
   const sum = document.getElementById('mlSum');
   if (!mlFetched && sum) sum.textContent = '正在清点各盘模型库 …';
@@ -1268,9 +1515,10 @@ function mlLibHtml(r) {
   const emptyMain = (r.role === 'assets' && !r.files && !r.missing)
     ? '还没往里放模型：各工作流的模型现在都来自整合包自带的库，想集中管理再往这里收'
     : '';
-  // 失效的库根：能不能移除，取决于是谁登记的——只有 config 的外部库登记能就地摘掉
-  const rmBtn = (r.missing && r.role === 'external')
-    ? `<button class="btn xs ml-rm" data-path="${esc(r.path)}" title="只从 config.json 摘掉这条路径，不删任何文件">移除登记</button>`
+  // 删除：从所有环境清单 + config 外部库登记里摘掉这条库根。只改配置，不删文件。
+  // 整合包本体与中央库由后端拒绝（can_forget=false），所以没这个键。
+  const delBtn = (r.can_forget || (r.missing && r.role === 'external'))
+    ? `<button class="btn xs ml-del" data-path="${esc(r.path)}" title="从本机已知库里删掉这条：各环境清单与外部库登记一起摘掉，只改配置，不删任何文件">删除</button>`
     : '';
   const openBtn = r.missing ? ''
     : `<button class="btn xs ml-open" data-path="${esc(r.path)}">打开目录</button>`;
@@ -1279,7 +1527,7 @@ function mlLibHtml(r) {
       <span class="bdg ${roleCls}">${esc(r.role_text)}</span>${miss}
       <span class="grow"></span>
       <span class="meta">${r.files} 个 · ${fmtGB(r.bytes / 1073741824)}</span>
-      ${rmBtn}${openBtn}</div>
+      ${delBtn}${openBtn}</div>
     <div class="pth">${esc(r.path)}</div>
     <div class="ml-body"><div class="ml-envs">${who}${emptyMain ? '<br>' + emptyMain : ''}</div>
       ${r.missing ? `<div class="ml-envs" style="color:var(--dy-warn,#e0b25a)">${mlMissNote(r)}</div>` : ''}
@@ -1307,8 +1555,18 @@ function mlRender() {
   sum.innerHTML = `<b>${t.roots}</b> 个库 · <b>${t.files}</b> 个模型 · <b>${fmtGB((t.bytes || 0) / 1073741824)}</b>`
     + `<span style="margin-left:12px;color:var(--dy-text-dim)">· ${t.envs} 个工作流在引用 · 同一份字节只算一次 · 清点于 ${esc(mlDoc.at)}</span>`
     + missSum;
-  const drives = mlDoc.drives || [];
-  if (!drives.length) { body.className = 'empty'; body.textContent = '没找到模型库根'; return; }
+  // 选中某块盘时只列那块盘上已登记的库（加上面那块盘条里扫到的候选），
+  // 选「全部盘」时回到按盘分组的全景
+  const groupsAll = mlDoc.drives || [];
+  const drives = mlDrive
+    ? groupsAll.filter(g => String(g.drive || '').toUpperCase() === mlDrive)
+    : groupsAll;
+  if (!groupsAll.length) { body.className = 'empty'; body.textContent = '没找到模型库根'; return; }
+  if (!drives.length) {
+    body.className = 'empty';
+    body.textContent = mlDrive + '\\ 上还没有登记过的模型库 —— 上面扫到的目录勾上「加入模型库」就会出现在这里';
+    return;
+  }
   body.className = '';
   body.innerHTML = drives.map(g => `<div class="ml-drive"><b>${esc(g.drive)}</b>`
     + `<span>${g.roots.length} 个库${g.missing ? `（其中 ${g.missing} 个已失效）` : ''} · ${fmtGB(g.bytes / 1073741824)}</span><span class="ln"></span></div>`
@@ -1342,6 +1600,37 @@ function mlRender() {
   body.querySelectorAll('.ml-rm').forEach(b => {
     b.onclick = ev => { ev.stopPropagation(); removeLibRoot(b.dataset.path, b); };
   });
+  body.querySelectorAll('.ml-del').forEach(b => {
+    b.onclick = ev => { ev.stopPropagation(); forgetLib(b.dataset.path, b); };
+  });
+}
+
+// 从本机已知库里删掉一条：各环境清单 + config 外部库登记一起摘，只改配置不动文件
+async function forgetLib(p, btn) {
+  if (!confirm('从本机已知库里删掉这一条？\n\n' + p
+    + '\n\n会把各环境里对它的引用和 config 里的外部库登记一起摘掉，'
+    + '磁盘上一个文件都不删。以后要再用，从「选目录加库」重新加回来。')) return;
+  if (btn) { btn.disabled = true; btn.textContent = '删除中…'; }
+  let d;
+  try {
+    d = await (await fetch('/api/modellib/forget', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: p }),
+    })).json();
+  } catch (e) {
+    alert('删除失败：' + e.message);
+    if (btn) { btn.disabled = false; btn.textContent = '删除'; }
+    return;
+  }
+  if (!d.ok) {
+    alert(d.msg || '删除失败');
+    if (btn) { btn.disabled = false; btn.textContent = '删除'; }
+    return;
+  }
+  assetsLoaded = false;
+  if (document.getElementById('libRootsBox')) loadLibRoots();
+  await loadModelLib(true);
+  if (mrEnv) mrLoad(mrEnv, true);
 }
 
 // 移除一条已失效的外部库登记：只写 config.json，磁盘一个文件都不动
@@ -1469,8 +1758,8 @@ function renderAddBox(root, all) {
   document.getElementById('btnMlAddCancel').onclick = () => { mlAddHits = []; box.innerHTML = ''; };
 }
 
-async function addPickedLibs() {
-  const box = document.getElementById('mlAddBox');
+async function addPickedLibs(drive) {
+  const box = drive ? document.getElementById('mlDrvBox') : document.getElementById('mlAddBox');
   const picks = [...document.querySelectorAll('.mladd:checked')].map(x => mlAddHits[+x.dataset.i].path);
   if (!picks.length) { if (box) box.innerHTML = '<div class="summary">一个都没勾选</div>'; return; }
   let d;
@@ -1485,16 +1774,214 @@ async function addPickedLibs() {
   if (box) box.innerHTML = `<div class="pf-row"><span class="mk">✓</span><span class="dt">已加入 ${picks.length} 个模型库：<span class="mono">${picks.map(esc).join('<br>')}</span></span></div>`;
   assetsLoaded = false;
   await loadModelLib(true);
+  await loadDrvBar(true);            // 盘条上的「N 个库」跟着变
+  if (drive) pollDriveScan(drive, 0); // 重新读一遍刚扫过的结果，把新加的标成「已在库」
 }
 
 // 给 switchView 用的门把手（见上面 TDZ 那段注释）
-window.mlReady = () => { if (!mlFetched) loadModelLib(); };
+window.mlReady = () => { if (!mlFetched) loadModelLib(); if (!mlDrvDoc) loadDrvBar(); };
 const btnMlScan = document.getElementById('btnMlScan');
-if (btnMlScan) btnMlScan.onclick = () => loadModelLib(true);
+if (btnMlScan) btnMlScan.onclick = () => { loadModelLib(true); loadDrvBar(true); };
 const btnMlPick = document.getElementById('btnMlPick');
 if (btnMlPick) btnMlPick.onclick = pickLibDir;
+// ---- 模型库 · 按环境挂载 ----
+// 与「按盘看」的分工：按盘回答"模型散在哪"，这里回答"这个环境用哪几个库、什么顺序"。
+// 顺序 = extra_model_paths.yaml 的段落顺序 = ComfyUI 的搜索顺序，同名文件先出现者胜。
+// 没勾的库不写进 yaml，ComfyUI 连扫都不扫 —— 存档用的库就该这么放着。
+let mrDoc = null;     // 当前环境的完整清单（含未挂载候选）
+let mrEnv = '';       // 当前选中的环境名
+let mrBusy = false;   // 防连点：一次只发一个改清单请求
+
+function mrNote(text, ok) {
+  const el = document.getElementById('mrNote');
+  if (!el) return;
+  el.innerHTML = text
+    ? `<div class="summary" style="margin:10px 0 0;color:${ok ? 'inherit' : '#e07a7a'}">${esc(text)}</div>`
+    : '';
+}
+
+async function mrLoad(name, fresh) {
+  const want = name || mrEnv;
+  let d;
+  try {
+    const q = new URLSearchParams();
+    if (want) q.set('name', want);
+    if (fresh) q.set('fresh', '1');
+    d = await (await fetch('/api/modelroots?' + q.toString(), { cache: 'no-store' })).json();
+  } catch (e) {
+    d = { ok: false, msg: '取环境清单失败：' + e.message };
+  }
+  // 没选环境 / 选中的环境已经被删：落到第一个环境上再来一次
+  const envs = (d && d.envs) || [];
+  if ((!want || (want && envs.indexOf(want) < 0)) && envs.length) {
+    return mrLoad(envs[0], fresh);
+  }
+  mrDoc = d;
+  if (d && d.name) mrEnv = d.name;
+  mrRender();
+}
+
+function mrRowHtml(r, idx, total, mounted) {
+  const drv = r.drive || String(r.path).slice(0, 2).toUpperCase();
+  const md = r.media ? `<span class="md ${r.media.toLowerCase()}">${r.media}</span>` : '';
+  // 盘符已经单独显示了，标签里再带一次「E: 」只会把库名挤到换行
+  const lab = String(r.label || '').replace(/^[A-Za-z]:\s*/, '');
+  const size = (r.files ? `${r.files} 个 · ` : '')
+    + (r.bytes ? fmtGB(r.bytes / 1073741824) : (r.exists ? '空库' : '目录不在了'));
+  // 每行操作位一律三件事：勾/不勾、已挂载时上下调序、删除。
+  // 以前「移除」只在「清单里有但没勾」的行出现，池里新扫到的库没有，看着不统一；
+  // 现在统一成「删除」= 把这条库从本机已知库里摘掉（后端会拦整合包本体与中央库）。
+  const canDel = r.can_forget !== false;
+  const delTip = canDel
+    ? '从本机已知库里删掉这条：各环境清单与外部库登记一起摘掉，只改配置，不删任何文件'
+    : '中央库是 Farm 的收库目录（下载落盘位置），不能删；不想用就取消勾选';
+  const ops = `<div class="ops">
+         ${mounted
+           ? `<button class="btn xs" data-act="up" ${idx === 0 ? 'disabled' : ''} title="上移：提高优先级，同名模型改用它这份">↑</button>
+              <button class="btn xs" data-act="down" ${idx === total - 1 ? 'disabled' : ''} title="下移：降低优先级">↓</button>`
+           : `<button class="btn xs" data-act="add">挂载</button>`}
+         <button class="btn xs mr-del" data-act="forget" ${canDel ? '' : 'disabled'} title="${delTip}">删除</button>
+       </div>`;
+  const tip = mounted
+    ? '取消勾选：这个环境不挂它，不写进 yaml、ComfyUI 不扫'
+    : '勾上：把这个库挂给当前环境';
+  return `<div class="mrrow ${mounted ? '' : 'off'}" data-path="${esc(r.path)}" data-inlist="${r.in_list ? 1 : 0}">
+    <span class="pos">${mounted ? idx + 1 : '·'}</span>
+    <input type="checkbox" data-act="toggle" ${mounted ? 'checked' : ''} title="${tip}">
+    <span class="drv">${esc(drv)}</span>${md}
+    <div class="who"><div class="t">${esc(lab)}</div><div class="p" title="${esc(r.path)}">${esc(r.path)}</div></div>
+    <span class="mt">${size}</span>
+    ${ops}
+  </div>`;
+}
+
+function mrBind(box) {
+  if (!box) return;
+  box.querySelectorAll('.mrrow').forEach(row => {
+    const p = row.dataset.path;
+    const cb = row.querySelector('input[data-act="toggle"]');
+    if (cb) {
+      cb.onchange = () => {
+        // 池里的库（还没进这个环境的清单）打勾必须走 add：走 toggle 的话后端
+        // find() 找不到这条，会静默什么都不做，界面只会显示「已保存」但数不变。
+        // 这就是「我自己点都没办法挂」的主要来源之一。
+        const inList = row.dataset.inlist === '1';
+        if (!inList) {
+          if (cb.checked) mrAct({ action: 'add', path: p });
+          return;
+        }
+        mrAct({ action: 'toggle', path: p, on: cb.checked });
+      };
+    }
+    row.querySelectorAll('button[data-act]').forEach(b => {
+      b.onclick = () => {
+        const a = b.dataset.act;
+        if (a === 'up') mrAct({ action: 'move', path: p, delta: -1 });
+        else if (a === 'down') mrAct({ action: 'move', path: p, delta: 1 });
+        else if (a === 'add') mrAct({ action: 'add', path: p });
+        else if (a === 'remove') mrAct({ action: 'remove', path: p });
+        else if (a === 'forget') forgetLib(p, b);
+      };
+    });
+  });
+}
+
+function mrRender() {
+  const tabs = document.getElementById('mrEnvTabs');
+  const sum = document.getElementById('mrSum');
+  const list = document.getElementById('mrList');
+  const pool = document.getElementById('mrPool');
+  if (!tabs || !list || !pool) return;
+  const envs = (mrDoc && mrDoc.envs) || [];
+  tabs.innerHTML = envs.map(e => {
+    const here = mrDoc && mrDoc.name === e && mrDoc.ok;
+    const n = here ? (mrDoc.on_count || 0) : '';
+    return `<div class="mrtab ${e === mrEnv ? 'on' : ''}" data-env="${esc(e)}">${esc(e)}${
+      n !== '' ? `<span class="n">${n}</span>` : ''}</div>`;
+  }).join('') || '<span class="summary">还没有任何工作流环境</span>';
+  tabs.querySelectorAll('.mrtab').forEach(el => {
+    el.onclick = () => { mrEnv = el.dataset.env; mrLoad(mrEnv); };
+  });
+
+  if (!mrDoc || !mrDoc.ok) {
+    sum.textContent = (mrDoc && mrDoc.msg) || '—';
+    list.innerHTML = '';
+    pool.innerHTML = '';
+    return;
+  }
+  const all = mrDoc.roots || [];
+  const on = all.filter(r => r.on && r.in_list);
+  const off = all.filter(r => !(r.on && r.in_list));
+  sum.innerHTML = `<b>${esc(mrDoc.name)}</b> 挂了 <b>${on.length}</b> 个库 · 未挂 ${off.length} 个`
+    + ` · 清单 <span class="mono">${esc(mrDoc.list_file || '')}</span>`;
+  list.innerHTML = on.length
+    ? '<div class="mrsec">已挂载 —— 按这个顺序扫，同名模型取排在最前的那份；勾掉即不再扫它</div>'
+      + on.map((r, i) => mrRowHtml(r, i, on.length, true)).join('')
+    : '<div class="mrsec">这个环境还没勾任何库：从下面「未挂载」里挑，或者去上面的「按盘看」先加库</div>';
+  pool.innerHTML = off.length
+    ? '<div class="mrsec">未挂载 —— 本机已知、但这个环境不用（存档库留着就是这种状态，勾上才挂）</div>'
+      + off.map(r => mrRowHtml(r, 0, 0, false)).join('')
+    : '';
+  mrBind(list);
+  mrBind(pool);
+}
+
+async function mrAct(payload) {
+  if (mrBusy) return;
+  mrBusy = true;
+  try {
+    const d = await (await fetch('/api/modelroots?name=' + encodeURIComponent(mrEnv), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(Object.assign({ name: mrEnv }, payload)),
+    })).json();
+    if (!d.ok) { mrNote(d.msg || '操作失败', false); return; }
+    mrDoc = d;
+    mrRender();
+    mrNote('已保存，并重写了 extra_model_paths.yaml（' + (d.on_count || 0)
+      + ' 个库）。' + (typeof d.written === 'number' && d.written < (d.on_count || 0)
+        ? '其中 ' + ((d.on_count || 0) - d.written) + ' 个库的目录已不在了，没写进 yaml。' : '')
+      + 'ComfyUI 只在启动时读这份文件 —— 重启「' + mrEnv + '」的引擎后才生效；'
+      + '没重启之前看到模型列表没变属正常。', true);
+  } catch (e) {
+    mrNote('操作失败：' + e.message, false);
+  } finally {
+    mrBusy = false;
+  }
+}
+
+// 页内两个视图切换
+document.querySelectorAll('#mlTabs .mltab').forEach(t => {
+  t.onclick = () => {
+    document.querySelectorAll('#mlTabs .mltab').forEach(x => x.classList.toggle('on', x === t));
+    const envs = t.dataset.ml === 'envs';
+    document.getElementById('mlPaneDrives').style.display = envs ? 'none' : '';
+    document.getElementById('mlPaneEnvs').style.display = envs ? '' : 'none';
+    document.getElementById('mlSum').style.display = envs ? 'none' : '';
+    document.getElementById('mlAddBox').style.display = envs ? 'none' : '';
+    if (envs && !mrDoc) mrLoad();
+  };
+});
+
+// 让别处（环境页）能直接跳到某环境的挂载清单
+window.mrFocus = name => {
+  mrEnv = name || mrEnv;
+  const tab = document.querySelector('#mlTabs .mltab[data-ml="envs"]');
+  if (tab) tab.click();
+  mrLoad(mrEnv);
+};
+
+// 从 yaml 重新读取：丢掉清单文件，按 yaml 的实际段落顺序重建
+document.getElementById('btnMrReset').onclick = () => {
+  if (!mrEnv) return;
+  if (!confirm(`把「${mrEnv}」的挂载清单按 extra_model_paths.yaml 现在的段落顺序重建？\n\n`
+    + '当前清单里的勾选与排序会被覆盖（磁盘上不动任何文件）。')) return;
+  mrAct({ action: 'reset' });
+};
+document.getElementById('btnMrRefresh').onclick = () => mrLoad(mrEnv, true);
+
 // 刷新后停在模型库页时，补一次清点
-if (curView === 'modellib') loadModelLib();
+if (curView === 'modellib') { loadModelLib(); loadDrvBar(); }
 
 // ---- 本机模型库根：扫描整机 → 勾选 → 只读挂载（不复制、不移动、不删除） ----
 // 设计要点：扫描在后台跑（几十秒），这里轮询状态，不阻塞界面；保存只写 config.json，
@@ -3813,6 +4300,34 @@ document.getElementById('btnWfOpenUi').onclick = async () => {
   } catch (e) { sum.textContent = '请求失败：' + e.message; }
 };
 document.getElementById('btnStop').onclick = () => act('stop');
+
+// ---- 中止后台任务 ----
+// 为什么需要这个按钮：装依赖是「后台线程 + uv 子进程」，网络不通时 uv 会长时间重试，
+// 线程还活着、job 状态一直是 running，界面就把这个环境锁成「等它结束再来」；
+// 更糟的是进程已经死透、状态文件还写着 running，人只能去手改 json 才解得开。
+document.getElementById('btnJobStop').onclick = async () => {
+  if (!selected) return;
+  const who = selected;
+  if (!confirm(`中止「${who}」正在跑的后台任务？\n\n正在下载安装的包会停下，已经装好的部分保留。`)) return;
+  const b = document.getElementById('btnJobStop');
+  const hint = document.getElementById('envHint');
+  b.disabled = true;
+  b.textContent = '中止中 …';
+  hint.style.color = '';
+  hint.textContent = '正在终止后台进程 …';
+  try {
+    const r = await fetch(`/api/job/stop?name=${encodeURIComponent(who)}`, { method: 'POST' });
+    const d = await r.json();
+    hint.textContent = d.ok ? (d.msg || '已中止') : (d.msg || '中止失败');
+    if (!d.ok) hint.style.color = '#c0392b';
+  } catch (e) {
+    hint.textContent = '请求失败：' + e.message;
+    hint.style.color = '#c0392b';
+  } finally {
+    b.textContent = '中止任务';
+    setTimeout(load, 800);
+  }
+};
 document.getElementById('btnRefresh').onclick = load;
 
 // ---- 删除环境：先盘点代价，再要求手打环境名，最后整个目录进回收站 ----
@@ -4299,6 +4814,7 @@ function pollJob(name, onDone) {
         return;
       }
       clearInterval(jobTimer);
+      if (d.status === 'aborted') { jobMsg.textContent = '已中止：' + (d.msg || '用户中止'); return; }
       if (d.status === 'error') { jobMsg.textContent = '失败：' + (d.msg || '未知错误'); return; }
       if (d.status === 'done') {
         if (d.kind === 'propose' || d.kind === 'create') {
@@ -5091,11 +5607,8 @@ function buildLaunchForm() {
   box.innerHTML = `<div class="la-quick">${quickHtml}</div>`
     + `<details class="la-all"><summary>全部参数（${editable.length} 项）· 按类别展开</summary>${allHtml}</details>`;
   pre.style.display = '';
-  pre.innerHTML = '<span class="summary" style="margin:0 8px 0 0;align-self:center">预设</span>'
-    + la.presets.map(p => `<button class="btn la-preset" data-preset="${p.id}">${p.name}</button>`).join('');
-  pre.querySelectorAll('[data-preset]').forEach(b => {
-    b.onclick = () => applyPreset(la.presets.find(x => x.id === b.dataset.preset));
-  });
+  pre.innerHTML = presetBarHtml();
+  bindPresetBar();
   syncRaw();
   laEl('launchEnv').value = Object.entries(la.current.env || {}).map(([k, v]) => `${k}=${v}`).join('\n');
 }
@@ -5111,8 +5624,119 @@ function applyPreset(p) {
     const nxt = p.args[i + 1];
     if (f.kind === 'value' && nxt !== undefined && !nxt.startsWith('-')) { laTokens.push(nxt); i++; }
   }
+  laPreNote = p.note || '';
+  laPreNoteName = p.name || '';
+  laMkOpen = false;
   buildLaunchForm();
-  laEl('launchMsg').textContent = `已套用「${p.name}」（覆盖了当前全部参数），记得点保存`;
+  laEl('launchMsg').textContent = p.mine
+    ? `已套用你的预设「${p.name}」${p.note ? '：' + p.note : ''}（覆盖了当前全部参数），记得点保存`
+    : `已套用内置「${p.name}」（覆盖了当前全部参数），记得点保存`;
+}
+
+// —— 我的预设 ——
+// 内置的两条（默认全关 / 排查模式）由代码给，只能套用；其余全部由使用者自己存，
+// 名字、备注自己写，也自己删。工具不再替他判断「这组参数该长什么样」。
+let laPreNote = '';        // 刚套用/刚保存那条的备注，显示在预设条下面
+let laPreNoteName = '';
+let laMkOpen = false;      // 「存为预设」表单是否展开
+
+function presetBarHtml() {
+  const builtin = (la.presets || []).map(p =>
+    `<button class="btn la-preset" data-preset="${esc(p.id)}" title="内置档，不可改">${esc(p.name)}</button>`).join('');
+  const mine = (la.my_presets || []).map(p =>
+    `<span class="la-mine"><button class="la-mb" data-mine="${esc(p.id)}"`
+    + ` title="${esc(p.args.join(' '))}">${esc(p.name)}</button>`
+    + `<button class="la-mx" data-mdel="${esc(p.id)}" data-mname="${esc(p.name)}" title="删除这条预设">×</button></span>`).join('')
+    || '<span class="summary" style="margin:0 8px 6px 0">还没有自建预设</span>';
+  const mk = laMkOpen ? `
+    <div class="la-mkform">
+      <input type="text" class="la-mk-name" placeholder="预设名字，如：H3 6步 双LoRA" maxlength="40">
+      <input type="text" class="la-mk-note" placeholder="备注：给哪个工作流、什么显存、多少帧跑过" maxlength="400">
+      <button class="btn" data-mk-save>保存这组</button>
+      <button class="btn" data-mk-cancel>取消</button>
+      <div class="la-mkhint">存的是下面当前的参数（含原始参数框里的内容），不绑定环境 —— 换个环境也能直接套用，该版本不认的开关套用时自动跳过。</div>
+    </div>` : '';
+  const note = laPreNote
+    ? `<div class="la-note"><b>${esc(laPreNoteName || '备注')}</b>：${esc(laPreNote)}</div>` : '';
+  return `<div class="la-prebar"><span class="summary" style="margin:0 6px 0 0">内置</span>${builtin}`
+    + `<span class="la-presep"></span><span class="summary" style="margin:0 6px 0 0">我的预设</span>${mine}`
+    + `<button class="btn la-preset" data-mk-open>＋ 存为预设</button></div>${mk}${note}`;
+}
+
+function bindPresetBar() {
+  const pre = laEl('launchPresets');
+  pre.querySelectorAll('[data-preset]').forEach(b => {
+    b.onclick = () => applyPreset(la.presets.find(x => x.id === b.dataset.preset));
+  });
+  pre.querySelectorAll('[data-mine]').forEach(b => {
+    b.onclick = () => {
+      const p = (la.my_presets || []).find(x => x.id === b.dataset.mine);
+      if (p) applyPreset(p);
+    };
+  });
+  pre.querySelectorAll('[data-mdel]').forEach(b => {
+    b.onclick = () => deleteMyPreset(b.dataset.mdel, b.dataset.mname);
+  });
+  const open = pre.querySelector('[data-mk-open]');
+  if (open) open.onclick = () => {
+    laMkOpen = true;
+    buildLaunchForm();
+    const i = laEl('launchPresets').querySelector('.la-mk-name');
+    if (i) i.focus();
+  };
+  const cancel = pre.querySelector('[data-mk-cancel]');
+  if (cancel) cancel.onclick = () => { laMkOpen = false; buildLaunchForm(); };
+  const save = pre.querySelector('[data-mk-save]');
+  if (save) save.onclick = () => saveMyPreset();
+}
+
+async function saveMyPreset() {
+  const pre = laEl('launchPresets');
+  const name = (pre.querySelector('.la-mk-name').value || '').trim();
+  const note = (pre.querySelector('.la-mk-note').value || '').trim();
+  if (!name) { laEl('launchMsg').textContent = '先给预设起个名字'; return; }
+  if (!note) { laEl('launchMsg').textContent = '备注别空着：写清这组参数给哪个工作流、什么显存、多少帧用的'; return; }
+  const args = parseTokens(laEl('launchRaw').value);
+  if (!args.length) { laEl('launchMsg').textContent = '当前没有参数可存（参数框是空的）'; return; }
+  const env = {};
+  laEl('launchEnv').value.split(/\r?\n/).forEach(line => {
+    const i = line.indexOf('=');
+    if (i > 0) env[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+  });
+  try {
+    const r = await fetch('/api/launchpresets', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ op: 'save', name, note, args, env }),
+    });
+    const d = await r.json();
+    if (!d.ok) { laEl('launchMsg').textContent = d.msg || '保存失败'; return; }
+    la.my_presets = d.items || [];
+    laMkOpen = false;
+    laPreNote = note; laPreNoteName = name;
+    buildLaunchForm();
+    laEl('launchMsg').textContent = d.msg + '（换环境也能套用）';
+  } catch (e) {
+    laEl('launchMsg').textContent = '保存失败：' + e.message;
+  }
+}
+
+async function deleteMyPreset(id, name) {
+  if (!id) return;
+  if (!confirm(`删掉预设「${name}」？只删这条预设，不动任何环境的参数。`)) return;
+  try {
+    const r = await fetch('/api/launchpresets', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ op: 'delete', id }),
+    });
+    const d = await r.json();
+    if (!d.ok) { laEl('launchMsg').textContent = d.msg || '删除失败'; return; }
+    la.my_presets = d.items || [];
+    if (laPreNoteName === name) { laPreNote = ''; laPreNoteName = ''; }
+    buildLaunchForm();
+    laEl('launchMsg').textContent = d.msg;
+  } catch (e) {
+    laEl('launchMsg').textContent = '删除失败：' + e.message;
+  }
 }
 
 async function loadLaunch(force) {
