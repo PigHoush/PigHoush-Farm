@@ -2,7 +2,7 @@
 
 为什么不能「查全局资产库就算数」（2026-12-23 实测 H3-视频 得出的结论）：
   · 每个环境的 `base/extra_model_paths.yaml` 挂的来源不同 —— H3-视频 挂
-    `G:/ComfyUI-MiniMaxH3/ComfyUI/models`（来源包）+ 中央库 `H:/PigHoushFarm/assets`；
+    `G:/ComfyUI-MiniMaxH3/ComfyUI/models`（来源包）+ 中央库 `<ROOT>/assets`；
     H3-复仇者-测试 只挂中央库；
   · 「池子里有」≠「这个环境挂得到」；「挂得到」也可能来自某个只读来源包。
 所以判定必然是「环境 × 工作流」：同一份工作流在两个环境可以得出不同结论，这是正确行为，

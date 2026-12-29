@@ -33,7 +33,7 @@
 .EXAMPLE
     .\clean-junk.ps1                 # 干跑，看会删什么
     .\clean-junk.ps1 -Apply          # 真删
-    .\clean-junk.ps1 -Apply -PurgeRecycle -Root H:\PigHoushFarm
+    .\clean-junk.ps1 -Apply -PurgeRecycle -Root "D:\PigHoush Studio WebUI\PigHoush Farm"
 #>
 [CmdletBinding()]
 param(
