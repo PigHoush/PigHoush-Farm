@@ -139,6 +139,20 @@
   .la-qbd{flex:0 0 auto;line-height:1.6}
   .la-qhint{display:block;flex:1 1 100%;font-weight:400;color:var(--dy-text-mid);font-size:11.5px;margin-left:186px;line-height:1.6}
   .la-qnote{display:block;font-weight:400;color:var(--dy-accent);font-size:11.5px;margin-top:3px}
+  /* 联动警告：只出现在「选了低显存但动态显存还开着」这一种组合上。
+     不套用 .la-qrow 的列宽，因为它跨三列、还要放一个就地动作按钮。
+     颜色一律取令牌（含浅色皮肤）：自造深黄底在浅色皮肤下会变成黑块 ——
+     Tela Director v0.3.14 那个「浅色下整块变黑」的缺陷就是这么来的。 */
+  .la-warn{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;margin:6px 0 2px;
+    padding:7px 10px;border:1px solid var(--dy-warn);border-radius:var(--dy-radius,3px);
+    background:var(--dy-warn-wash, rgba(217,119,6,.10));
+    color:var(--dy-warn);font-size:11.5px;line-height:1.65}
+  .la-warn code{background:var(--dy-slot);color:var(--dy-text);padding:0 4px;border-radius:2px;font-family:var(--mono)}
+  .la-warn button{font:inherit;font-size:11.5px;padding:1px 8px;cursor:pointer;
+    background:transparent;color:var(--dy-warn);border:1px solid var(--dy-warn);border-radius:var(--dy-radius,3px)}
+  .la-warn button:hover{background:var(--dy-warn-wash, rgba(217,119,6,.18))}
+  /* 分组标题上的「已改 N」：被收到全部参数里的开关改过之后，靠它才知道动过哪一组 */
+  .la-modn{color:var(--dy-warn);font-weight:400;font-size:11.5px;margin-left:8px}
   /* 宽屏时启动常改项一行三列：名字 / 取值 / 说明。必须放在上面几条基础规则之后 ——
      同优先级下后出现的胜出，写在前面会被 flex-wrap:wrap 与 margin-left:186px 反覆盖。 */
   @container (min-width:900px){
@@ -6157,9 +6171,28 @@ function renderQuick(item) {
   }
   const note = (item.kind === 'choice' && st >= 0 && item.options[st] && item.options[st].note)
     ? `<span class="la-qnote">${item.options[st].note}</span>` : '';
-  return `<div class="la-qrow"><div class="la-qlabel">${item.label}${note}</div>`
+  // 第一屏只留一句二十字以内的说明；完整解释挂悬停，需要时把鼠标放上去再读。
+  // 短句本身也带 title —— 不然没人知道这里有更多话。
+  const tip = (item.long || '').replace(/"/g, '&quot;');
+  const tAttr = tip ? ` title="${tip}"` : '';
+  return `<div class="la-qrow"><div class="la-qlabel"${tAttr}>${item.label}${note}</div>`
     + `<div class="la-qbd">${ctrl}</div>`
-    + `<span class="la-qhint">${item.hint || ''}</span></div>`;
+    + `<span class="la-qhint"${tAttr}>${item.hint || ''}</span></div>`;
+}
+
+// 「选了低显存，但动态显存还开着」：--lowvram 会被动态显存接管，等于白选。
+// Kano 那边只弹一行提示，用户还得自己翻到显存分组去关；这里顺手给一个就地按钮。
+// 判据直接看 token，不看档位索引 —— 手写进原始参数的 --lowvram 一样要提示。
+function dynVramWarn() {
+  if (!la || !laTokens) return '';
+  const lowFlag = ['--lowvram', '--novram'].find(f => laTokens.includes(f));
+  if (!lowFlag) return '';
+  if (laTokens.includes('--disable-dynamic-vram')) return '';
+  const vram = (la.quick || []).find(x => x.key === 'vram');
+  const opt = vram && vram.options.find(o => o.args.includes(lowFlag));
+  return `<div class="la-warn"><span>选了「${opt ? opt.name : '低显存'}」，`
+    + `但动态显存默认是开着的 —— 开着时 <code>${lowFlag}</code> 不生效，等于没改。</span>`
+    + `<button type="button" data-qk-act="dynoff">同时关掉动态显存</button></div>`;
 }
 
 // profile.toml 被手改坏时后端 read_launch 会返回 broken=true，界面显示为空。
@@ -6186,15 +6219,25 @@ function buildLaunchForm() {
   if (la.current && la.current.broken) laEl('launchMsg').textContent = BROKEN_MSG;
   laEl('launchSrc').textContent = (la.current && la.current.broken ? '⚠ profile.toml 解析不了，参数显示为空。' : '')
     + `每个环境各存一份 · 开关来自该版本 cli_args.py，共 ${editable.length} 个；`
-    + `下面只抬出会明显影响能不能跑、跑多快的几项，其余全部收在最后。`;
+    + `下面只抬出最常动的几项，鼠标悬停看完整说明；其余全部收在最后。`;
   const groups = {};
   la.flags.forEach(f => { (groups[f.group] || (groups[f.group] = [])).push(f); });
   const quickHtml = (la.quick || []).map(renderQuick).join('')
     || '<div class="empty" style="padding:6px 0">这个版本的开关清单取不到，直接用下面的全部参数。</div>';
-  const allHtml = la.groups.filter(g => groups[g]).map(g =>
-    `<details class="la-group"><summary>${g} · ${groups[g].length} 项</summary>`
-    + groups[g].map(renderArg).join('') + '</details>').join('');
-  box.innerHTML = `<div class="la-quick">${quickHtml}</div>`
+  // 第一屏已经显示的参数，就算在 token 里存在也不再算进「已改 N」——
+  // 否则改一下第一屏的性能模式，显存组标题就跳个「已改 1」，看着像还有别的地方被动过。
+  const quickFlags = new Set();
+  (la.quick || []).forEach(it => {
+    (it.args || []).forEach(a => quickFlags.add(a));
+    (it.options || []).forEach(o => (o.args || []).forEach(a => quickFlags.add(a)));
+  });
+  const allHtml = la.groups.filter(g => groups[g]).map(g => {
+    const n = groups[g].filter(f => !f.reserved && !quickFlags.has(f.flag) && tokenState(f.flag).on).length;
+    return `<details class="la-group"><summary>${g} · ${groups[g].length} 项`
+      + (n ? `<span class="la-modn">已改 ${n}</span>` : '') + `</summary>`
+      + groups[g].map(renderArg).join('') + '</details>';
+  }).join('');
+  box.innerHTML = `<div class="la-quick">${quickHtml}</div>` + dynVramWarn()
     + `<details class="la-all"><summary>全部参数（${editable.length} 项）· 按类别展开</summary>${allHtml}</details>`;
   pre.style.display = '';
   pre.innerHTML = presetBarHtml();
@@ -6348,6 +6391,18 @@ async function loadLaunch(force) {
 
 // 表单改了就改 token；原始参数框改了（失焦）就以文本为准重建
 laEl('launchForm').addEventListener('click', ev => {
+  // 黄条上的联动按钮：把动态显存关掉，让低显存那档真的生效
+  const act = ev.target.closest('[data-qk-act]');
+  if (act) {
+    if (!la) return;
+    if (act.dataset.qkAct === 'dynoff') {
+      clearFlags(['--disable-dynamic-vram', '--enable-dynamic-vram']);
+      laTokens.push('--disable-dynamic-vram');
+      buildLaunchForm();
+      laEl('launchMsg').textContent = '已关掉动态显存，低显存这一档才会生效，记得点保存';
+    }
+    return;
+  }
   const b = ev.target.closest('.la-segb');
   if (!b || !la) return;
   const item = (la.quick || []).find(x => x.key === b.dataset.qk);
