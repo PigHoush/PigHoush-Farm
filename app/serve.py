@@ -1223,14 +1223,22 @@ def _engines(dirs: dict) -> list[dict]:
             meta = json.loads(p.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError):
             continue
-        exe = Path(meta.get("exe") or (p.parent / "python" / "python.exe"))
+        exe = pool.pick_exe(meta, p.parent)
+        borrowed = bool(meta.get("borrowed"))
+        src = str(meta.get("python_dir") or "").strip()
+        try:
+            src_ok = (not borrowed) or (bool(src) and Path(src).is_dir())
+        except OSError:
+            src_ok = False
         rows.append({
             "id": p.parent.name,  # 与清单对齐：engine 写的是目录名，不是 engine.json 里的 id
-            "borrowed": bool(meta.get("borrowed")),
+            "borrowed": borrowed,
             "python": meta.get("python") or "",
             "torch": meta.get("torch") or "",
             "cuda": meta.get("cuda") or "",
-            "exe_ok": exe.exists(),
+            "from": src,
+            "exe_ok": exe.is_file(),
+            "src_ok": src_ok,
         })
     return rows
 

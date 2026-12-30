@@ -12,6 +12,34 @@ import re
 from pathlib import Path
 
 
+def pick_exe(meta: dict, eng_dir: Path) -> Path:
+    """这台引擎真正可用的 python.exe。
+
+    `engine.json` 里的 `exe` 是绝对路径，整个目录搬盘或换机之后就会失效——本机从
+    `H:\\PigHoushFarm\\` 搬到 `D:\\PigHoush Studio WebUI\\PigHoush Farm\\` 就是这么坏的：
+    文件跟着目录一起搬过来了，元数据却还指着 H 盘，于是这台引擎在界面上被标成「无 python」，
+    建环境时还会直接报「引擎目录里没有 python.exe：H:\\...」。
+
+    所以别只信元数据：按「元数据写的 → 引擎目录内的」顺序挑第一个真实存在的文件。
+    借用型同理——指向别的整合包那条路断了，才真的算这台引擎不可用。
+    """
+    cands: list[Path] = []
+    raw = str(meta.get("exe") or "").strip()
+    if raw:
+        try:
+            cands.append(Path(raw))
+        except (OSError, ValueError):
+            pass
+    cands.append(eng_dir / "python" / "python.exe")
+    for c in cands:
+        try:
+            if c.is_file():
+                return c
+        except OSError:
+            continue
+    return cands[-1]  # 都不在：返回目录内那条，报错时指得清楚
+
+
 def _profile_heads(dirs: dict) -> list[dict]:
     """所有环境清单的关键字段，供「谁在用」反查。"""
     out: list[dict] = []
@@ -72,19 +100,29 @@ def engines(dirs: dict) -> list[dict]:
         except (json.JSONDecodeError, OSError):
             continue
         eng_id = p.parent.name  # 目录名才是身份：清单里 engine = 目录名，engine.json 的 id 可能滞后
-        exe = Path(meta.get("exe") or (p.parent / "python" / "python.exe"))
+        exe = pick_exe(meta, p.parent)
+        borrowed = bool(meta.get("borrowed"))
+        src = str(meta.get("python_dir") or "").strip()
+        # 借用型的外挂包被删/搬走后，只剩「无 python」这句话，用户看不出是来源没了。
+        # 单独给一个「来源还在不在」，让界面能说清是「引用断了」还是「这台引擎本身缺 exe」。
+        try:
+            src_ok = (not borrowed) or (bool(src) and Path(src).is_dir())
+        except OSError:
+            src_ok = False
         rows.append({
             "id": eng_id,
             "meta_id": meta.get("id") or "",
             "id_drift": bool(meta.get("id")) and meta.get("id") != eng_id,
-            "borrowed": bool(meta.get("borrowed")),
+            "borrowed": borrowed,
             "python": meta.get("python") or "",
             "torch": meta.get("torch") or "",
             "torchvision": meta.get("torchvision") or "",
             "cuda": meta.get("cuda") or "",
             "packages": meta.get("packages"),
-            "from": meta.get("python_dir") or "",
-            "exe_ok": exe.exists(),
+            "from": src,
+            "exe": str(exe),
+            "exe_ok": exe.is_file(),
+            "src_ok": src_ok,
             "used_by": [h["name"] for h in heads if h["engine"] == eng_id],
         })
     return rows

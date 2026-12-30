@@ -1097,6 +1097,17 @@ function switchView(v, name) {
 
 const fmtGB = n => (n >= 1 ? n.toFixed(1) + ' GB' : Math.round(n * 1024) + ' MB');
 
+// render() 每 5 秒整页跑一次。整块 innerHTML 重建的代价不只是性能：
+// 手指还没抬起的按钮被换掉（点击直接丢）、键盘焦点跳走、无障碍索引失效、
+// 列表滚动位置回到顶部。内容没变就别重建，只记一份签名。
+function setHTMLIfChanged(el, html) {
+  if (!el) return false;
+  if (el.__sig === html) return false;
+  el.__sig = html;
+  el.innerHTML = html;
+  return true;
+}
+
 function render() {
   if (!state) return;
   document.getElementById('verTag').textContent = 'v' + state.app.version;
@@ -1119,19 +1130,21 @@ function render() {
   const list = document.getElementById('envList');
   if (!state.envs.length) {
     // 新机第一屏：别教人敲 CLI，右上角那个按钮就是路，给一个能直接点的
-    list.innerHTML = '<div class="empty">还没有环境。'
+    setHTMLIfChanged(list, '<div class="empty">还没有环境。'
       + '<button class="btn primary" style="margin:6px 0 4px" onclick="document.getElementById(\'btnNew\').click()">新建第一个环境</button>'
-      + '<br>工作流拖进向导即可。<br>缺什么它自己会算。</div>';
+      + '<br>工作流拖进向导即可。<br>缺什么它自己会算。</div>');
   } else {
     if (!selected) selected = state.envs[0].name;
-    list.innerHTML = state.envs.map(e =>
+    const envHtml = state.envs.map(e =>
       `<div class="pf ${curView === 'env' && e.name === selected ? 'on' : ''}" data-name="${e.name}">
          <span><span class="dot ${e.running ? 'run' : ''}"></span> ${e.name}</span>
          <span class="port">${e.port || '—'}</span>
        </div>`).join('');
-    list.querySelectorAll('.pf').forEach(el => {
-      el.onclick = () => switchView('env', el.dataset.name);
-    });
+    if (setHTMLIfChanged(list, envHtml)) {
+      list.querySelectorAll('.pf').forEach(el => {
+        el.onclick = () => switchView('env', el.dataset.name);
+      });
+    }
   }
 
   // 侧栏：共享池 / 运行 —— 都是「点一下换右侧视图」，不再滚到某张卡
@@ -1140,12 +1153,12 @@ function render() {
   document.getElementById('navOvw').textContent = running ? `${running} 运行中` : '';
   // 模型库是独立一页（盘 / 库 / 分类 / 文件）；「库运维」是原来那一页，只管去重、入库、重挂
   const mlCnt = (mlDoc && mlDoc.ok && mlDoc.totals) ? `${mlDoc.totals.roots} 库` : '—';
-  document.getElementById('sharedList').innerHTML = `
+  setHTMLIfChanged(document.getElementById('sharedList'), `
     <div class="pf" data-view="engines"><span><span class="dot"></span> 引擎池</span><span class="port">${s.engines}</span></div>
     <div class="pf" data-view="packs"><span><span class="dot"></span> 节点包</span><span class="port">${s.nodepacks}</span></div>
     <div class="pf" data-view="modellib"><span><span class="dot"></span> 模型库</span><span class="port">${mlCnt}</span></div>
     <div class="pf" data-view="assets"><span><span class="dot"></span> 库运维</span><span class="port">${fmtGB(s.assets_bytes / 1073741824)}</span></div>
-    <div class="pf" data-view="sources"><span><span class="dot"></span> 源码快照</span><span class="port">${s.sources}</span></div>`;
+    <div class="pf" data-view="sources"><span><span class="dot"></span> 源码快照</span><span class="port">${s.sources}</span></div>`);
   document.querySelectorAll('.sidebar .nav .pf[data-view]').forEach(el => {
     el.style.cursor = 'pointer';
     el.onclick = () => switchView(el.dataset.view);
@@ -3464,6 +3477,16 @@ document.getElementById('btnWfGo').onclick = () => {
 // ---- 共享池两页：引擎 / 节点包（只拉一次，不进 5 秒轮询） ----
 let poolsLoaded = false;
 
+// 引擎状态标签只区分三种坏法：能跑 / 借用型来源没了 / 这台自己缺 exe。
+// 以前两种都写「无 python」，用户看不出是外挂包被删了，会当成 Farm 坏了。
+function engBadge(x) {
+  if (x.exe_ok) return '';
+  if (x.borrowed && x.src_ok === false) {
+    return ` <span class="bdg src" title="来源包已不存在：${esc(x.from || '未记录')}">来源已失效</span>`;
+  }
+  return ' <span class="bdg src" title="引擎目录里没有 python\\python.exe">缺 python.exe</span>';
+}
+
 async function loadPools(force) {
   if (poolsLoaded && !force) return;
   poolsLoaded = true;
@@ -3476,11 +3499,13 @@ async function loadPools(force) {
     eng.innerHTML = rows.length ? `<table class="pt"><thead><tr>
         <th>引擎</th><th>python</th><th>torch</th><th>cuda</th><th>类型</th><th>被环境使用</th><th>操作</th></tr></thead><tbody>
         ${rows.map(x => `<tr>
-          <td class="mono">${esc(x.id)}${x.exe_ok ? '' : ' <span class="bdg src">无 python</span>'}</td>
+          <td class="mono">${esc(x.id)}${engBadge(x)}</td>
           <td class="mono">${esc(x.python || '—')}</td>
           <td class="mono">${esc(x.torch || '—')}</td>
           <td class="mono">${esc(x.cuda || '—')}</td>
-          <td>${x.borrowed ? '<span class="bdg src">借用</span>' : '<span class="bdg pk">自建</span>'}</td>
+          <td>${x.borrowed
+            ? `<span class="bdg src" title="来源包：${esc(x.from || '未记录')}">借用</span>`
+            : '<span class="bdg pk">自建</span>'}</td>
           <td>${x.used_by.length ? esc(x.used_by.join('、')) : '<span style="color:var(--dy-text-dim)">空闲</span>'}</td>
           <td>${x.used_by.length
             ? '<span class="btn xs" style="opacity:.45;pointer-events:none" title="还有环境在用，先换掉环境的引擎">在用</span>'
@@ -5188,7 +5213,7 @@ async function loadEngines() {
     const d = await (await fetch('/api/engines', { cache: 'no-store' })).json();
     const sel = document.getElementById('engSel');
     sel.innerHTML = (d.items || []).map(e =>
-      `<option value="${esc(e.id)}">${esc(e.id)} · py${esc(e.python || '?')} · ${esc(e.torch || '?')}${e.borrowed ? '（借用）' : '（自建）'}${e.exe_ok ? '' : ' ⚠ 无 python'}</option>`
+      `<option value="${esc(e.id)}">${esc(e.id)} · py${esc(e.python || '?')} · ${esc(e.torch || '?')}${e.borrowed ? '（借用）' : '（自建）'}${e.exe_ok ? '' : (e.borrowed && e.src_ok === false ? ' ⚠ 来源已失效' : ' ⚠ 缺 python.exe')}</option>`
     ).join('') || '<option value="">引擎池是空的，先去建一台</option>';
     // 默认选「自建」引擎：借用型引擎是别的整合包的 python，环境寿命被那个包绑住
     const own = (d.items || []).find(e => !e.borrowed && e.exe_ok);
@@ -5501,7 +5526,7 @@ async function newWfBuildForm() {
     return `<option value="${esc(s.path)}">${esc(String(s.commit || '').slice(0, 7))} · ComfyUI ${esc(s.version || '?')} · ${esc(String(s.mb || '?'))} MB${who}</option>`;
   }).join('') || '<option value="">没有本地快照</option>';
   const engOpts = engs.map(e =>
-    `<option value="${esc(e.id)}"${e.exe_ok ? '' : ' disabled'}>${esc(e.id)} · py${esc(e.python || '?')} · torch ${esc(e.torch || '?')}${e.exe_ok ? '' : '（无 python）'}</option>`
+    `<option value="${esc(e.id)}"${e.exe_ok ? '' : ' disabled'}>${esc(e.id)} · py${esc(e.python || '?')} · torch ${esc(e.torch || '?')}${e.exe_ok ? '' : (e.borrowed && e.src_ok === false ? '（来源已失效）' : '（缺 python.exe）')}</option>`
   ).join('') || '<option value="">引擎池是空的</option>';
   // 干净机器上这两样都是空的（源码快照与引擎都在本机，没有就建不了环境）。
   // 别只把下拉写成「没有本地快照」就完事：新用户会直接点「开始建」撞墙，
@@ -6366,6 +6391,53 @@ if (new URLSearchParams(location.search).get('li') === '1') {
 
 // 页面加载先拉一次入库队列：刷新后还能看到没运行结束后的那批，不用重新点
 loadLibQueue();
+
+// 刷新后落在「模型下载」页也要自动测一次：首屏走的是 render()，不经过 switchView()，
+// 那条 netReady 钩子挂不到，于是页面一直停在「还没测过」，看着像检测没做。
+// netReady 自己带 netDoc/netBusy 守卫，切页来回不会再打一遍网络。
+if (curView === 'dl' && window.netReady) setTimeout(() => window.netReady(), 800);
+
+// ---- 弹层统一关闭：Esc 与点遮罩空白 ----
+// 九个弹层都是「根节点铺满屏 + 里面一张卡」，以前只有各自的「取消」能关：按 Esc 没反应、
+// 点旁边那片暗色也没反应，跟「无主成片」那个能点空白关的弹层是两种手感。
+// 这里按 z-index 自上而下找最上面那层，交给它自己的关闭函数（里面还带着清定时器、清状态）。
+function dlgShut() {
+  const d = document.getElementById('dlg');
+  if (d) d.style.display = 'none';
+  clearInterval(jobTimer);
+}
+const DIALOG_CLOSERS = [
+  ['rpDlg', () => rpClose()],
+  ['egDlg', () => egClose()],
+  ['ebDlg', () => ebClose()],
+  ['mfDlg', () => { const d = document.getElementById('mfDlg'); if (d) d.style.display = 'none'; }],
+  ['pvDlg', () => pvClose()],
+  ['cvDlg', () => cvClose()],
+  ['fpDlg', () => fpClose()],
+  ['ndDlg', () => ndClose()],
+  ['dlg', () => dlgShut()],
+];
+function topOpenDialog() {
+  for (const [id, fn] of DIALOG_CLOSERS) {
+    const el = document.getElementById(id);
+    // 注意别用 offsetParent 判可见：position:fixed 的元素 offsetParent 恒为 null
+    if (el && getComputedStyle(el).display !== 'none') return fn;
+  }
+  return null;
+}
+document.addEventListener('keydown', ev => {
+  if (ev.key !== 'Escape' || ev.defaultPrevented) return;
+  const close = topOpenDialog();
+  if (!close) return;
+  ev.preventDefault();
+  close();
+});
+DIALOG_CLOSERS.forEach(([id, fn]) => {
+  const el = document.getElementById(id);
+  if (!el) return;
+  // 用 click 不用 mousedown：从卡片里开始拖选文字、松手落在遮罩上时不该被当成「点了外面」
+  el.addEventListener('click', ev => { if (ev.target === el) fn(); });
+});
 
 // 深链接：?nolog=1 藏掉底部日志条（截图/排障时它常挡住卡片下沿）
 if (new URLSearchParams(location.search).get('nolog') === '1') {

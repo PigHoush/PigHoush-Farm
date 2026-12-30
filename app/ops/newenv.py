@@ -14,6 +14,7 @@ import re
 from pathlib import Path
 
 from . import scan
+from .pool import pick_exe
 
 
 def check_source(src: Path) -> dict:
@@ -37,9 +38,13 @@ def engine_meta(dirs: dict, eng_id: str) -> dict:
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError) as exc:
         raise SystemExit(f"引擎元数据读不了：{meta_path}（{exc}）") from exc
-    exe = Path(meta.get("exe") or (dirs["engines"] / eng_id / "python" / "python.exe"))
-    if not exe.exists():
-        raise SystemExit(f"引擎目录里没有 python.exe：{exe}")
+    exe = pick_exe(meta, dirs["engines"] / eng_id)
+    if not exe.is_file():
+        # 说清是哪一种坏法：借用型的来源包被删/搬走了，还是这台引擎自己缺 exe。
+        hint = ""
+        if meta.get("borrowed"):
+            hint = f"（借用型引擎，来源包 {meta.get('python_dir') or '未记录'} 可能已被删除或搬走）"
+        raise SystemExit(f"这台引擎找不到 python.exe：{exe}{hint}")
     return {**meta, "exe": str(exe)}
 
 

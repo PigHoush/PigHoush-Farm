@@ -27,6 +27,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from .pool import pick_exe
+
 TORCH_LINE = ("torch", "torchvision", "torchaudio", "torchsde")
 
 
@@ -551,7 +553,7 @@ def listing(dirs: dict) -> list[dict]:
         except Exception:
             continue
         eng = meta_path.parent
-        exe = Path(meta.get("exe") or (eng / "python" / "python.exe"))
+        exe = pick_exe(meta, eng)
         rows.append(
             {
                 "id": meta.get("id") or eng.name,
