@@ -376,6 +376,33 @@ def gc_plan(dirs: dict, envs: list[dict]) -> dict:
     }
 
 
+def gc_one(dirs: dict, envs: list[dict], commit: str) -> dict:
+    """删指定的一份快照。只接受「没人引用」的，且重新算一遍 plan 再动手。
+
+    源码快照页每行一个「送回收站」，比原来只能整批清 orphan 更可控：
+    用户看得见哪一份有环境在指它，就不会误删在用的。
+    """
+    # 先按环境指针判「还有人在用」：不能只看 plan 里的 gitdir 清单——
+    # 被引用但恰好没有 .git 的快照不进 gitdir，照那个清单判会误放行。
+    holders = [str(e.get("name") or "?") for e in envs
+               if (e.get("comfyui") or "").strip() and commit.startswith(str(e.get("comfyui")).strip())]
+    if holders:
+        return {"ok": False, "msg": f"还有环境在用这份快照（{'、'.join(holders)}），不能删",
+                "done": [], "failed": [], "freed_mb": 0}
+    plan = gc_plan(dirs, envs)
+    hit = next((x for x in plan["orphan"] if x["commit"] == commit), None)
+    if not hit:
+        return {"ok": False, "msg": "没找到这份快照，可能已经删掉了",
+                "done": [], "failed": [], "freed_mb": 0}
+    ok, err = _recycle_dir(Path(hit["path"]))
+    if ok:
+        return {"ok": True, "done": [{"kind": "orphan", "commit": hit["commit"], "mb": hit["mb"]}],
+                "failed": [], "freed_mb": hit["mb"],
+                "note": f"已把 {hit['commit']} 送进回收站；回收站清空由你自己决定"}
+    return {"ok": False, "msg": f"送回收站失败：{err}", "done": [], "failed": [],
+            "freed_mb": 0}
+
+
 def gc_apply(dirs: dict, envs: list[dict], what: str = "all") -> dict:
     """真删。what: orphan（整份空快照）/ gitdir（只删 .git）/ all。
 

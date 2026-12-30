@@ -232,7 +232,10 @@ def orphans(dirs: dict) -> list[dict]:
             pass
         rows.append({"name": d.name, "path": str(d), "files": files,
                      "gb": round(size / 1024 ** 3, 2),
-                     "mb": round(size / 1024 ** 2, 1)})
+                     "mb": round(size / 1024 ** 2, 1),
+                     # 空目录同样值得列（新建同名环境会直接复用它），但不能跟真成片混在
+                     # 一个数里报——顶栏写「无主成片 3」点进去三行都是 0 文件，像坏了。
+                     "empty": files == 0})
     return rows
 
 

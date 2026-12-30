@@ -897,6 +897,7 @@
     <section class="card" id="cardSources" data-view="sources">
       <h2>源码快照 <span class="summary" style="font-weight:400">ComfyUI 源码按 commit 落成快照，环境里以 junction 指过去；删目录即删快照</span></h2>
       <div class="summary" id="srcSum" style="margin:0 0 8px">—</div>
+      <div class="summary" id="srcMsg" style="margin:0 0 8px"></div>
       <div id="srcList" class="empty" style="padding:6px 0">—</div>
     </section>
 
@@ -944,9 +945,14 @@ async function loadOrphans(force) {
   } catch (e) { return; }
   if (!d.ok) return;
   const n = d.count || 0;
+  const nf = (typeof d.count_files === 'number') ? d.count_files : (d.items || []).filter(x => x.files > 0).length;
+  // 只有空壳目录时表头别说「无主成片」：那是删环境留下的空文件夹，没有成片在里面。
+  const onlyEmpty = n > 0 && nf === 0;
   btn.style.display = n ? '' : 'none';
-  const c = document.getElementById('orphanN');
-  if (c) c.textContent = n;
+  btn.innerHTML = (onlyEmpty ? '无主空目录' : '无主成片') + ` <span id="orphanN">${onlyEmpty ? n : nf}</span>`;
+  btn.title = onlyEmpty
+    ? 'outputs 下有目录但没有同名环境认领，且里面是空的（删环境后留下的空壳）：可随手清掉'
+    : 'outputs 下有目录但没有同名环境认领（删环境后留下的成片）：打开或送回收站';
 }
 
 function orphanDlg(items, root) {
@@ -965,21 +971,28 @@ function orphanDlg(items, root) {
       <td style="padding:8px;border-bottom:1px dashed var(--dy-hairline);text-align:right;white-space:nowrap">
         <button class="btn xs op" data-n="${esc(it.name)}">打开</button>
         <button class="btn xs od" data-n="${esc(it.name)}" style="color:${C.r}">送回收站</button></td></tr>`;
-  mask.innerHTML = `
-    <div style="width:min(760px,96vw);margin:6vh auto;background:var(--dy-canvas);border:1px solid var(--dy-hairline);border-radius:3px">
-      <div style="padding:16px 20px 6px">
-        <h2 style="margin:0 0 4px;font-size:15px;font-weight:700">无主成片目录 <span style="color:${C.w}">${items.length}</span></h2>
-        <div class="summary" style="margin:0">这些目录在 <span class="mono">${esc(root)}</span> 下，但没有同名环境认领 —— 通常是删掉环境后留下的成片。
-          文件都还在，只是侧栏和「成片」按钮都不再指向它们。留着不影响任何环境；但下次建同名环境会直接复用这个目录，新旧成片会混在一起。</div>
-      </div>
-      <table style="width:calc(100% - 40px);margin:8px 20px 0;border-collapse:collapse;font-size:12.5px">
+  // 分两组：真有成片的在上，纯空目录在下。混在一张表里看，全是 0 文件那几行最扎眼。
+  const withFiles = items.filter(x => x.files > 0);
+  const empties = items.filter(x => !x.files);
+  const tbl = (rows, tone) => `<table style="width:calc(100% - 40px);margin:8px 20px 0;border-collapse:collapse;font-size:12.5px${tone ? ';opacity:.78' : ''}">
         <thead><tr style="color:var(--dy-text-dim);font-size:11px;text-align:left">
           <th style="padding:0 8px 6px;font-weight:500">目录</th>
           <th style="padding:0 8px 6px;font-weight:500;text-align:right;width:96px">体积</th>
           <th style="padding:0 8px 6px;font-weight:500;text-align:right;width:170px">处置</th>
         </tr></thead>
-        <tbody>${items.map(rowHtml).join('')}</tbody>
-      </table>
+        <tbody>${rows.map(rowHtml).join('')}</tbody>
+      </table>`;
+  mask.innerHTML = `
+    <div style="width:min(760px,96vw);margin:6vh auto;background:var(--dy-canvas);border:1px solid var(--dy-hairline);border-radius:3px">
+      <div style="padding:16px 20px 6px">
+        <h2 style="margin:0 0 4px;font-size:15px;font-weight:700">无主成片目录 <span style="color:${C.w}">${withFiles.length}</span>${
+          empties.length ? `<span class="summary" style="font-weight:400"> · 另有 ${empties.length} 个空目录</span>` : ''}</h2>
+        <div class="summary" style="margin:0">这些目录在 <span class="mono">${esc(root)}</span> 下，但没有同名环境认领 —— 通常是删掉环境后留下的。
+          留着不影响任何环境；但下次建同名环境会直接复用这个目录，新旧成片会混在一起。</div>
+      </div>
+      ${withFiles.length ? tbl(withFiles) : ''}
+      ${empties.length ? `<div class="summary" style="margin:14px 20px 0">下面这些是空目录（0 文件）：里面没有成片，只是删环境后剩下的壳，可以随手清掉。</div>
+        <div style="margin-top:0">${tbl(empties, true)}</div>` : ''}
       <div class="summary" id="orphanMsg" style="margin:10px 20px 0;color:${C.r}"></div>
       <div class="toolbar" style="justify-content:flex-end;margin:0;padding:12px 20px 18px">
         <button class="btn" id="orphanNo">关闭</button>
@@ -1151,13 +1164,14 @@ function render() {
   const s = state.shared;
   const running = state.envs.filter(e => e.running).length;
   document.getElementById('navOvw').textContent = running ? `${running} 运行中` : '';
-  // 模型库是独立一页（盘 / 库 / 分类 / 文件）；「库运维」是原来那一页，只管去重、入库、重挂
+  // 模型库是独立一页（盘 / 库 / 分类 / 文件）；「资产库」是原来那一页，只管去重、入库、重挂
+  // 侧栏名必须跟卡片标题一致：以前叫「库运维」，点进去标题是「资产库」，像两个地方。
   const mlCnt = (mlDoc && mlDoc.ok && mlDoc.totals) ? `${mlDoc.totals.roots} 库` : '—';
   setHTMLIfChanged(document.getElementById('sharedList'), `
     <div class="pf" data-view="engines"><span><span class="dot"></span> 引擎池</span><span class="port">${s.engines}</span></div>
     <div class="pf" data-view="packs"><span><span class="dot"></span> 节点包</span><span class="port">${s.nodepacks}</span></div>
     <div class="pf" data-view="modellib"><span><span class="dot"></span> 模型库</span><span class="port">${mlCnt}</span></div>
-    <div class="pf" data-view="assets"><span><span class="dot"></span> 库运维</span><span class="port">${fmtGB(s.assets_bytes / 1073741824)}</span></div>
+    <div class="pf" data-view="assets"><span><span class="dot"></span> 资产库</span><span class="port">${fmtGB(s.assets_bytes / 1073741824)}</span></div>
     <div class="pf" data-view="sources"><span><span class="dot"></span> 源码快照</span><span class="port">${s.sources}</span></div>`);
   document.querySelectorAll('.sidebar .nav .pf[data-view]').forEach(el => {
     el.style.cursor = 'pointer';
@@ -1325,15 +1339,13 @@ refreshDead();
     <dt>资产库</dt><dd>${fmtGB(s.assets_bytes / 1073741824)} · hardlink 摊平后实际占用</dd>
     <dt>源码快照</dt><dd>${s.sources} 份（只读，按 commit 定格）</dd>`;
 
-  // 源码快照页：只列 id 与目录，不扫体积（源码树几万文件，为一个列表去遍历不值）
+  // 源码快照页：版本 / commit / 体积 / 谁在用，带「打开目录」「送回收站」。
+  // 体积要遍历源码树（几万文件），所以懒加载：真进这一页才扫，30 秒内复用结果。
   const srcIds = s.source_ids || [];
   document.getElementById('srcSum').innerHTML = srcIds.length
     ? `${srcIds.length} 份，目录在 <span class="mono">sources\\wt\\&lt;commit 前 12 位&gt;</span>；环境里以 junction 指过去，共享同一份，删目录就是删快照`
     : '还没有快照。建环境时会按 commit 落一份，之后可复用。';
-  document.getElementById('srcList').innerHTML = srcIds.length
-    ? srcIds.map(id => `<div class="pf-row"><span class="mk">·</span><span class="it mono">${esc(id)}</span>`
-        + `<span class="dt mono">sources\\wt\\${esc(id)}</span></div>`).join('')
-    : '<div class="empty" style="padding:6px 0">—</div>';
+  if (curView === 'sources' && window.srcReady) window.srcReady();
 
   // 切换环境才重新拉启动参数：轮询每 5 秒一次，不能把用户没保存的编辑冲掉
   if (env) loadLaunch();
@@ -1341,6 +1353,107 @@ refreshDead();
   loadNodes();
   loadPools();
   loadAssets();
+}
+
+// ---- 源码快照：版本 / 体积 / 谁在用 + 打开目录、送回收站 ----
+// 这一页以前只有 commit 前 12 位和一个相对路径，看不出是哪个 ComfyUI 版本、多大、
+// 哪个环境在指它，也没法清理——info 全在 /api/sources 里，只是没人取。
+let srcDoc = null, srcAt = 0;
+window.srcReady = () => {
+  // 60 秒内复用：这段要 os.walk 每份源码树，不能跟着 5 秒轮询跑。
+  // 过期了也只看「谁在用」会不会变旧——真删的时候服务端还会按当前环境重算一遍，
+  // 有人用就拒绝（gc_one 的 holders 判断），所以前端旧一点不会误删。
+  if (srcDoc && Date.now() - srcAt < 60000) { srcRender(); return; }
+  loadSources();
+};
+
+async function loadSources() {
+  const box = document.getElementById('srcList');
+  try {
+    const d = await (await fetch('/api/sources', { cache: 'no-store' })).json();
+    srcDoc = d.ok ? (d.items || []) : [];
+    srcAt = Date.now();
+  } catch (e) {
+    box.className = 'empty';
+    box.innerHTML = `<div class="summary" style="margin:0">读快照失败：${esc(e.message)}</div>`;
+    return;
+  }
+  srcRender();
+}
+
+function srcRender() {
+  const box = document.getElementById('srcList');
+  // 后端按 commit 目录名排（36 进制字符串，读起来像乱序），这里按版本号降序：
+  // 同一个 ComfyUI 大版本族排在一起，找最新那份不用一行行看。
+  const rows = (srcDoc || []).slice().sort((a, b) =>
+    String(b.version || '').localeCompare(String(a.version || ''), undefined, { numeric: true }));
+  box.className = rows.length ? '' : 'empty';
+  const html = rows.length ? `<table class="pt"><thead><tr>
+      <th>ComfyUI 版本</th><th>commit</th><th>体积</th><th>被环境引用</th><th>操作</th></tr></thead><tbody>
+      ${rows.map(x => {
+        const users = x.envs || [];
+        return `<tr>
+          <td class="mono">${x.version ? 'v' + esc(String(x.version)) : '未标版本'}</td>
+          <td class="mono">${esc(x.commit)}</td>
+          <td class="mono">${x.mb} MB</td>
+          <td>${users.length ? esc(users.join('、')) : '<span style="color:var(--dy-text-dim)">没人用</span>'}</td>
+          <td><button class="btn xs" data-srcopen="${esc(x.commit)}">打开目录</button>${users.length
+            ? '<span class="summary" style="margin-left:6px">在用，不能删</span>'
+            : `<button class="btn xs" data-srcdrop="${esc(x.commit)}">送回收站</button>`}</td>
+        </tr>`;
+      }).join('')}</tbody></table>`
+    : '<div class="summary" style="margin:0">还没有快照</div>';
+  if (setHTMLIfChanged(box, html)) {
+    box.querySelectorAll('[data-srcopen]').forEach(b => { b.onclick = () => srcOpenDir(b.dataset.srcopen); });
+    box.querySelectorAll('[data-srcdrop]').forEach(b => { b.onclick = () => srcDrop(b); });
+  }
+}
+
+// 提示行（别跟元素 id 同名，避免和 id 全局引用打架）
+function srcSay(text, bad) {
+  const el = document.getElementById('srcMsg');
+  if (!el) return;
+  el.innerHTML = text || '';
+  el.style.color = bad ? 'var(--dy-stop)' : '';
+}
+
+async function srcOpenDir(commit) {
+  try {
+    const d = await (await fetch('/api/reveal?src=' + encodeURIComponent(commit), { cache: 'no-store' })).json();
+    if (!d.ok) srcSay('打不开：' + esc(d.msg || '未知原因'), true);
+    else srcSay('');
+  } catch (e) { srcSay('打不开：' + esc(e.message), true); }
+}
+
+// 两段确认：第一下上膛，3 秒内再点才真删（跟全站删除按钮一个手感）
+let srcArm = { commit: '', timer: null };
+async function srcDrop(btn) {
+  const commit = btn.dataset.srcdrop;
+  if (srcArm.commit !== commit) {
+    clearTimeout(srcArm.timer);
+    srcArm = { commit, timer: setTimeout(() => { srcArm = { commit: '', timer: null }; loadSources(); }, 3000) };
+    btn.textContent = '确认送回收站？';
+    return;
+  }
+  clearTimeout(srcArm.timer);
+  srcArm = { commit: '', timer: null };
+  btn.disabled = true;
+  btn.textContent = '处理中 …';
+  try {
+    const r = await fetch('/api/comfyver/gc', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ commit, what: 'orphan' }),
+    });
+    const d = await r.json();
+    srcSay(d.ok ? esc(d.note || '已送回收站') : '删不了：' + esc(d.msg || '未知原因'), !d.ok);
+    srcDoc = null;
+    await loadSources();
+    load();
+  } catch (e) {
+    srcSay('删不了：' + esc(e.message), true);
+    srcDoc = null;
+    loadSources();
+  }
 }
 
 // ---- 节点：列表 + 启停 ----
@@ -1718,7 +1831,7 @@ function mlRender() {
   if (!mlDoc || !mlDoc.ok) {
     sum.textContent = (mlDoc && mlDoc.msg) || '—';
     body.className = 'empty';
-    body.textContent = '读不到目录时先去「库运维」把库根修好';
+    body.textContent = '读不到目录时先去「资产库」把库根修好';
     return;
   }
   const t = mlDoc.totals || {};
@@ -3068,8 +3181,22 @@ async function qLoad() {
     clearTimeout(qTimer);
     if (busy) qTimer = setTimeout(qLoad, 2000);
     if (!items.length) {
+      // 以前只写「在『安装缺失包』预演里点加入队列」——那个入口在工作流体检卡里，
+      // 0 环境时整张卡都进不去，照这句话走一圈找不到按钮。空态得给一个此刻真能点的。
       box.className = 'empty';
-      box.textContent = '队列是空的：在「安装缺失包」预演里点「加入队列」';
+      const noEnv = !(state && state.envs && state.envs.length);
+      box.innerHTML = `队列是空的。${noEnv
+        ? '还没有环境，先建一个，节点包会在建的过程中按工作流自动挑。'
+        : '这个环境的节点包在「工作流体检」里算出缺失后，点「安装缺失包」预演，再点「加入队列」才会到这里。'}`
+        + `<div style="margin-top:8px">${noEnv
+          ? '<button class="btn xs" data-qgo="new">新建环境</button>'
+          : '<button class="btn xs" data-qgo="wf">去工作流体检</button>'}</div>`;
+      box.querySelectorAll('[data-qgo]').forEach(b => {
+        b.onclick = () => {
+          if (b.dataset.qgo === 'new') document.getElementById('btnNew').click();
+          else { switchView('env'); const w = document.getElementById('wfPath'); if (w) w.focus(); }
+        };
+      });
       return;
     }
     box.className = '';
@@ -3520,11 +3647,10 @@ async function loadPools(force) {
     const rows = p.items || [];
     np.className = '';
     np.innerHTML = rows.length ? `<table class="pt"><thead><tr>
-        <th>节点包</th><th>版本（commit）</th><th>体积</th><th>被环境使用</th></tr></thead><tbody>
+        <th>节点包</th><th>版本（commit · 体积）</th><th>被环境使用</th></tr></thead><tbody>
         ${rows.map(x => `<tr>
           <td>${esc(x.name)}</td>
           <td class="mono">${x.versions.map(v => esc(v.ver) + ' · ' + v.size_mb + ' MB').join('<br>') || '—'}</td>
-          <td class="mono">${x.size_mb} MB</td>
           <td>${x.used_by.length ? esc(x.used_by.join('、')) : '<span style="color:var(--dy-text-dim)">未被引用</span>'}</td>
         </tr>`).join('')}</tbody></table>` : '<div class="summary" style="margin:0">节点包池是空的</div>';
   } catch (err) {

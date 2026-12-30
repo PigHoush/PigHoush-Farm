@@ -1525,6 +1525,19 @@ class Handler(BaseHTTPRequestHandler):
                         "tags_ok": doc.get("ok"), "tags_at": doc.get("at"),
                         "tags_msg": doc.get("msg") or "",
                         "mirror": mirror.exists()})
+        elif u.path == "/api/sources":
+            # 源码快照页的只读清单：版本 / 体积 / 谁在用。
+            # 不调 comfyver.tags()：那会顺手去碰远端 tag（走代理、可能几十秒），
+            # 这一页只看本地盘上有什么。
+            loc = comfyver.local(dirs, with_size=True)
+            refs: dict[str, list[str]] = {}
+            for e in collect(cfg, dirs)["envs"]:
+                c = (e.get("comfyui") or "").strip()
+                if c:
+                    refs.setdefault(c, []).append(e["name"])
+            for r in loc:
+                r["envs"] = [n for c, names in refs.items() if r["commit"].startswith(c) for n in names]
+            self._json({"ok": True, "items": loc})
         elif u.path == "/api/comfyver/gc":
             self._json({"ok": True, **comfyver.gc_plan(dirs, collect(cfg, dirs)["envs"])})
         elif u.path == "/api/packver":
@@ -1567,8 +1580,19 @@ class Handler(BaseHTTPRequestHandler):
             what = (gq.get("what") or [""])[0]
             nm = (gq.get("name") or [""])[0]
             lib = (gq.get("lib") or [""])[0]
+            srcid = (gq.get("src") or [""])[0]
             try:
-                if lib:
+                if srcid:
+                    # 源码快照页的「打开目录」：只允许 sources\wt 下真实存在的快照目录，
+                    # 不认任意路径，也不 mkdir（快照不存在就是不存在，别造个空目录骗人）。
+                    if not re.fullmatch(r"[0-9a-f]{7,40}", srcid):
+                        self._json({"ok": False, "msg": "快照 id 不合法"}, 400)
+                        return
+                    dest = dirs["sources"] / "wt" / srcid
+                    if not dest.is_dir():
+                        self._json({"ok": False, "msg": f"快照不存在：{srcid}"}, 404)
+                        return
+                elif lib:
                     # 模型库页的「打开」：只允许已登记的库根。任意路径一律拒绝，
                     # 免得这个只读页变成"能弹出电脑上任何文件夹"的口子。
                     dest = Path(lib)
@@ -1580,7 +1604,8 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._json({"ok": False, "msg": str(exc)}, 400)
                 return
-            dest.mkdir(parents=True, exist_ok=True)
+            if not srcid:
+                dest.mkdir(parents=True, exist_ok=True)
             dry = (gq.get("dry") or [""])[0] not in ("", "0")
             if not dry:
                 try:
@@ -1654,6 +1679,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "msg": f"{type(exc).__name__} {exc}"}, 500)
                 return
             self._json({"ok": True, "items": rows, "count": len(rows),
+                        # 顶栏那个数只数「真有成片」的目录；空壳目录单列一个数，
+                        # 免得写成「无主成片 3」点进去三行全是 0 文件。
+                        "count_files": sum(1 for r in rows if not r.get("empty")),
                         "root": str(outdirs.out_root(dirs))})
         elif u.path == "/api/launchargs":
             name = (parse_qs(u.query).get("name") or [""])[0]
@@ -3133,13 +3161,22 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 body = {}
             what = str(body.get("what") or "all")
-            if what not in ("orphan", "gitdir", "all"):
-                self._json({"ok": False, "msg": "what 只能是 orphan / gitdir / all"}, 400)
-                return
+            # 单条删：源码快照页每行的「送回收站」用这个。只接受没人引用的那份，
+            # 服务端重新算一遍 plan 再动手，不信任前端传来的路径。
+            one = str(body.get("commit") or "").strip()
             # 有环境在跑就别动盘：删的虽然都是没人用的东西，但不在运行中去动
             running = [e["name"] for e in collect(cfg, dirs)["envs"] if e.get("running")]
             if running:
                 self._json({"ok": False, "msg": f"这些环境在跑：{'、'.join(running)}，请先停止再清理"}, 409)
+                return
+            if one:
+                res = comfyver.gc_one(dirs, collect(cfg, dirs)["envs"], one)
+                for d in res["done"]:
+                    paths.log(cfg, f"comfyver gc one {d['commit']} -{d['mb']} MB")
+                self._json(res)
+                return
+            if what not in ("orphan", "gitdir", "all"):
+                self._json({"ok": False, "msg": "what 只能是 orphan / gitdir / all"}, 400)
                 return
             res = comfyver.gc_apply(dirs, collect(cfg, dirs)["envs"], what)
             for d in res["done"]:
