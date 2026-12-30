@@ -320,6 +320,36 @@
   .eb-preset:hover{border-color:var(--dy-accent-edge);background:var(--dy-accent-wash)}
   .eb-preset .pm{flex:1;font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--dy-text-mid)}
   .eb-preset .pb{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--dy-text)}
+/* ---- 首次引导：一个环境都没有时的第一屏。不是教程，是体检——缺什么当场说，
+       能补的旁边直接给口子，别让人自己去找「预检」按钮。 ---- */
+#cardGuide.hide,#cardOverview.hide{display:none!important}
+.gd-chk{display:flex;align-items:baseline;gap:10px;padding:7px 0;border-bottom:1px solid var(--dy-hairline)}
+.gd-chk:last-child{border-bottom:0}
+.gd-chk .k{flex:0 0 46px;font-size:12.5px;color:var(--dy-text-dim)}
+.gd-chk .v{flex:1 1 auto;min-width:0;font-size:12.5px;color:var(--dy-text);word-break:break-word}
+.gd-chk .s{flex:0 0 auto;font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.gd-chk .s.ok{color:var(--dy-ok)}
+.gd-chk .s.warn{color:var(--dy-warn)}
+.gd-chk .s.stop{color:var(--dy-stop)}
+.gd-chk .s.dim{color:var(--dy-text-dim)}
+.gd-chk .fix{color:var(--dy-accent);cursor:pointer;margin-left:8px;border-bottom:1px solid var(--dy-accent-edge)}
+.gd-v{margin-top:12px;padding:9px 12px;border-radius:3px;background:var(--dy-accent-wash);font-size:12.5px;line-height:1.6;color:var(--dy-text)}
+.gd-v.stop{background:var(--dy-stop-wash)}
+.gd-paths{display:grid;grid-template-columns:repeat(auto-fit,minmax(228px,1fr));gap:10px;margin-top:12px}
+.gd-path{display:flex;flex-direction:column;gap:6px;padding:12px 13px;border:1px solid var(--dy-hairline);border-radius:3px;background:var(--dy-panel-soft)}
+.gd-path.rec{border-color:var(--dy-accent-edge)}
+.gd-h{font-size:13px;font-weight:600;color:var(--dy-text)}
+.gd-tag{display:inline-block;margin-left:6px;padding:0 5px;border:1px solid var(--dy-accent-edge);border-radius:2px;
+  font-size:10.5px;font-weight:600;color:var(--dy-accent);vertical-align:1px}
+.gd-d{flex:1 1 auto;font-size:12px;line-height:1.6;color:var(--dy-text-mid)}
+.gd-path .btn{align-self:flex-start}
+.gd-foot{margin-top:12px;font-size:12px;color:var(--dy-text-dim);line-height:1.6}
+.gd-foot a{color:var(--dy-accent);cursor:pointer;border-bottom:1px solid var(--dy-accent-edge)}
+/* 环境建好但还没跑起来时的「下一步」：只说此刻真正该做的那件，不做全程进度条——
+   「装没装基础依赖」「跑没跑过一次」这两件事后端给不出真值，画成进度就是编的。 */
+#nextStep{display:none;margin:0 0 10px;padding:9px 12px;border:1px solid var(--dy-accent-edge);
+  border-radius:3px;background:var(--dy-accent-wash);font-size:12.5px;line-height:1.7;color:var(--dy-text)}
+#nextStep b{font-weight:600}
 </style>
 </head>
 <body>
@@ -629,6 +659,34 @@
   </aside>
 
   <main class="main">
+    <!-- 首次引导：只在「一个环境都没有」时出现，有环境之后首屏仍回到总览。
+         五行体检的数据全部取自 /api/state（显卡、引擎池、资产、节点包、磁盘剩余），不猜。
+         「关闭 Farm」按钮在 render 里会被移进本卡标题行——总览让位后它不能跟着消失。 -->
+    <section class="card" id="cardGuide" data-view="ovw">
+      <h2>从这里开始 <span class="summary" style="font-weight:400" id="gdSub">先看这台机器现在能跑什么</span>
+        <button class="btn xs" id="btnGdRefresh" style="margin-left:8px">重新体检</button></h2>
+      <div id="gdChecks"></div>
+      <div id="gdVerdict"></div>
+      <div class="gd-paths">
+        <div class="gd-path rec">
+          <div class="gd-h">我有一份工作流<span class="gd-tag">推荐</span></div>
+          <div class="gd-d">手里是 .json。拖进来，Farm 先把这份工作流要用的节点和模型算清楚，再决定建什么环境——缺什么当场告诉你。</div>
+          <button class="btn primary" id="gdWf">选文件</button>
+        </div>
+        <div class="gd-path">
+          <div class="gd-h">我有别人的整合包</div>
+          <div class="gd-d">手上是一个装好的 ComfyUI 目录。扫一遍，环境直接以它为准，不用重装。</div>
+          <button class="btn" id="gdPkg">扫描目录</button>
+        </div>
+        <div class="gd-path">
+          <div class="gd-h">我什么都没有</div>
+          <div class="gd-d">从 GitHub 拉 ComfyUI 源码，配 Python 引擎，从零起。</div>
+          <button class="btn" id="gdZero">拉源码</button>
+        </div>
+      </div>
+      <div class="gd-foot" id="gdFoot"></div>
+    </section>
+
     <section class="card" id="cardOverview" data-view="ovw">
       <h2>总览 <span class="summary" style="font-weight:400" id="ovwSub">正在收集 …</span>
         <button class="btn xs" id="btnOvRefresh" style="margin-left:8px">刷新</button>
@@ -653,6 +711,7 @@
         <button class="btn" id="btnRefresh">刷新</button>
         <button class="btn" id="btnEnvDel" disabled title="整个环境目录送回收站（可捞回）；引擎、节点包、源码快照这些共享池不动" style="margin-left:auto;color:#c0392b;border-color:#e2b8b2">删除环境</button>
       </div>
+      <div id="nextStep"></div>
       <div id="envHint" class="empty" style="padding:10px 0 0"></div>
       <div id="ovl" class="empty" style="display:none;padding:8px 0 0"></div>
       <div id="preflight" style="display:none;padding-top:10px"></div>
@@ -1009,13 +1068,23 @@ function render() {
   if (!state) return;
   document.getElementById('verTag').textContent = 'v' + state.app.version;
 
+  // 首次引导只在「一个环境都没有」时顶在第一张；有环境之后首屏回到总览。
+  // 总览里那个「关闭 Farm」得跟着搬过去，否则 0 环境时这台机器没有退出口。
+  const noEnv = !state.envs.length;
+  document.getElementById('cardGuide').classList.toggle('hide', !noEnv);
+  document.getElementById('cardOverview').classList.toggle('hide', noEnv);
+  const sdBtn = document.getElementById('btnShutdown');
+  const homeH2 = document.querySelector((noEnv ? '#cardGuide' : '#cardOverview') + ' h2');
+  if (sdBtn && homeH2 && sdBtn.parentElement !== homeH2) homeH2.appendChild(sdBtn);
+  if (noEnv) gdRender();
+
   // 侧栏：环境（点一下 = 切到「环境」视图并选中它）
   const list = document.getElementById('envList');
   if (!state.envs.length) {
     // 新机第一屏：别教人敲 CLI，右上角那个按钮就是路，给一个能直接点的
     list.innerHTML = '<div class="empty">还没有环境。'
       + '<button class="btn primary" style="margin:6px 0 4px" onclick="document.getElementById(\'btnNew\').click()">新建第一个环境</button>'
-      + '<br>把工作流文件拖进向导，它自己算缺什么。</div>';
+      + '<br>工作流拖进向导即可。<br>缺什么它自己会算。</div>';
   } else {
     if (!selected || !state.envs.some(e => e.name === selected)) selected = state.envs[0].name;
     list.innerHTML = state.envs.map(e =>
@@ -1047,6 +1116,22 @@ function render() {
   applyView();
 
   const env = state.envs.find(e => e.name === selected);
+  // 「下一步」条：只报此刻真正该做的那一步。running 与 wf_count 都是后端真值；
+  // 「装没装基础依赖」「跑没跑过一次」后端给不出，就不画成进度。
+  const ns = document.getElementById('nextStep');
+  if (!env) {
+    ns.style.display = 'none';
+  } else if (!env.running) {
+    ns.style.display = 'block';
+    ns.innerHTML = '<b>下一步：启动这个环境。</b>第一次启动前如果没装过基础依赖，先点「装基础依赖」，'
+      + '否则缺 yaml / torchsde 会起不来；装完点「启动」。';
+  } else if (!(env.wf_count > 0)) {
+    ns.style.display = 'block';
+    ns.innerHTML = '<b>引擎已经在 ' + (env.port || '') + ' 端口跑着。</b>下一步：把工作流 JSON 贴进下面「工作流体检」，'
+      + '或者点「打开界面」直接在 ComfyUI 里跑一次。';
+  } else {
+    ns.style.display = 'none';
+  }
   const kv = document.getElementById('envKv');
   const hint = document.getElementById('envHint');
   const bStart = document.getElementById('btnStart');
@@ -3915,6 +4000,7 @@ async function loadOverview() {
     return;
   }
   ovwRender();
+  gdFootRender();   // 0 环境时卡底那行「共享池整理」要等总览数据回来才知道有几项
 }
 
 // 卡片 → 视图：原先「去处理」是滚到某张卡，现在一次只显示一块，必须先把那块切出来，
@@ -3999,6 +4085,131 @@ async function load() {
   }
 }
 document.getElementById('btnOvRefresh').onclick = loadOverview;
+
+// ---- 首次引导：0 环境时顶在第一张的「从这里开始」 ----
+// 五行数据全部来自 /api/state（gpu / shared / disk），一条都不猜；
+// 状态只分四档：可用 / 可以后补 / 不能跑 / 不用先装，跟预览里定的口径一致。
+function gdRender() {
+  if (!state) return;
+  const g = state.gpu || {}, sh = state.shared || {}, dk = state.disk || {};
+  const mlOk = !!(mlDoc && mlDoc.ok && mlDoc.totals && mlDoc.totals.roots > 0);
+  const rows = [];
+  const push = (k, v, s, cls, fix) => rows.push({ k, v, s, cls: cls || 'dim', fix: fix || null });
+
+  // 显卡：8 GB 显存是「能吃下常见工作流」的经验线，低于它只能跑小图
+  const hasGpu = (g.total || 0) > 0;
+  if (hasGpu) {
+    const gb = g.total / 1024;
+    push('显卡', `${g.name || 'NVIDIA 显卡'} · ${Math.round(g.total)} MB`,
+      gb >= 8 ? '✓ 可用' : '! 显存吃紧', gb >= 8 ? 'ok' : 'warn');
+  } else {
+    push('显卡', '没查到 NVIDIA 显卡，ComfyUI 只能用 CPU 跑', '× 跑不了', 'stop');
+  }
+
+  // 引擎池
+  if ((sh.engines || 0) > 0) {
+    const native = sh.engines_native || 0;
+    push('引擎', `${sh.engines} 个（自建 ${native} / 借用 ${sh.engines - native}）`, '✓ 可用', 'ok');
+  } else {
+    push('引擎', '引擎池是空的，建环境前得先有一个 Python + torch', '× 得先建', 'stop',
+      { text: '新建引擎', go: () => document.getElementById('btnEngNew').click() });
+  }
+
+  // 模型：中央库有占用，或模型库挂过目录，才算有
+  if ((sh.assets_bytes || 0) > 0 || mlOk) {
+    const sz = (sh.assets_bytes || 0) / 1073741824;
+    push('模型', mlOk ? '模型库已挂目录' : `中央库 ${fmtGB(sz)}`,
+      '✓ 已挂', 'ok');
+  } else {
+    push('模型', '还没有挂模型目录，建环境后再补也行', '! 可以后补', 'warn',
+      { text: '扫描模型目录', go: () => switchView('modellib') });
+  }
+
+  // 节点包：不是「装好才能开始」的东西，建环境时按工作流去挑
+  push('节点包', (sh.nodepacks || 0) > 0
+      ? `${sh.nodepacks} 个共享节点包，建环境时按工作流自动挑`
+      : '池子里还没有，建环境时按工作流现装',
+    '·不用先装', 'dim');
+
+  // 磁盘：数据根所在盘
+  if (dk.free_gb !== undefined) {
+    push('磁盘', `${dk.drive || ''} 剩余 ${dk.free_gb} GB（共 ${dk.total_gb} GB）`,
+      dk.free_gb >= 60 ? '✓ 充足' : (dk.free_gb >= 20 ? '! 偏紧' : '× 不够'),
+      dk.free_gb >= 60 ? 'ok' : (dk.free_gb >= 20 ? 'warn' : 'stop'));
+  } else {
+    push('磁盘', '读不到数据盘容量', '·未知', 'dim');
+  }
+
+  document.getElementById('gdChecks').innerHTML = rows.map(r => `
+    <div class="gd-chk">
+      <span class="k">${r.k}</span>
+      <span class="v">${esc(r.v)}</span>
+      <span class="s ${r.cls}">${r.s}</span>
+      ${r.fix ? `<a class="fix" data-fix="${r.fix.text}">${r.fix.text}</a>` : ''}
+    </div>`).join('');
+  // 修复链接：按文案回查动作，避免把函数塞进 data 属性
+  document.querySelectorAll('#gdChecks .fix').forEach(a => {
+    const hit = rows.find(r => r.fix && r.fix.text === a.dataset.fix);
+    if (hit) a.onclick = hit.fix.go;
+  });
+
+  // 结论条：只写此刻真正挡路的那一件事
+  const v = document.getElementById('gdVerdict');
+  if (!hasGpu) {
+    v.className = 'gd-v stop';
+    v.textContent = '这台机器没查到 NVIDIA 显卡。ComfyUI 能用 CPU 跑，但出图会慢到没有实用价值，先装好显卡驱动再来。';
+  } else if ((sh.engines || 0) <= 0) {
+    v.className = 'gd-v';
+    v.textContent = '显卡没问题，但引擎池是空的。先点上面「新建引擎」建一个，再回来建环境。';
+  } else {
+    v.className = 'gd-v';
+    v.textContent = '可以建第一个环境了。最省事的路是把你手上那份 .json 拖进来——它会先把要用的节点和模型算清楚，缺什么当场告诉你。';
+  }
+}
+
+// 池子里的整理杂务（源码快照没人用、老快照带 .git）压成卡底一行小字：
+// 这些对新手没有意义，但全丢掉也不对——占着盘还是得有人知道。
+function gdFootRender() {
+  const box = document.getElementById('gdFoot');
+  if (!box) return;
+  const todo = (ovw && ovw.todo) || [];
+  const warns = todo.filter(t => t.level === 'warn');
+  const infos = todo.filter(t => t.level !== 'warn');
+  const parts = [];
+  if (warns.length) {
+    parts.push(`<b style="color:var(--dy-warn)">${warns.length} 项需要处理</b>`);
+  }
+  if (infos.length) {
+    let mb = 0;
+    infos.forEach(t => {
+      const m = /占\s*([\d.]+)\s*MB/.exec(t.text || '');
+      if (m) mb += parseFloat(m[1]);
+    });
+    const size = mb >= 1024 ? (mb / 1024).toFixed(1) + ' GB' : Math.round(mb) + ' MB';
+    parts.push(`${infos.length} 项共享池整理（约 ${size}），不影响使用`
+      + ' <a data-go="sources">看看</a>');
+  }
+  box.innerHTML = parts.length ? parts.join('　·　') : '';
+  const a = box.querySelector('a[data-go]');
+  if (a) a.onclick = () => switchView(a.dataset.go);
+}
+
+document.getElementById('btnGdRefresh').onclick = () => { gdRender(); loadOverview(); };
+// 三条路都只是把向导打开到对应那一步，不另造界面
+document.getElementById('gdWf').onclick = () => {
+  document.getElementById('btnNew').click();
+  document.getElementById('newWfPick').click();   // 同一手势栈里点，才不会被拦
+};
+document.getElementById('gdPkg').onclick = () => {
+  document.getElementById('btnNew').click();
+  const r = document.getElementById('scanRoot');
+  if (r) { r.focus(); r.select(); }
+};
+document.getElementById('gdZero').onclick = () => {
+  document.getElementById('btnNew').click();
+  const b = document.getElementById('btnPullSrc');
+  if (b) b.scrollIntoView({ block: 'center' });
+};
 
 // 关 Farm。只说 Farm 本身，绝不碰 ComfyUI——这是使用者 2026-12-27 明确纠正过的：
 // 他要的是 Farm 退干净（别留下一个 serve 占着 8819 让下次起不来），而正在跑的引擎

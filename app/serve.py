@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -1365,6 +1366,25 @@ def _count_sources(dirs: dict) -> int:
     return sum(1 for d in wt.iterdir() if d.is_dir() and not d.name.startswith("."))
 
 
+def _disk(dirs: dict) -> dict:
+    """数据根所在盘的剩余空间，只回答「还装得下吗」这一件事。
+
+    刻意不估「还能建几个环境」：每个环境多大取决于那份工作流要多少模型，
+    拿平均数去推就是编数字。前端也只按这个数说「充足 / 偏紧 / 不够」。
+    """
+    try:
+        root = dirs["profiles"].parent
+        u = shutil.disk_usage(str(root))
+        return {
+            "path": str(root),
+            "drive": root.drive or "",
+            "free_gb": round(u.free / 1073741824, 1),
+            "total_gb": round(u.total / 1073741824, 1),
+        }
+    except OSError:
+        return {}
+
+
 def collect(cfg: dict, dirs: dict) -> dict:
     envs = []
     pdir = dirs["profiles"]
@@ -1400,6 +1420,7 @@ def collect(cfg: dict, dirs: dict) -> dict:
             "proxy": bool(str((cfg.get("net") or {}).get("proxy") or "").strip()),
         },
         "gpu": _gpu(),
+        "disk": _disk(dirs),
         "now": datetime.now().strftime("%H:%M:%S"),
         "farm_log": _tail(dirs["logs"] / "farm.log", 10),
     }
