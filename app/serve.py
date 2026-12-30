@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ops import basedeps, catalog, comfyver, comfylog, diag, discover, dlq, drives, engine, enginemgr, engineswap, envmgr, libintake, librunner, libscan, modellib, modelroots, outdirs, packpin, packrunner, launch, launchargs, launchpresets, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, repo as repo_mod, scan, smoke, uvboot, watchdog, wfpacks, workflow  # noqa: E402
+from ops import basedeps, catalog, comfyver, comfylog, diag, discover, dlq, drives, engine, enginemgr, engineswap, envmgr, libintake, librunner, libscan, modellib, modelroots, nettest, outdirs, packpin, packrunner, launch, launchargs, launchpresets, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, repo as repo_mod, scan, smoke, uvboot, watchdog, wfpacks, workflow  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
@@ -1715,6 +1715,10 @@ class Handler(BaseHTTPRequestHandler):
                 })
             self._json({"ok": True, "roots": items, "main_fallback": fell,
                         "scan": _read_libscan(dirs), "scanning": bool(_LIBSCAN["running"])})
+        elif u.path == "/api/nettest":
+            # 下载源连通性：六条路各探一次。和 /api/drives 一样是「点一下才知道」的
+            # 只读探测——不写配置、不碰环境。每项 6 秒超时且并发，最慢约 6 秒返回。
+            self._json(nettest.scan(cfg))
         elif u.path == "/api/drives":
             # 「点盘就扫」那排盘条的数据：整机所有盘（含一个库都没有的盘）+ 每块盘上
             # 已经登记了几个库。以前界面只列"有库的盘"，没库的盘直接不出现，于是想加

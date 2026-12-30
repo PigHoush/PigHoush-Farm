@@ -49,6 +49,28 @@
   .dg-a{margin-top:7px;font-size:12px;color:var(--dy-accent)}
   .dg-n{margin-top:6px;display:flex;gap:8px;flex-wrap:wrap}
   .summary{font-size:12px;color:var(--dy-text-dim);margin-bottom:8px}
+  /* 下载源连通性：六条路并列，和引导卡体检格同一套颜色口径 */
+  .netsrc{border:1px solid var(--dy-hairline);border-radius:3px;padding:9px 12px;margin:0 0 10px;background:var(--dy-panel-soft)}
+  .netsrc-h{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 6px}
+  .netsrc-h b{font-size:12.5px;color:var(--dy-text)}
+  .netsrc-h .btn{margin-left:auto}
+  .netsrc-rows{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:2px 16px}
+  .nr{display:flex;align-items:baseline;gap:8px;font-size:12px;padding:2px 0}
+  .nr .nm{flex:0 0 auto;font-weight:600;color:var(--dy-text)}
+  .nr .pp{flex:1 1 auto;min-width:0;color:var(--dy-text-dim);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .nr .st{flex:0 0 auto;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--dy-text-dim)}
+  .nr .st.ok{color:var(--dy-ok)}
+  .nr .st.deny{color:var(--dy-warn)}
+  .nr .st.fail{color:var(--dy-stop)}
+  .netsrc-v{margin-top:7px;padding-top:7px;border-top:1px solid var(--dy-hairline);font-size:12px;line-height:1.7;color:var(--dy-text-mid)}
+  .netsrc-v.hide{display:none}
+  .netsrc-v ul{margin:3px 0 0 16px;padding:0}
+  .netsrc-v.lv-top-ok{border-top-color:var(--dy-ok)}
+  .netsrc-v.lv-top-ok b{color:var(--dy-ok)}
+  .netsrc-v.lv-top-warn{border-top-color:var(--dy-warn)}
+  .netsrc-v.lv-top-warn b{color:var(--dy-warn)}
+  .netsrc-v.lv-top-stop{border-top-color:var(--dy-stop)}
+  .netsrc-v.lv-top-stop b{color:var(--dy-stop)}
   .ta{width:100%;background:transparent;border:1px solid var(--dy-hairline);border-radius:3px;color:var(--dy-text);font-family:ui-monospace,Consolas,monospace;font-size:12px;padding:6px 8px;resize:vertical}
   /* 参数行：窄时 flag | 内容（说明折到下一行），卡片够宽（≥700）就摊成三列，
      说明往右吃满剩余宽度。用容器查询判定，不看视口 —— 侧栏折叠、窗口拉宽都跟着卡片走。 */
@@ -800,6 +822,15 @@
       <h2>模型下载 <span class="summary" style="font-weight:400">通过直链下载至中央库，支持断点续传；仅写入文件，不修改任何环境</span>
         <button class="btn xs" id="btnDlRefresh" style="margin-left:8px">刷新</button></h2>
       <div class="summary" id="dlLib" style="margin:0 0 8px">—</div>
+      <div class="netsrc" id="netSrc">
+        <div class="netsrc-h">
+          <b>下载源连通性</b>
+          <span class="summary" style="margin:0">装引擎、装节点包、下模型分别走不同的路，先看哪条堵了</span>
+          <button class="btn xs" id="btnNetTest">测试</button>
+        </div>
+        <div class="netsrc-rows" id="netSrcRows"><div class="summary" style="margin:0">还没测过。点右侧「测试」看六条路各自通不通</div></div>
+        <div class="netsrc-v hide" id="netSrcVerdict"></div>
+      </div>
       <div class="toolbar" style="padding:0 0 8px;flex-wrap:wrap;gap:6px">
         <input id="dlUrl" class="inp mono" style="flex:1 1 380px;min-width:240px"
           placeholder="https://huggingface.co/<repo>/resolve/main/<file>.safetensors">
@@ -1059,6 +1090,8 @@ function switchView(v, name) {
   // 模型库页懒加载：只有真点进来才去清点。用 window.mlReady 间接调用，
   // 避免 switchView 定义在前、mlFetched 声明在后造成的 TDZ
   if (v === 'modellib' && window.mlReady) window.mlReady();
+  // 下载源连通性同理：第一次进模型下载页才去打那六条路
+  if (v === 'dl' && window.netReady) window.netReady();
   window.scrollTo({ top: 0 });
 }
 
@@ -3108,6 +3141,69 @@ function dlBar(x) {
       <div style="width:${pct}%;height:100%;background:${tone}"></div></div>
     <span class="mono" style="white-space:nowrap">${pct}% · ${fmtBytes(got)}/${fmtBytes(total)}${x.speed > 0 ? ' · ' + fmtBytes(x.speed) + '/s' : ''}</span></div>`;
 }
+
+// ---- 下载源连通性：装引擎 / 装节点包 / 下模型各走不同的路，哪条堵了一眼看见 ----
+// 只读探测：一次并发打六条路，每条只是一个轻量请求，不测速、不改配置。
+// 分三档：通 / 被拒（4xx，路通但对面上限或地区拒绝）/ 不通（超时、重置、DNS、证书）。
+let netDoc = null, netBusy = false;
+
+function netRender() {
+  const rows = document.getElementById('netSrcRows');
+  const vd = document.getElementById('netSrcVerdict');
+  if (!rows || !vd) return;
+  if (netBusy) {
+    rows.innerHTML = '<div class="summary" style="margin:0">正在测六条路 …（最慢的一条要等满 8 秒，页面不用管）</div>';
+    vd.className = 'netsrc-v hide';
+    return;
+  }
+  if (!netDoc) {
+    rows.innerHTML = '<div class="summary" style="margin:0">还没测过。点右侧「测试」看六条路各自通不通</div>';
+    vd.className = 'netsrc-v hide';
+    return;
+  }
+  rows.innerHTML = netDoc.items.map(it => {
+    const st = it.state || 'fail';
+    const right = st === 'ok' ? `${it.ms} ms`
+      : st === 'deny' ? `被拒 · ${it.detail || 'HTTP 4xx'}`
+        : `${it.detail || '不通'}`;
+    return `<div class="nr" title="${esc(it.name)}：${esc(it.url)}">`
+      + `<span class="nm">${esc(it.name)}${it.note ? `<span style="color:var(--dy-warn);font-weight:400"> · ${esc(it.note)}</span>` : ''}</span>`
+      + `<span class="pp">${esc(it.purpose)}</span>`
+      + `<span class="st ${st}">${esc(right)}</span></div>`;
+  }).join('');
+  const lv = netDoc.level === 'ok' ? 'ok' : netDoc.level === 'stop' ? 'stop' : 'warn';
+  vd.className = 'netsrc-v lv-top-' + lv;
+  vd.innerHTML = `<b>${esc(netDoc.verdict)}</b>`
+    + (netDoc.tips && netDoc.tips.length ? `<ul>${netDoc.tips.map(t => `<li>${esc(t)}</li>`).join('')}</ul>` : '')
+    + `<div class="summary" style="margin:4px 0 0">测于 ${esc(netDoc.at)} · ${netDoc.proxy ? '走代理' : '直连'}</div>`;
+}
+
+async function netTest() {
+  if (netBusy) return;
+  const btn = document.getElementById('btnNetTest');
+  netBusy = true;
+  if (btn) { btn.disabled = true; btn.textContent = '测试中'; }
+  netRender();
+  let err = '';
+  try {
+    const d = await (await fetch('/api/nettest', { cache: 'no-store' })).json();
+    if (!d.ok) throw new Error(d.msg || '探测失败');
+    netDoc = d;
+  } catch (e) {
+    err = e.message || String(e);
+  }
+  netBusy = false;
+  if (btn) { btn.disabled = false; btn.textContent = netDoc ? '重测' : '测试'; }
+  if (err) {
+    const rows = document.getElementById('netSrcRows');
+    if (rows) rows.innerHTML = `<div class="summary" style="margin:0;color:var(--dy-stop)">探测失败：${esc(err)}</div>`;
+    return;
+  }
+  netRender();
+}
+document.getElementById('btnNetTest').onclick = () => netTest();
+// 第一次进「模型下载」页自动测一次，之后进出自如不重复打网络
+window.netReady = () => { if (!netDoc && !netBusy) netTest(); };
 
 async function dlLoad() {
   const box = document.getElementById('dlList');
