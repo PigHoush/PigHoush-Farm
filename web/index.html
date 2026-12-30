@@ -1079,6 +1079,10 @@ function render() {
   if (noEnv) gdRender();
 
   // 侧栏：环境（点一下 = 切到「环境」视图并选中它）
+  // 上次记着的环境可能已经被删了。这一步必须放在分支**外面**：只在「有环境」分支里清，
+  // 0 环境时会整个漏掉，selected 就挂着旧名字不放，节点卡拿它去请求一个不存在的环境，
+  // 界面上直接显示「环境不存在：<旧环境名>」——看起来像报错，其实是残留状态。
+  if (selected && !state.envs.some(e => e.name === selected)) selected = '';
   const list = document.getElementById('envList');
   if (!state.envs.length) {
     // 新机第一屏：别教人敲 CLI，右上角那个按钮就是路，给一个能直接点的
@@ -1086,7 +1090,7 @@ function render() {
       + '<button class="btn primary" style="margin:6px 0 4px" onclick="document.getElementById(\'btnNew\').click()">新建第一个环境</button>'
       + '<br>工作流拖进向导即可。<br>缺什么它自己会算。</div>';
   } else {
-    if (!selected || !state.envs.some(e => e.name === selected)) selected = state.envs[0].name;
+    if (!selected) selected = state.envs[0].name;
     list.innerHTML = state.envs.map(e =>
       `<div class="pf ${curView === 'env' && e.name === selected ? 'on' : ''}" data-name="${e.name}">
          <span><span class="dot ${e.running ? 'run' : ''}"></span> ${e.name}</span>
@@ -1486,6 +1490,7 @@ function mlDrvCap(bytes) {
 
 async function loadDrvBar(fresh) {
   let d;
+  if (!mlDrvDoc) renderDrvBar();   // 先出「正在读盘」占位，别让这块空十几秒
   try {
     d = await (await fetch('/api/drives' + (fresh ? '?fresh=1' : ''), { cache: 'no-store' })).json();
   } catch (e) {
@@ -1499,7 +1504,15 @@ function renderDrvBar() {
   const bar = document.getElementById('mlDrvBar');
   if (!bar) return;
   const rows = (mlDrvDoc && mlDrvDoc.drives) || [];
-  if (!rows.length) { bar.innerHTML = ''; return; }
+  if (!rows.length) {
+    // 首次读盘要跑一次 PowerShell 问每块盘的介质（本机 7 块盘实测 17 秒）。
+    // 这十几秒别丢一片空白，说清在读什么；真读不到盘也要能区分开。
+    bar.innerHTML = mlDrvDoc
+      ? '<div class="dc" style="cursor:default"><span class="lt">没有读到盘</span></div>'
+      : '<div class="dc" style="cursor:default"><span class="lt">正在读盘 …</span>'
+        + '<span class="n">首次要问每块盘是固态还是机械，会慢一点</span></div>';
+    return;
+  }
   const total = rows.reduce((a, r) => a + (r.libs || 0), 0);
   bar.innerHTML = `<div class="dc${mlDrive ? '' : ' on'}" data-d=""><span class="lt">全部盘</span>`
     + `<span class="n"><b>${total}</b> 个库</span></div>`
@@ -4089,10 +4102,24 @@ document.getElementById('btnOvRefresh').onclick = loadOverview;
 // ---- 首次引导：0 环境时顶在第一张的「从这里开始」 ----
 // 五行数据全部来自 /api/state（gpu / shared / disk），一条都不猜；
 // 状态只分四档：可用 / 可以后补 / 不能跑 / 不用先装，跟预览里定的口径一致。
+// 模型库数据是懒加载的（只有进模型库页才拉）。引导卡在 0 环境时也得知道有没有挂库，
+// 否则只看 assets_bytes 会把「外部目录挂进来的库」当成没有——那是最常见的用法，误报很难看。
+let gdMlTried = false;
+async function gdLoadModels() {
+  if (gdMlTried) return;
+  gdMlTried = true;
+  try {
+    const r = await fetch('/api/modellib', { cache: 'no-store' });
+    mlDoc = await r.json();
+  } catch (e) {
+    mlDoc = null;
+  }
+  if (state && !state.envs.length) gdRender();   // 卡还在才重绘
+}
+
 function gdRender() {
   if (!state) return;
   const g = state.gpu || {}, sh = state.shared || {}, dk = state.disk || {};
-  const mlOk = !!(mlDoc && mlDoc.ok && mlDoc.totals && mlDoc.totals.roots > 0);
   const rows = [];
   const push = (k, v, s, cls, fix) => rows.push({ k, v, s, cls: cls || 'dim', fix: fix || null });
 
@@ -4115,11 +4142,22 @@ function gdRender() {
       { text: '新建引擎', go: () => document.getElementById('btnEngNew').click() });
   }
 
-  // 模型：中央库有占用，或模型库挂过目录，才算有
-  if ((sh.assets_bytes || 0) > 0 || mlOk) {
-    const sz = (sh.assets_bytes || 0) / 1073741824;
-    push('模型', mlOk ? '模型库已挂目录' : `中央库 ${fmtGB(sz)}`,
-      '✓ 已挂', 'ok');
+  // 模型：先问模型库（/api/modellib 走缓存，几毫秒）。不能只看中央库占用——
+  // 外部目录挂进来的库不进 assets_bytes，只看它会把「已挂 2 个库」误报成「还没挂」。
+  const mt = (mlDoc && mlDoc.ok && mlDoc.totals) ? mlDoc.totals : null;
+  if (mt) {
+    const b = mt.bytes || 0;
+    const sz = b >= 1073741824 ? Math.round(b / 1073741824) + ' GB' : Math.round(b / 1048576) + ' MB';
+    push('模型', `已挂 ${mt.roots} 个库 · ${mt.files} 个文件 · ${sz}`, '✓ 已挂', 'ok');
+  } else if (!gdMlTried) {
+    // 第一次渲染时数据还没回来，先占位，别先报一句「还没挂」再改口
+    push('模型', '正在读取模型库 …', '· 读取中', 'dim');
+    gdLoadModels();
+  } else if ((sh.assets_bytes || 0) > 0) {
+    push('模型', `中央库 ${fmtGB((sh.assets_bytes || 0) / 1073741824)}`, '✓ 已挂', 'ok');
+  } else if (mlDoc) {
+    push('模型', '模型库这次没读到，进去看看', '! 读不到', 'dim',
+      { text: '打开模型库', go: () => switchView('modellib') });
   } else {
     push('模型', '还没有挂模型目录，建环境后再补也行', '! 可以后补', 'warn',
       { text: '扫描模型目录', go: () => switchView('modellib') });
