@@ -1,0 +1,151 @@
+{
+  "version": 1,
+  "note": "启动报错判定表。新增一条即可覆盖新报错，不必改代码。patterns 是正则，按 rules 顺序自上而下匹配，第一条命中即采用 —— 所以具体的放前面、兜底的放最后。level 决定界面颜色：block 红 / warn 黄 / info 蓝。action.kind 决定界面上给什么：install-basedeps 与 open-log 是真按钮，其余只给文字指引。",
+  "rules": [
+    {
+      "id": "torch-cpu-build",
+      "layer": "L0",
+      "level": "block",
+      "patterns": [
+        "Torch not compiled with CUDA enabled",
+        "torch\\.cuda\\.is_available\\(\\)\\s*(is\\s*)?False"
+      ],
+      "title": "PyTorch 是 CPU 版本",
+      "detail": "这个引擎里的 PyTorch 没编 CUDA，显卡完全用不上。生成会退到 CPU 执行，速度慢一到两个数量级，部分依赖 CUDA 的节点会直接不可用。",
+      "action": { "kind": "exchange-engine", "label": "改用带 CUDA 的引擎" }
+    },
+    {
+      "id": "cuda-driver-old",
+      "layer": "L0",
+      "level": "block",
+      "patterns": [
+        "CUDA driver version is insufficient",
+        "The NVIDIA driver on your system is too old",
+        "Found no NVIDIA driver on your system"
+      ],
+      "title": "显卡驱动与引擎不匹配",
+      "detail": "本机驱动支持的 CUDA 版本低于（或根本没检测到）这个引擎编译时使用的版本。引擎本身是好的，是驱动这一侧对不上。",
+      "action": { "kind": "text", "label": "升级显卡驱动，或改用低 CUDA 版本的引擎" }
+    },
+    {
+      "id": "dll-missing",
+      "layer": "L0",
+      "level": "block",
+      "patterns": [
+        "DLL load failed while importing",
+        "\\[WinError 126\\]",
+        "\\[WinError 127\\]"
+      ],
+      "title": "缺系统运行库或 CUDA 动态库",
+      "detail": "加载原生扩展时找不到它依赖的 DLL。最常见是没装 Microsoft Visual C++ 运行库，其次是引擎自带的 CUDA 运行库不完整。",
+      "action": { "kind": "text", "label": "安装 VC++ 运行库；仍失败则重装该引擎" }
+    },
+    {
+      "id": "torch-absent",
+      "layer": "L0",
+      "level": "block",
+      "patterns": [
+        "No module named ['\"]torch['\"]"
+      ],
+      "title": "引擎里没有 PyTorch",
+      "detail": "这个引擎的 site-packages 里找不到 torch，装得不完整，无法启动。",
+      "action": { "kind": "exchange-engine", "label": "换一个引擎" }
+    },
+    {
+      "id": "node-import-failed",
+      "layer": "L2",
+      "level": "warn",
+      "patterns": [
+        "Cannot import .+ module for custom nodes",
+        "\\(IMPORT FAILED\\)"
+      ],
+      "title": "自定义节点导入失败",
+      "detail": "有节点在启动时导入失败。它们提供的节点在工作流里会显示为缺失，工作流跑不通多半就是因为这个。",
+      "action": { "kind": "text", "label": "按节点名补依赖，或先停用该节点" }
+    },
+    {
+      "id": "basedep-missing",
+      "layer": "L0",
+      "level": "block",
+      "patterns": [
+        "No module named ['\"](yaml|torchsde|aiohttp)['\"]"
+      ],
+      "title": "缺基础依赖",
+      "detail": "ComfyUI 启动前就要用的包没有装进这个环境的依赖层。空白新建的环境必须装一次，否则启动会在依赖探测阶段被拦下。",
+      "action": { "kind": "install-basedeps", "label": "装基础依赖" }
+    },
+    {
+      "id": "port-in-use",
+      "layer": "L1",
+      "level": "warn",
+      "patterns": [
+        "Address already in use",
+        "Only one usage of each socket address"
+      ],
+      "title": "端口被占用",
+      "detail": "启动时绑定端口失败。可能是这个环境已经起了一份，也可能是别的程序占着这个端口。",
+      "action": { "kind": "text", "label": "先停掉占用者，或改清单里的 port" }
+    },
+    {
+      "id": "cuda-oom",
+      "layer": "L3",
+      "level": "warn",
+      "patterns": [
+        "CUDA out of memory",
+        "torch\\.OutOfMemoryError",
+        "Allocation on device"
+      ],
+      "title": "显存不足",
+      "detail": "生成过程中显存被占满，任务中断。这个错误发生在跑图阶段，与环境装得好不好无关。",
+      "action": { "kind": "text", "label": "降分辨率或批量，或加 --lowvram，或关掉同时占显存的程序" }
+    },
+    {
+      "id": "model-absent",
+      "layer": "L3",
+      "level": "warn",
+      "patterns": [
+        "No model found",
+        "ValueError: No model",
+        "FileNotFoundError: .*\\.(safetensors|ckpt|cpt|pth|pt|bin|gguf)"
+      ],
+      "title": "缺模型权重",
+      "detail": "工作流引用的模型文件在已挂载的模型目录里找不到。模型是多套环境共用的，缺的这份可能压根没下载过。",
+      "action": { "kind": "text", "label": "用工作流体检列出缺的模型，再补下载" }
+    },
+    {
+      "id": "workflow-invalid",
+      "layer": "L3",
+      "level": "warn",
+      "patterns": [
+        "Prompt outputs failed validation",
+        "Returning execution error"
+      ],
+      "title": "工作流执行失败",
+      "detail": "节点执行时返回了错误，多半是某个输入不合法，或者引用了不存在的资源。",
+      "action": { "kind": "open-log", "label": "看完整日志定位是哪个节点" }
+    },
+    {
+      "id": "permission-denied",
+      "layer": "L1",
+      "level": "warn",
+      "patterns": [
+        "PermissionError: \\[WinError 5\\]",
+        "Access is denied"
+      ],
+      "title": "文件访问被拒绝",
+      "detail": "写入或读取某个文件时被系统拒绝。常见原因是杀毒软件拦截，或者文件正被其他程序占用。",
+      "action": { "kind": "text", "label": "把 Farm 与环境目录加入杀软白名单后重试" }
+    },
+    {
+      "id": "traceback-generic",
+      "layer": "L1",
+      "level": "block",
+      "patterns": [
+        "Traceback \\(most recent call last\\)"
+      ],
+      "title": "启动过程中报错退出",
+      "detail": "进程在启动阶段抛了异常。日志最后一段有具体位置，规则表还没收录这种报错。",
+      "action": { "kind": "open-log", "label": "打开完整日志" }
+    }
+  ]
+}

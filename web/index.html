@@ -33,6 +33,21 @@
 .pf-row .nd-jump{flex:0 0 auto;display:flex;gap:8px;flex-wrap:wrap}
 .pf-row .nd-link{color:var(--dy-accent,#4a9eff);text-decoration:none;border-bottom:1px dotted currentColor;white-space:nowrap;cursor:pointer}
 .pf-row .nd-link:hover{text-decoration:underline}
+  /* 故障判定块：预检汇总行下面的一条结论。
+     左边框颜色沿用 .pf-row 的 warn/block 同一口径（#e0b25a / #e06a6a），不另立色板；
+     日志原文用等宽小字压成灰的，它是证据不是提示，不该抢标题的注意力。 */
+  .dg{border:1px solid var(--dy-hairline);border-left:3px solid var(--dy-text-dim);
+    border-radius:3px;padding:9px 11px;margin:6px 0 10px;background:var(--dy-panel-soft)}
+  .dg.block{border-left-color:#e06a6a}
+  .dg.warn{border-left-color:#e0b25a}
+  .dg.info{border-left-color:var(--dy-accent)}
+  .dg-h{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;font-size:12.5px}
+  .dg-h b{font-weight:600;color:var(--dy-text)}
+  .dg-d{margin-top:4px;font-size:12px;line-height:1.7;color:var(--dy-text-mid)}
+  .dg-e{margin-top:5px;font-family:var(--mono);font-size:11.5px;color:var(--dy-text-dim);
+    line-height:1.6;word-break:break-all}
+  .dg-a{margin-top:7px;font-size:12px;color:var(--dy-accent)}
+  .dg-n{margin-top:6px;display:flex;gap:8px;flex-wrap:wrap}
   .summary{font-size:12px;color:var(--dy-text-dim);margin-bottom:8px}
   .ta{width:100%;background:transparent;border:1px solid var(--dy-hairline);border-radius:3px;color:var(--dy-text);font-family:ui-monospace,Consolas,monospace;font-size:12px;padding:6px 8px;resize:vertical}
   /* 参数行：窄时 flag | 内容（说明折到下一行），卡片够宽（≥700）就摊成三列，
@@ -4720,6 +4735,24 @@ async function baseDepsRun() {
 }
 document.getElementById('btnBaseDeps').onclick = baseDepsRun;
 
+// 故障判定块：标题是结论、正文是原因、日志原文是证据、底部是建议动作。
+// 刻意不把 evidence 折进 <details>：未收录的报错需要人把这一行拷出来反馈，
+// 藏一层就等于让人多走两步。
+function diagHtml(dg){
+  if (!dg || !dg.title) return '';
+  const lv = dg.level || 'warn';
+  const act = (dg.action && dg.action.label) || '';
+  const nodes = Array.isArray(dg.nodes) ? dg.nodes : [];
+  return `<div class="dg ${lv}">`
+    + `<div class="dg-h"><span class="tag">故障判定</span><b>${esc(dg.title)}</b></div>`
+    + (dg.detail ? `<div class="dg-d">${esc(dg.detail)}</div>` : '')
+    + (dg.evidence ? `<div class="dg-e">日志原文：${esc(dg.evidence)}</div>` : '')
+    + (act ? `<div class="dg-a">建议：${esc(act)}</div>` : '')
+    + (nodes.length ? `<div class="dg-n">${nodes.map(n =>
+        `<a class="nd-link" data-nd="${esc(n)}" title="打开这个节点的「装依赖」">装 ${esc(n)}</a>`).join('')}</div>` : '')
+    + `</div>`;
+}
+
 document.getElementById('btnPre').onclick = async () => {
   if (!selected) return;
   const box = document.getElementById('preflight');
@@ -4732,6 +4765,7 @@ document.getElementById('btnPre').onclick = async () => {
     const mark = l => l === 'block' ? 'x' : (l === 'warn' ? '!' : '·');
     box.dataset.for = selected;
     box.innerHTML = `<div class="summary">${selected}：${d.ok} 项通过 · ${d.warn} 项提醒 · ${d.block} 项阻断</div>`
+      + diagHtml(d.diag)
       + d.rows.map(r =>
         `<div class="pf-row ${r.level}"><span class="mk">${mark(r.level)}</span>`
         + `<span class="it">${r.item}</span><span class="dt">${r.detail}</span>`

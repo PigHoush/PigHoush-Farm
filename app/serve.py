@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ops import basedeps, catalog, comfyver, comfylog, discover, dlq, drives, engine, enginemgr, engineswap, envmgr, libintake, librunner, libscan, modellib, modelroots, outdirs, packpin, packrunner, launch, launchargs, launchpresets, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, repo as repo_mod, scan, smoke, uvboot, watchdog, wfpacks, workflow  # noqa: E402
+from ops import basedeps, catalog, comfyver, comfylog, diag, discover, dlq, drives, engine, enginemgr, engineswap, envmgr, libintake, librunner, libscan, modellib, modelroots, outdirs, packpin, packrunner, launch, launchargs, launchpresets, libdedupe, materialize, newenv, nodedeps, nodes, overview, overlay, paths, pool, profile, repo as repo_mod, scan, smoke, uvboot, watchdog, wfpacks, workflow  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
@@ -473,12 +473,33 @@ def _preflight(cfg: dict, dirs: dict, name: str) -> dict:
                      "detail": f"{ic.get('total')} 个里 {len(bad)} 个 import 失败：{names}{more}",
                      "fix": "看「节点导入」详情，按原因补依赖"})
 
+    # 故障判定：把启动日志翻成人话（规则见 ops/diag_rules.json）。
+    # 只读日志、不动盘；没有依据或没看出问题时为 None，此时不该多出一条红黄条吓人。
+    # 刻意不往 rows 里塞一条：那是「逐项检查」的列表，故障判定是一条结论，
+    # 界面上单独一块更清楚，也不会让人在两个地方读到同一件事。
+    dg = diag.check(dirs, name)
+    if dg and dg.get("kind") == "node-import-failed":
+        # 节点级故障顺手把节点名挂上：前端会渲染成「装 <节点>」，
+        # 点一下就走已有的单节点依赖安装，不必回节点表里再找一遍。
+        bad = [x.get("node", "") for x in ((ic or {}).get("failed") or [])][:4]
+        dg["nodes"] = [n for n in bad if n]
+
+    n_block = sum(1 for r in rows if r["level"] == "block")
+    n_warn = sum(1 for r in rows if r["level"] == "warn")
+    if dg:
+        # 结论也算进计数：否则界面上写着「0 项阻断」，底下却摊着一条红结论
+        if dg.get("level") == "block":
+            n_block += 1
+        elif dg.get("level") == "warn":
+            n_warn += 1
+
     return {
         "name": name,
         "rows": rows,
-        "block": sum(1 for r in rows if r["level"] == "block"),
-        "warn": sum(1 for r in rows if r["level"] == "warn"),
+        "block": n_block,
+        "warn": n_warn,
         "ok": sum(1 for r in rows if r["level"] == "ok"),
+        "diag": dg,
     }
 
 
