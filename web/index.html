@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PigHoush Farm · ComfyUI 多环境农场</title>
+<!-- 内联 favicon：不写这一行浏览器会自己去要 /favicon.ico，服务端没有这条路由，
+     控制台就常驻一条 404（排查别的问题时最容易被当成噪声忽略掉真错误）。 -->
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%2316181d'/%3E%3Crect x='6' y='6' width='8' height='8' fill='%234E9BE8'/%3E%3Crect x='18' y='6' width='8' height='8' fill='%23e8eaef' opacity='.55'/%3E%3Crect x='6' y='18' width='8' height='8' fill='%23e8eaef' opacity='.55'/%3E%3Crect x='18' y='18' width='8' height='8' fill='%23e8eaef' opacity='.55'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="static/tokens.css">
 <style>
   .empty{padding:18px 16px;color:var(--dy-text-dim);font-size:13px;line-height:1.7}
@@ -4394,10 +4397,20 @@ function gdRender() {
     push('显卡', '没查到 NVIDIA 显卡，ComfyUI 只能用 CPU 跑', '× 跑不了', 'stop');
   }
 
-  // 引擎池
+  // 引擎池：只看「有几台」会误报。借用型引擎是指到别的整合包 python 的 junction，
+  // 那个包被删或换盘之后，目录与 engine.json 都还在，计数照旧算一台好引擎 ——
+  // 引擎池页会标「来源已失效」，总览却报「✓ 可用」，两处口径打架。
+  // 这里改用后端新给的 engines_broken（python.exe 不在的台数），与引擎池页同一判据。
   if ((sh.engines || 0) > 0) {
     const native = sh.engines_native || 0;
-    push('引擎', `${sh.engines} 个（自建 ${native} / 借用 ${sh.engines - native}）`, '✓ 可用', 'ok');
+    const bad = sh.engines_broken || 0;
+    const desc = `${sh.engines} 个（自建 ${native} / 借用 ${sh.engines - native}）`;
+    if (bad) {
+      push('引擎', bad >= sh.engines ? `${desc}，全都跑不起来` : `${desc}，其中 ${bad} 个跑不起来`,
+        `! ${bad} 个失效`, 'warn', { text: '打开引擎池', go: () => switchView('engines') });
+    } else {
+      push('引擎', desc, '✓ 可用', 'ok');
+    }
   } else {
     push('引擎', '引擎池是空的，建环境前得先有一个 Python + torch', '× 得先建', 'stop',
       { text: '新建引擎', go: () => document.getElementById('btnEngNew').click() });

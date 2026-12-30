@@ -1361,6 +1361,30 @@ def _count_engines(dirs: dict) -> int:
     return n
 
 
+def _count_broken_engines(dirs: dict) -> int:
+    """引擎池里跑不起来的个数（python\\python.exe 不存在）。
+
+    为什么要有这个数：_count_engines 只数「带 engine.json 的真实目录」，
+    而借用型引擎是指向别的整合包 python 目录的 junction —— 那个包被删/换盘之后，
+    junction 变悬空，目录和 engine.json 都还在，计数照旧把它算成一台好引擎。
+    引擎池页自己会按 exe_ok 标「来源已失效」，但总览的体检行只看 engines 总数，
+    于是出现「引擎 5 个 ✓ 可用」而实际三台点起来就跑不动。
+    判据与 /api/enginepool 的 exe_ok 保持一致：看这台自己的 python.exe 在不在。
+    """
+    root = dirs["engines"]
+    if not root.is_dir():
+        return 0
+    n = 0
+    for d in root.iterdir():
+        if not d.is_dir() or d.name.startswith(".") or "@old-" in d.name:
+            continue
+        if not (d / "engine.json").exists():
+            continue
+        if not (d / "python" / "python.exe").exists():
+            n += 1
+    return n
+
+
 def _count_sources(dirs: dict) -> int:
     """源码快照数。
 
@@ -1402,6 +1426,9 @@ def collect(cfg: dict, dirs: dict) -> dict:
     shared = {
         "engines": _count_engines(dirs),
         "engines_native": _count_native_engines(dirs),
+        # 跑不起来的（python.exe 不在；典型是借用型 junction 的来源包被删或换盘）。
+        # 总览靠它决定报「✓ 可用」还是「! N 个失效」，只看 engines 总数会误报。
+        "engines_broken": _count_broken_engines(dirs),
         "nodepacks": len(list(dirs["nodepacks"].iterdir())) if dirs["nodepacks"].is_dir() else 0,
         "assets_bytes": _dir_bytes(dirs["assets"]),
         "sources": _count_sources(dirs),
