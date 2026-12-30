@@ -1,4 +1,4 @@
-<# 停止 PigHoush Farm：只结束监听 config.json 里 app.port 的那个进程。
+﻿<# 停止 PigHoush Farm：只结束监听 config.json 里 app.port 的那个进程。
    不扫目录、不动 engines / nodepacks / sources，也不打断已启动的 ComfyUI——
    关闭 Farm 只停服务，这是既定口径。 #>
 param([switch]$DryRun)
