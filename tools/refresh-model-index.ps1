@@ -44,7 +44,8 @@ else { throw '找不到 python：既没有 engines\*\python\python.exe，PATH �
 
 # 2) 定代理
 if (-not $NoProxy -and -not $Proxy) {
-    $flyCfg = 'D:\PigHoush Tools\PigHoush Fly\runtime\config.yaml'
+    $flyRoot = Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'PigHoush Fly'
+    $flyCfg = if ($env:PIG_HOUSH_FLY_CFG) { $env:PIG_HOUSH_FLY_CFG } else { Join-Path $flyRoot 'runtime\config.yaml' }
     $port = 7899
     if (Test-Path -LiteralPath $flyCfg) {
         $m = Select-String -LiteralPath $flyCfg -Pattern '^\s*mixed-port:\s*(\d+)' | Select-Object -First 1
