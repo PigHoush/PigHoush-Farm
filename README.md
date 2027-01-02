@@ -5,7 +5,7 @@
 **手上只有一份工作流、没有整合包，也能开工**：先把这份 json 要哪些节点、哪些模型只读算清楚，再一步建出能跑它的环境——缺的包自动安装，缺什么在开跑之前即可看清。
 
 <p>
-<img alt="version" src="https://img.shields.io/badge/version-1.3.14-blue">
+<img alt="version" src="https://img.shields.io/badge/version-1.3.15-blue">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-lightgrey">
   <img alt="python" src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white">
   <img alt="deps" src="https://img.shields.io/badge/dependencies-0-brightgreen">
