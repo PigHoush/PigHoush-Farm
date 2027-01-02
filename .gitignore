@@ -49,3 +49,6 @@ node_modules/
 Thumbs.db
 # —— 改前备份（本机留档，不进仓） ——
 backups/
+
+# 独立窗口的私有浏览器 profile（随目录搬迁，不进仓库）
+data/app-window/

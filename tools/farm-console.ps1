@@ -123,6 +123,20 @@ engines\*\python\python.exe、PATH 上的 python/python3、py 启动器，都没
 "@
 }
 
+function Open-FarmWindow {
+    $url = Get-Url
+    $helper = Join-Path $root 'tools\app_window.py'
+    if (Test-Path -LiteralPath $helper) {
+        try {
+            $r = Resolve-Python
+            $a = @($r.Extra) + @($helper, '--url', $url, '--wait', '1')
+            & $r.Exe @a
+            return
+        } catch { }
+    }
+    Start-Process $url
+}
+
 function Start-Farm([switch]$Open) {
     if (Test-Farm) {
         # 端口有应答，但要说清是不是本目录起的（新机上 8819 可能被别的 Farm 或程序占着）
@@ -159,7 +173,7 @@ function Start-Farm([switch]$Open) {
             Write-Host "端口已通，但 /api/state 还在加载（环境多时要十几秒），稍等刷新即可。" -ForegroundColor Yellow
         }
     }
-    if ($Open) { Start-Process (Get-Url) }
+    if ($Open) { Open-FarmWindow }
 }
 
 function Stop-Farm {
@@ -260,7 +274,7 @@ while ($true) {
     switch ($pick.Trim()) {
         '1' { Start-Farm -Open }
         '2' { Start-Farm }
-        '3' { if (Test-Farm) { Start-Process (Get-Url) } else { Write-Host "还没启动，先选 1 或 2" -ForegroundColor Yellow } }
+        '3' { if (Test-Farm) { Open-FarmWindow } else { Write-Host "还没启动，先选 1 或 2" -ForegroundColor Yellow } }
         '4' { Show-Status }
         '5' { Stop-Farm }
         '6' { Show-Log }

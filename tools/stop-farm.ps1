@@ -7,6 +7,21 @@ $ErrorActionPreference = 'SilentlyContinue'
 $root = Split-Path -Parent $PSScriptRoot
 $rootNorm = $root.TrimEnd('\') + '\'
 
+function Close-AppWindow {
+  $profileDir = Join-Path $root 'data\app-window'
+  try {
+    $wins = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+      ($_.Name -eq 'msedge.exe' -or $_.Name -eq 'chrome.exe') -and $_.CommandLine -and $_.CommandLine -like "*$profileDir*"
+    })
+    foreach ($w in $wins) {
+      try { Stop-Process -Id $w.ProcessId -Force -ErrorAction SilentlyContinue } catch { }
+    }
+    if ($wins.Count -gt 0) {
+      Write-Host ("关闭独立窗口（进程 " + (($wins | ForEach-Object { $_.ProcessId }) -join ',') + "）")
+    }
+  } catch { }
+}
+
 Write-Host "== 停止 PigHoush Farm ==" -ForegroundColor Cyan
 Write-Host "  目录：$root"
 
@@ -27,6 +42,7 @@ Write-Host "  端口：$port（来自 config.json）"
 
 $conns = @(Get-NetTCPConnection -LocalPort $port -State Listen)
 if ($conns.Count -eq 0) {
+  Close-AppWindow
   Write-Host "  Farm 没有在跑：$port 端口无监听。" -ForegroundColor Green
   exit 0
 }
@@ -55,5 +71,6 @@ if (@(Get-NetTCPConnection -LocalPort $port -State Listen).Count -gt 0) {
   Write-Host "  $port 仍在监听，停止未完成。" -ForegroundColor Red
   exit 1
 }
+Close-AppWindow
 Write-Host "  已停止，端口 $port 已释放（引擎与 ComfyUI 未动）。" -ForegroundColor Green
 exit 0

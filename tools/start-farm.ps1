@@ -233,4 +233,11 @@ if ($probe) {
         Write-Output "起来后 14 秒端口 $port 还没站起来。日志：$(Join-Path $dataRoot 'logs\farm.log')"
     }
 }
-if (-not $NoBrowser) { Start-Process $url }
+if (-not $NoBrowser) {
+    $helper = Join-Path $root 'tools\app_window.py'
+    $opened = $false
+    if (Test-Path -LiteralPath $helper) {
+        try { & $py @extra $helper --url $url --wait 1; $opened = $true } catch { }
+    }
+    if (-not $opened) { Start-Process $url }
+}
