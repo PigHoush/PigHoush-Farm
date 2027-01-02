@@ -115,10 +115,10 @@ body {
 
 .brand .sub { color: inherit; font-weight: 500; opacity: .72; }
 
-/* 图片型 logo：34×26（源图 1.44:1），transparent 框、无描边、0 圆角 */
+/* 图片型 logo：新母版 1:1 方形，Farm 墨迹约 1.02:1；24×24 方槽让可见墨迹高约 22px */
 .logo-img {
-  width: 34px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   object-fit: contain;
   display: block;
 }
